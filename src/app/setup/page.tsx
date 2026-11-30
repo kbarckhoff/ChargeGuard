@@ -1,31 +1,26 @@
 import { createClient } from "@/lib/supabase/server";
-import { createClient as createAdminClientLib } from "@supabase/supabase-js";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { getActor } from "@/lib/roles";
-import { AssessmentFlow } from "@/components/assessment/AssessmentFlow";
 import { normalizeFacility } from "@/lib/rule-catalog";
+import { normalizeTier } from "@/lib/greg-model";
 import { EmptyState } from "@/components/ui/shared";
 import { ClipboardList } from "lucide-react";
 import { resolveActiveEngagement } from "@/lib/active-engagement";
+import { SetupFlow } from "@/components/setup/SetupFlow";
+import { SETUP_STEP_KEYS, type SetupData, type SetupStepKey } from "@/components/setup/types";
 import Link from "next/link";
 
-// Setup tab: for now this is the existing assessment flow (intake, imports,
-// review, peer, run). Phase 2 replaces it with the tiered setup stepper.
-export default async function SetupPage({ searchParams }: { searchParams: Promise<{ auditId?: string }> }) {
-  const { auditId: wantedId } = await searchParams;
+// Setup tab: the tiered setup stepper (engagement, questions, imports, review,
+// peer, run). /setup?auditId=&step=
+export default async function SetupPage({ searchParams }: { searchParams: Promise<{ auditId?: string; step?: string }> }) {
+  const { auditId: wantedId, step } = await searchParams;
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
+  const admin = createAdminClient();
 
-  const admin = createAdminClientLib(
-    process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.SUPABASE_SERVICE_ROLE_KEY!,
-    { auth: { autoRefreshToken: false, persistSession: false } }
-  );
-
-  const { orgId: __org } = await resolveActiveOrg(admin, user!.id);
-  const profile = { org_id: __org };
-  // The engagement from ?auditId (when it belongs to this client), else the newest active one.
-  const picked = await resolveActiveEngagement(admin, profile?.org_id, wantedId);
+  const { orgId } = await resolveActiveOrg(admin, user!.id);
+  const picked = await resolveActiveEngagement(admin, orgId, wantedId);
   let audit: any = null;
   if (picked) {
     const { data } = await admin.from("audits").select("*").eq("id", picked.id).maybeSingle();
@@ -42,18 +37,12 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
     );
   }
 
-  // findings stats (paginated)
-  const findings: { severity: string; status: string; financial_impact: number | null }[] = [];
-  for (let off = 0; ; off += 1000) {
-    const { data, error } = await admin.from("findings").select("severity, status, financial_impact").eq("audit_id", audit.id).range(off, off + 999);
-    if (error || !data || data.length === 0) break;
-    findings.push(...data);
-    if (data.length < 1000) break;
-  }
   const cnt = async (t: string) => (await admin.from(t).select("id", { count: "exact", head: true }).eq("audit_id", audit.id)).count || 0;
-  const chargeItems = await cnt("charge_items");
-  const counts = { ru: await cnt("charge_usage"), formulary: await cnt("charge_formulary"), claims: await cnt("claim_lines"), claims_extract: await cnt("claims_extract"), item_master: await cnt("item_master"), gl: await cnt("gl_departments") };
-  // Per-competitor peer price counts (for loaded status + per-row lock)
+  const [cdm, ru, formulary, claims_extract, item_master, gl, findings] = await Promise.all([
+    cnt("charge_items"), cnt("charge_usage"), cnt("charge_formulary"), cnt("claims_extract"), cnt("item_master"), cnt("gl_departments"), cnt("findings"),
+  ]);
+
+  // Per-competitor peer price counts (loaded status in Peer Setup).
   const peerCounts: Record<string, number> = {};
   for (let off = 0; ; off += 1000) {
     const { data } = await admin.from("peer_prices").select("competitor").eq("audit_id", audit.id).range(off, off + 999);
@@ -62,38 +51,44 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
     if (data.length < 1000) break;
   }
 
-  // Peer Setup (adding competitor price-transparency files) is permissioned: super
-  // users and analysts can always, plus any user the admin granted the peer flag.
-  const actor = await getActor(admin, user!.id);
-  const isOwner = actor.canManagePeers;
+  // Rule-to-Source map (global). null = table missing or empty, so validation
+  // is not applied yet (the scan behaves the same way).
+  let ruleSources: { rule_id: string; status: string }[] | null = null;
+  {
+    const { data, error } = await admin.from("rule_sources").select("rule_id, status");
+    if (!error && data && data.length) ruleSources = data as any;
+  }
+  // Reference files the run uses (vintages).
+  const { data: refs } = await admin.from("cms_reference_sources").select("key, vintage, last_refreshed, status");
 
-  const stats = {
-    critical: findings.filter((f) => f.severity === "critical").length,
-    high: findings.filter((f) => f.severity === "high").length,
-    medium: findings.filter((f) => f.severity === "medium").length,
-    low: findings.filter((f) => f.severity === "low").length,
-    total: findings.length,
-    open: findings.filter((f) => f.status === "open").length,
-    impact: findings.reduce((s, f) => s + (f.financial_impact || 0), 0),
+  const actor = await getActor(admin, user!.id);
+  const md = (audit.metadata || {}) as Record<string, any>;
+
+  const data: SetupData = {
+    auditId: audit.id,
+    clientName: audit.hospital_name || "",
+    engagementLabel: audit.engagement_label || "Phase 0",
+    tier: normalizeTier(audit.tier),
+    tierSaved: audit.tier != null,
+    facilityType: normalizeFacility(audit.facility_type),
+    periodStart: audit.data_period_start || null,
+    periodEnd: audit.data_period_end || null,
+    lowVolume: md.low_volume_threshold ?? null,
+    disabledRules: Array.isArray(audit.disabled_rules) ? audit.disabled_rules.map(String) : [],
+    facts: (md.setup_facts || {}) as Record<string, string>,
+    chartSamples: Array.isArray(md.chart_samples) ? md.chart_samples : [],
+    counts: { cdm, ru, formulary, claims_extract, item_master, gl },
+    findings,
+    lastRun: md.last_run || null,
+    blockedAtLastRun: Array.isArray(md.blocked_rules) ? md.blocked_rules : null,
+    peerCounts,
+    competitors: Array.isArray(md.competitors) ? md.competitors : null,
+    canManagePeers: !!actor.canManagePeers,
+    locked: audit.status === "completed",
+    ruleSources,
+    references: ((refs as any[]) || []).map((r) => ({ key: r.key, vintage: r.vintage || null, status: r.status || null })),
   };
 
-  return (
-    <AssessmentFlow
-      auditId={audit.id}
-      hospitalName={audit.hospital_name || "Sample Hospital"}
-      auditName={audit.name || "CDM Review"}
-      chargeItems={chargeItems}
-      counts={counts}
-      stats={stats}
-      peerCounts={peerCounts}
-      isOwner={isOwner}
-      disabledRules={Array.isArray(audit.disabled_rules) ? audit.disabled_rules : []}
-      status={audit.status || "in_progress"}
-      intakeLocked={!!(audit.metadata as any)?.intake_locked}
-      reviewPeriod={(audit.metadata as any)?.review_period || ""}
-      lowVolume={(audit.metadata as any)?.low_volume_threshold ?? null}
-      initialComps={Array.isArray((audit.metadata as any)?.competitors) ? (audit.metadata as any).competitors : null}
-      facilityType={normalizeFacility(audit.facility_type as any)}
-    />
-  );
+  const initialStep: SetupStepKey = (SETUP_STEP_KEYS as readonly string[]).includes(step || "") ? (step as SetupStepKey) : "engagement";
+  return <SetupFlow data={data} initialStep={initialStep} />;
 }

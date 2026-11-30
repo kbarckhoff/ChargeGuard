@@ -438,3 +438,100 @@ export function periodLabel(start?: string | null, end?: string | null): string 
   if (s && e) return `${s} to ${e}`;
   return s || e || "Not set";
 }
+
+// ── Tier scoping for the engine (scan) ──────────────────────
+// Rapid runs on the claims extract alone, so only claims-based engine rules run:
+// charge-capture companions (CC, CC2 and CC10 to CC13), denials, NCCI PTP / MUE,
+// and the 837 claim-line checks. Full runs everything except remediation-only
+// rules; Remediation runs everything. The engine has no remediation-only
+// (chart-review) rules yet, so Full and Remediation currently run the same set.
+const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|C25$|C59$|CNIC$|CUNIT$)/;
+const REMEDIATION_ONLY_RE = /^CHART\./; // reserved for the chart-review protocol
+
+/** Is this engine rule id built from the claims extract (runs in Rapid)? */
+export function isClaimsRule(ruleId: string): boolean {
+  return CLAIMS_RULE_RE.test(ruleId || "");
+}
+
+/** Does an engine rule id run in this tier? */
+export function engineRuleRunsInTier(ruleId: string, tier: Tier): boolean {
+  if (tier === "rapid") return isClaimsRule(ruleId);
+  if (tier === "full") return !REMEDIATION_ONLY_RE.test(ruleId || "");
+  return true;
+}
+
+/** The engine rule ids (from a known list, e.g. the rule catalog) that a tier turns off. */
+export function disabledRuleIdsForTier(tier: Tier, ids: Iterable<string>): string[] {
+  const out: string[] = [];
+  for (const id of ids) if (!engineRuleRunsInTier(id, tier)) out.push(id);
+  return out;
+}
+
+// ── Setup rule groups (prototype RULEGROUPS) ────────────────
+// Greg's rule groups as shown on Setup > Engagement and Run Analysis. `items`
+// are rule-catalog keys (src/lib/rule-catalog.ts), so counts and toggles are the
+// engine's real checks. Groups with no items are on Greg's register but not
+// built in the engine yet.
+export interface SetupRuleGroup {
+  key: string;
+  name: string;
+  tier: "R" | "F" | "M";
+  needs: string;
+  items: string[];
+}
+
+export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
+  { key: "companions", name: "Companion charges (CC-1 to CC-13)", tier: "R", needs: "Claims extract",
+    items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_followon", "cc_admin_family", "cc_payer_codes", "cc_ed_dx"] },
+  { key: "claims_edits", name: "Denials, NCCI, add-on, drug waste, NDC", tier: "R", needs: "Claims extract",
+    items: ["denials", "ncci_ptp", "ncci_mue"] },
+  { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: [] },
+  { key: "modifiers", name: "Modifiers and coding edits", tier: "F", needs: "CDM",
+    items: ["modifier_valid", "hardcoded_mod", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },
+  { key: "status", name: "Status indicators and packaging", tier: "F", needs: "CDM",
+    items: ["si_e", "si_b", "si_q", "passthrough"] },
+  { key: "pricing", name: "Pricing and fee schedules", tier: "F", needs: "CDM, R&U",
+    items: ["markup_band", "si_a", "cms_bench", "peer", "peer_multiline", "bilateral_price", "lab_clfs", "shoppable"] },
+  { key: "pharmacy", name: "Pharmacy", tier: "F", needs: "CDM, formulary",
+    items: ["self_admin", "inactive_form", "ndc", "uom", "pbu", "multiplier"] },
+  { key: "hygiene", name: "CDM hygiene (HY-1 to HY-5)", tier: "F", needs: "CDM",
+    items: ["no_rev", "missing_hcpcs", "vague_desc", "zero_price", "price_var", "dupe", "rev_cpt", "dme_rev", "blood_rev", "implant_rev", "multi_rev", "non_billable", "device_cpt", "device_rev278", "item_master"] },
+  { key: "dormancy", name: "Dormancy, charge capture completeness", tier: "F", needs: "CDM, R&U, claims",
+    items: ["low_volume", "pricing_vs_paid"] },
+  { key: "levels", name: "Level distribution (X2 to X4)", tier: "F", needs: "CDM, R&U", items: [] },
+  { key: "chart", name: "Chart-review protocol", tier: "M", needs: "Chart samples", items: [] },
+];
+
+/** Does a setup rule group run in this tier? (prototype tierHas) */
+export function groupRunsInTier(groupTier: "R" | "F" | "M", tier: Tier): boolean {
+  if (tier === "remediation") return true;
+  if (tier === "full") return groupTier !== "M";
+  return groupTier === "R";
+}
+
+export const TIER_GROUP_LABEL: Record<"R" | "F" | "M", string> = { R: "Rapid", F: "Full", M: "Remediation" };
+
+// ── Client-facing text ──────────────────────────────────────
+/**
+ * Plain-language client text from an engine title or recommendation: rule
+ * numbers and register refs are stripped ("(CC-2)", "#20", "Rule 12:"), em
+ * dashes become commas, whitespace is tidied. Used as the default
+ * client_issue / client_change until the analyst edits them.
+ */
+export function clientText(s: string | null | undefined): string {
+  let t = String(s || "");
+  t = t.replace(/\s*\[[^\]]*\]/g, "");                                        // bracketed notes
+  t = t.replace(/\s*\((?:#\s?\d+[A-Za-z]?|CC-\d+|HY-\d+|X\d|F-[A-Z]+-\d+|BH-\d+)(?:\s*[,/]\s*(?:#\s?\d+|CC-\d+|HY-\d+|X\d))*\)/g, "");
+  t = t.replace(/\b(?:Rule|Step)\s+#?\d+(?:\.\d+)?[a-z]?\s*[:.-]?\s*/gi, "");
+  t = t.replace(/(^|\s)#\d+[A-Za-z]?\s*[:.-]?(?=\s|$)/g, "$1");
+  t = t.replace(/\b(?:CC|HY)-\d+\s*[:.-]?\s*/g, "");
+  t = t.replace(/\s*[—–]\s*/g, ", ");                                // em / en dash
+  t = t.replace(/\s{2,}/g, " ").replace(/\s+([,.;:])/g, "$1").replace(/^[,;:\s]+/, "").trim();
+  return t;
+}
+
+/** Postgres / PostgREST error for a column that doesn't exist (migration not run). */
+export function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  return err.code === "42703" || err.code === "PGRST204" || /column .* does not exist|could not find the .* column/i.test(err.message || "");
+}

@@ -15,6 +15,11 @@ import { changeFieldForCategory, AWAITING_SYNC_STATUSES } from "@/lib/change-log
 import { resolveActiveOrg } from "@/lib/active-org";
 import { runRules } from "@/lib/structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "@/lib/rule-catalog";
+import {
+  normalizeTier, engineRuleRunsInTier, TIERS, routeFinding, reportTabFor, levelFor, condense,
+  netFor, realizationKeyFor, gregRefFor, clientText, isMissingColumnError, type Tier,
+} from "@/lib/greg-model";
+import { blockedRulesFor, blockedEngineIds, type BlockedRule } from "@/lib/setup-questions";
 
 export const maxDuration = 60;
 
@@ -79,6 +84,20 @@ export async function POST(request: Request) {
       }
       await supabaseAdmin.from("audits").update({ metadata: { ...meta, scan_started_at: new Date().toISOString() } }).eq("id", auditId);
     }
+    const releaseGuard = async () => {
+      try {
+        const { data: g } = await supabaseAdmin.from("audits").select("metadata").eq("id", auditId).single();
+        const m = ((g?.metadata as any) || {}) as Record<string, any>;
+        delete m.scan_started_at;
+        await supabaseAdmin.from("audits").update({ metadata: m }).eq("id", auditId);
+      } catch { /* the guard auto-expires after 5 min regardless */ }
+    };
+
+    // Engagement tier and setup answers (Greg's model). Before the migration runs
+    // there is no tier column, so the engagement runs as Full Diagnostic.
+    const { data: engRow } = await supabaseAdmin.from("audits").select("*").eq("id", auditId).single();
+    const tier: Tier = normalizeTier((engRow as any)?.tier);
+    const setupFacts = (((engRow as any)?.metadata || {}) as any).setup_facts || {};
 
     // Fetch ALL charge items (paginated)
     let allItems: any[] = [];
@@ -103,8 +122,11 @@ export async function POST(request: Request) {
       offset += PAGE_SIZE;
     }
 
-    if (allItems.length === 0) {
-      return NextResponse.json({ error: "No charge items found for this audit" }, { status: 404 });
+    // Rapid runs on the claims extract alone, so a missing CDM is fine there; the
+    // check for "nothing loaded" happens once the claims extract is read below.
+    if (allItems.length === 0 && tier !== "rapid") {
+      await releaseGuard();
+      return NextResponse.json({ error: `No CDM loaded. ${TIERS[tier].name} needs the CDM; load it on the Imports step.` }, { status: 404 });
     }
 
     // Load R&U + formulary (by charge code) for the formulary rules, if present.
@@ -145,6 +167,22 @@ export async function POST(request: Request) {
       claimsExtract.push(...data);
       if (data.length < 1000) break;
     }
+    if (allItems.length === 0 && claimsExtract.length === 0) {
+      await releaseGuard();
+      return NextResponse.json({ error: "No claims extract loaded. Rapid Assessment needs the claims extract; load it on the Imports step." }, { status: 404 });
+    }
+    // Rapid with no CDM: the claims-extract rules attach findings to a CDM line by
+    // HCPCS. Give them one stand-in line per billed code so they still report;
+    // those findings are stored with no CDM line ("Not tied to a CDM line").
+    const SYNTH = "claims:";
+    const ccItems: any[] = allItems.length ? allItems : (() => {
+      const seen = new Map<string, any>();
+      for (const r of claimsExtract) {
+        const h = normalizeHcpcs(String(r.hcpcs ?? ""));
+        if (h && !seen.has(h)) seen.set(h, { id: SYNTH + h, procedure_number: null, charge_description: null, hcpcs_cpt_code: h, revenue_code: r.rev_code || null, gross_charge: null });
+      }
+      return [...seen.values()];
+    })();
     // NCCI PTP edits relevant to the codes billed on this review (bounded fetch).
     const claimCodes = new Set<string>();
     for (const r of claimsExtract) if (r.hcpcs) claimCodes.add(String(r.hcpcs));
@@ -217,19 +255,19 @@ export async function POST(request: Request) {
       ...runClaimsRules(allItems, claimLines),
       ...runPeerCompetitorRules(allItems, peerRows, formularyCodes),
       // Converge batch 1 — rules that use the new de-identified inputs.
-      ...runChargeCapturePairRules(allItems, claimsExtract),
-      ...runChargeCaptureBatch2Rules(allItems, claimsExtract),
+      ...runChargeCapturePairRules(ccItems, claimsExtract),
+      ...runChargeCaptureBatch2Rules(ccItems, claimsExtract),
       // Charge-capture batch 3 — Greg CC-10..CC-13 (follow-on rate, admin family, payer-specific, ED dx companions).
-      ...runProcedureFollowOnRules(allItems, claimsExtract),
-      ...runAdminFamilyRules(allItems, claimsExtract),
-      ...runPayerSpecificRules(allItems, claimsExtract),
-      ...runEdDxCompanionRules(allItems, claimsExtract),
-      ...runDenialRules(allItems, claimsExtract),
+      ...runProcedureFollowOnRules(ccItems, claimsExtract),
+      ...runAdminFamilyRules(ccItems, claimsExtract),
+      ...runPayerSpecificRules(ccItems, claimsExtract),
+      ...runEdDxCompanionRules(ccItems, claimsExtract),
+      ...runDenialRules(ccItems, claimsExtract),
       ...runPricingVsPaidRules(allItems, claimsExtract),
       ...runItemMasterRules(allItems, itemMaster),
       // Converge batch 2 — NCCI PTP unbundling + MUE unit caps (reference-driven).
-      ...runPtpUnbundlingRules(allItems, claimsExtract, ptpMap),
-      ...runMueRules(allItems, claimsExtract),
+      ...runPtpUnbundlingRules(ccItems, claimsExtract, ptpMap),
+      ...runMueRules(ccItems, claimsExtract),
     ];
     // Effective-date awareness: skip findings for CDM lines whose code/line is not
     // yet effective by the review date (e.g. a code effective 1/1/2026 in a 2025
@@ -252,9 +290,18 @@ export async function POST(request: Request) {
       if (d && d.getTime() > reviewDate.getTime()) notYetEffective.add(it.id);
     }
 
-    // Drop findings the client deactivated and any line not yet effective this year.
+    // Setup-fact gates (Greg): a rule whose required setup answer is missing
+    // produces no finding; it is recorded on audits.metadata.blocked_rules.
+    const isActiveRule = (id: string) => engineRuleRunsInTier(id, tier) && !disabledRules.has(id);
+    const blockedRules: BlockedRule[] = blockedRulesFor(setupFacts, tier, isActiveRule);
+    const blockedIds = blockedEngineIds(blockedRules);
+
+    // Drop findings the client deactivated, rules outside this tier, rules blocked
+    // on a setup answer, and any line not yet effective this year.
     const ruleResults = ruleResultsAll.filter(
       (r) => !disabledRules.has(r.rule_id)
+        && engineRuleRunsInTier(r.rule_id, tier)
+        && !blockedIds.has(r.rule_id)
         // Denial findings carry the CARC in the id (DEN.<carc>); the catalog toggle is the bare "DEN".
         && !(r.rule_id.startsWith("DEN.") && disabledRules.has("DEN"))
         && !(r.charge_item_id && notYetEffective.has(r.charge_item_id))
@@ -404,6 +451,105 @@ export async function POST(request: Request) {
       };
     };
 
+    // ── Greg's model: client-facing fields ──
+    // Per-client routing overrides and realization rates (organizations.settings).
+    const { data: orgRow } = await supabaseAdmin.from("organizations").select("settings").eq("id", userData.org_id).maybeSingle();
+    const orgSettings = (((orgRow as any)?.settings) || {}) as Record<string, any>;
+    const routing = (orgSettings.routing || null) as Record<string, string> | null;
+    const rates = (orgSettings.realization_rates || null) as Record<string, number> | null;
+
+    // Rule-to-Source map: a rule that is not validated stays internal only. While
+    // the map is empty (or the table doesn't exist yet) validation isn't applied.
+    let validatedFor: ((ruleId: string) => boolean) | null = null;
+    {
+      const { data: rs, error: rsErr } = await supabaseAdmin.from("rule_sources").select("rule_id, status");
+      if (!rsErr && rs && rs.length) {
+        const st = new Map<string, string>((rs as any[]).map((x) => [String(x.rule_id), String(x.status)]));
+        validatedFor = (id: string) => {
+          if (st.get(id) === "validated") return true;
+          const ref = gregRefFor(id, null);
+          return !!ref && st.get(ref) === "validated";
+        };
+      } else if (rsErr) {
+        console.warn("[scan] rule_sources not readable; validation not applied:", rsErr.message);
+      }
+    }
+
+    // Carry forward exclusions: a finding excluded on a prior engagement for this
+    // client stays excluded when the same rule fires on the same charge code and
+    // the line is unchanged (same price, HCPCS and revenue code).
+    const normRev = (v: any) => { const d = String(v ?? "").replace(/\D/g, ""); return d ? d.padStart(4, "0") : ""; };
+    const normCode = (v: any) => String(v ?? "").trim().toUpperCase();
+    const priorExcl = new Map<string, { reason: string | null; note: string | null; price: number | null; hcpcs: string; rev: string; at: string }>();
+    try {
+      const prior: any[] = [];
+      for (let off = 0; ; off += 1000) {
+        const { data, error } = await supabaseAdmin.from("findings")
+          .select("audit_id, rule_id, charge_item_id, exclude_reason, exclude_note, created_at")
+          .eq("org_id", userData.org_id).eq("client_status", "excluded").neq("audit_id", auditId)
+          .range(off, off + 999);
+        if (error) { if (!isMissingColumnError(error)) console.warn("[scan] prior exclusions not read:", error.message); break; }
+        if (!data || !data.length) break;
+        prior.push(...data);
+        if (data.length < 1000) break;
+      }
+      const ids = [...new Set(prior.map((p) => p.charge_item_id).filter(Boolean))];
+      const lines = new Map<string, any>();
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data } = await supabaseAdmin.from("charge_items").select("id, procedure_number, hcpcs_cpt_code, revenue_code, gross_charge").in("id", ids.slice(i, i + 200));
+        for (const l of data || []) lines.set((l as any).id, l);
+      }
+      for (const p of prior) {
+        const l = lines.get(p.charge_item_id);
+        const code = String(l?.procedure_number ?? "").trim();
+        if (!l || !code || !p.rule_id) continue;
+        const key = `${p.rule_id}||${code}`;
+        const prev = priorExcl.get(key);
+        if (prev && prev.at >= (p.created_at || "")) continue;
+        priorExcl.set(key, { reason: p.exclude_reason || null, note: p.exclude_note || null, price: l.gross_charge == null ? null : Number(l.gross_charge), hcpcs: normCode(l.hcpcs_cpt_code), rev: normRev(l.revenue_code), at: p.created_at || "" });
+      }
+    } catch (e: any) { console.warn("[scan] prior exclusions skipped:", e?.message || e); }
+    const itemById = new Map<string, any>(allItems.map((it) => [it.id, it]));
+    const priorExclusionFor = (r: RuleResult) => {
+      const it = r.charge_item_id ? itemById.get(r.charge_item_id) : null;
+      const code = String(it?.procedure_number ?? "").trim();
+      if (!it || !code) return null;
+      const p = priorExcl.get(`${r.rule_id}||${code}`);
+      if (!p) return null;
+      const price = it.gross_charge == null ? null : Number(it.gross_charge);
+      const samePrice = (p.price == null && price == null) || (p.price != null && price != null && Math.abs(p.price - price) < 0.005);
+      if (!samePrice || p.hcpcs !== normCode(it.hcpcs_cpt_code) || p.rev !== normRev(it.revenue_code)) return null;
+      return p;
+    };
+
+    const gregFields = (r: RuleResult) => {
+      const realId = r.charge_item_id && !r.charge_item_id.startsWith(SYNTH) ? r.charge_item_id : null;
+      const lineTied = !!realId;
+      const amount = Number(r.financial_impact) || 0;
+      const level = levelFor({ ruleId: r.rule_id, category: r.category, amount });
+      const validated = validatedFor ? validatedFor(r.rule_id) : true;
+      const excl = lineTied ? priorExclusionFor(r) : null;
+      const gross = level === "$" && amount > 0 ? amount : null;
+      const synthCode = r.charge_item_id?.startsWith(SYNTH) ? r.charge_item_id.slice(SYNTH.length) : "";
+      return {
+        rule_id: r.rule_id,
+        report_tab: reportTabFor(r.rule_id, r.category, lineTied),
+        owner_dept: routeFinding(r.rule_id, r.category, routing as any),
+        level,
+        client_status: excl ? "excluded" : condense({ level, validated }),
+        exclude_reason: excl ? (excl.reason || "Excluded on a prior engagement") : null,
+        exclude_note: excl ? (excl.note || "Carried from a prior engagement. The line is unchanged.") : null,
+        gross_scope: gross,
+        net_realizable: gross != null ? Math.round(netFor(gross, realizationKeyFor(r.rule_id, r.category), rates as any) * 100) / 100 : null,
+        confidence: "Expected",
+        cadence: "recurring",
+        line_tied: lineTied,
+        basis: lineTied ? null : synthCode ? `From the claims extract, code ${synthCode}. No CDM loaded for this engagement.` : "From the claims extract. Not tied to a single CDM line.",
+        client_issue: clientText(r.title) || null,
+        client_change: clientText(r.recommendation) || null,
+      };
+    };
+
     // Insert findings in batches. Precedence: a re-found approved change (lagging
     // EHR) takes over as read-only; else a prior rejection carries forward; else
     // it's a new open finding.
@@ -411,10 +557,11 @@ export async function POST(request: Request) {
       const lagging = laggingFor(r);
       const carry = lagging ? null : carryFor(r);
       return {
+        ...gregFields(r),
         audit_id: auditId,
         phase_id: ruleToPhase(r.rule_id),
         org_id: userData.org_id,
-        charge_item_id: r.charge_item_id,
+        charge_item_id: r.charge_item_id && !r.charge_item_id.startsWith(SYNTH) ? r.charge_item_id : null,
         title: r.title,
         description: (r.description || "") + (carry?.descAppend || ""),
         severity: r.severity,
@@ -431,16 +578,33 @@ export async function POST(request: Request) {
       };
     });
 
+    // Before supabase-greg-model-migration.sql runs, the client-facing columns
+    // don't exist. Detect that on the first failed batch and fall back to the
+    // pre-migration insert so the scan still works.
+    const GREG_COLS = ["rule_id", "report_tab", "owner_dept", "level", "client_status", "exclude_reason", "exclude_note", "gross_scope", "net_realizable", "confidence", "cadence", "line_tied", "basis", "client_issue", "client_change"];
+    const legacyRow = (f: Record<string, any>) => { const o = { ...f }; for (const k of GREG_COLS) delete o[k]; return o; };
+    let legacyInsert = false;
     const BATCH_SIZE = 500;
     let inserted = 0;
     for (let i = 0; i < findings.length; i += BATCH_SIZE) {
       const batch = findings.slice(i, i + BATCH_SIZE);
-      const { error } = await supabaseAdmin.from("findings").insert(batch);
+      let { error } = await supabaseAdmin.from("findings").insert(legacyInsert ? batch.map(legacyRow) : batch);
+      if (error && !legacyInsert && isMissingColumnError(error)) {
+        legacyInsert = true;
+        console.warn(`[scan] The findings table is missing the columns added by supabase-greg-model-migration.sql (${error.message}). Saving findings without rule_id, report_tab, owner_dept, client_status and the money fields. Run the migration to store them.`);
+        ({ error } = await supabaseAdmin.from("findings").insert(batch.map(legacyRow)));
+      }
       if (error) {
         console.error(`Finding insert error at ${i}:`, JSON.stringify(error));
       } else {
         inserted += batch.length;
       }
+    }
+    const tally = { included: 0, internal_only: 0, excluded: 0 };
+    for (const f of findings) {
+      if (f.client_status === "excluded") tally.excluded++;
+      else if (f.client_status === "internal_only") tally.internal_only++;
+      else tally.included++;
     }
 
     // Note which standing exceptions fired again this run.
@@ -462,13 +626,36 @@ export async function POST(request: Request) {
       .update({ total_findings: count || 0 })
       .eq("id", auditId);
 
-    // Release the scan guard.
+    // Reference vintages this run used (recorded so the run can be reproduced).
+    const references: Record<string, string | null> = {};
+    try {
+      const { data: refs } = await supabaseAdmin.from("cms_reference_sources").select("key, vintage");
+      for (const r of (refs as any[]) || []) references[r.key] = r.vintage || null;
+    } catch { /* optional */ }
+    const lastRun = {
+      at: new Date().toISOString(), tier, findings: inserted,
+      included: legacyInsert ? null : tally.included, internal_only: legacyInsert ? null : tally.internal_only, excluded: legacyInsert ? null : tally.excluded,
+      blocked: blockedRules.length, references,
+    };
+
+    // Record blocked rules + this run, and release the scan guard.
     try {
       const { data: aRow2 } = await supabaseAdmin.from("audits").select("metadata").eq("id", auditId).single();
       const meta2 = ((aRow2?.metadata as any) || {}) as Record<string, any>;
       delete meta2.scan_started_at;
+      meta2.blocked_rules = blockedRules.map((b) => ({ rule: b.rule, what: b.what, question_id: b.question_id, owner: b.owner }));
+      meta2.last_run = lastRun;
       await supabaseAdmin.from("audits").update({ metadata: meta2 }).eq("id", auditId);
     } catch { /* the guard auto-expires after 5 min regardless */ }
+
+    // History (append-only; best effort until the migration has run).
+    {
+      const parts = [`${inserted.toLocaleString("en-US")} findings`];
+      if (!legacyInsert) parts.push(`${tally.included.toLocaleString("en-US")} for the client, ${tally.internal_only.toLocaleString("en-US")} internal only${tally.excluded ? `, ${tally.excluded.toLocaleString("en-US")} excluded (carried from a prior engagement)` : ""}`);
+      const detail = `${TIERS[tier].name}. ${parts.join(": ")}. ${blockedRules.length ? `${blockedRules.length} rule${blockedRules.length === 1 ? "" : "s"} blocked, waiting on setup answers (${blockedRules.map((b) => b.rule).join(", ")}).` : "No rules blocked."}`;
+      const { error: evErr } = await supabaseAdmin.from("engagement_events").insert({ audit_id: auditId, org_id: userData.org_id, actor: user.id, action: "Ran analysis", detail });
+      if (evErr) console.warn("[scan] engagement_events not written:", evErr.message);
+    }
 
     // Summary by rule
     const summary: Record<string, { count: number; severity: string }> = {};
@@ -484,6 +671,13 @@ export async function POST(request: Request) {
       itemsScanned: allItems.length,
       findingsGenerated: inserted,
       totalFindings: count || 0,
+      tier,
+      included: legacyInsert ? null : tally.included,
+      internal_only: legacyInsert ? null : tally.internal_only,
+      excluded: legacyInsert ? null : tally.excluded,
+      blocked: blockedRules.length,
+      blockedRules,
+      legacyInsert,
       summary,
     });
   } catch (err: any) {

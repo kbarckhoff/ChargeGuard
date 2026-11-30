@@ -1,0 +1,168 @@
+// ─── Setup questions (Greg's Platform Setup Questionnaire v1.0) ──────
+// The facility facts no data file contains. Answers live on
+// audits.metadata.setup_facts as { q1: "...", ..., q30: "..." }.
+//
+// Gating (Greg: "A gated rule returns 'blocked, awaiting [fact]' rather than a
+// false result"): a rule whose required question is unanswered produces NO
+// finding. It is listed on audits.metadata.blocked_rules instead, so it shows up
+// as an open item. Only questions in the engagement's tier are asked, so a gate
+// only applies through questions that tier asks (Rapid asks the 8 flagged ones).
+// Only rules that exist in the engine are gated; register rules not built yet
+// (340B modifiers #26, QW waived tests, ED level distribution X1) list no engine
+// ids, so they never block anything.
+//
+// Pure module: no I/O, safe for client components and the scan.
+
+import type { Tier } from "./greg-model";
+
+export type QuestionInput = "text" | "select";
+
+export interface SetupQuestion {
+  id: string;           // "q1".."q30"
+  n: number;
+  section: SetupSection;
+  question: string;
+  why: string;          // Greg's "Why it matters"
+  owner: string;        // usually answered by
+  unlocks: string;      // rules the answer unlocks (short)
+  rapid: boolean;       // asked in a Rapid Assessment
+  input: QuestionInput;
+  options?: string[];
+}
+
+export const SETUP_SECTIONS = [
+  "Engagement",
+  "Pricing and pharmacy",
+  "Lab, devices, routing",
+  "Compliance and coverage",
+  "Facility and levels",
+] as const;
+export type SetupSection = (typeof SETUP_SECTIONS)[number];
+
+const Q = (
+  n: number, section: SetupSection, question: string, why: string, owner: string, unlocks: string,
+  rapid = false, options?: string[],
+): SetupQuestion => ({ id: `q${n}`, n, section, question, why, owner, unlocks, rapid, input: options ? "select" : "text", options });
+
+const YES_NO = ["Yes", "No"];
+
+export const SETUP_QUESTIONS: SetupQuestion[] = [
+  Q(1, "Engagement", "A/B MAC jurisdiction and fee-schedule locality", "Drives every fee-schedule and coverage lookup. The wrong contractor means the wrong rules.", "Revenue integrity", "Every fee-schedule lookup", true),
+  Q(2, "Engagement", "Facility type (OPPS hospital, REH, ASC, SNF, HHA)", "Determines which rules apply.", "Revenue integrity", "Which rules apply", true,
+    ["OPPS hospital", "Rural emergency hospital (REH)", "Ambulatory surgery center (ASC)", "Skilled nursing facility (SNF)", "Home health agency (HHA)", "Other"]),
+  Q(3, "Engagement", "Reporting period of the data files", "Scopes R&U weighting and claims matching.", "Data / IT", "R&U weighting, claims matching", true),
+  Q(4, "Pricing and pharmacy", "340B covered-entity status and 340B ID", "Shifts drug payment from ASP+6% to ASP-22.5%. A seven-figure swing.", "Pharmacy", "#26 340B modifiers, drug payment basis"),
+  Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "#24 drug waste JW/JZ"),
+  Q(6, "Pricing and pharmacy", "Formulary source of truth (NDC, package size, UOM, status)", "Billing-unit and inactive-line findings.", "Pharmacy", "#12, #18"),
+  Q(7, "Pricing and pharmacy", "MAC-priced or invoice-priced products (for example, certain skin substitutes)", "These need the actual invoice cost on the claim. No file shows this.", "Revenue integrity", "Invoice-cost findings"),
+  Q(8, "Lab, devices, routing", "CLIA certificate type and point-of-care test list", "Governs which waived-test (QW) billing is allowed.", "Laboratory", "#1 waived-test (QW) modifiers"),
+  Q(9, "Lab, devices, routing", "Rev 278 device classification by device type", "Enables C-code assignment through the crosswalk.", "Supply chain", "C-code assignment"),
+  Q(10, "Lab, devices, routing", "Cost-center routing for dual-assigned items (IOLs, skin substitutes)", "These route by the facility's own cost-center setup.", "Finance", "IOLs, skin substitutes"),
+  Q(11, "Lab, devices, routing", "What is hardcoded in the CDM today (modifiers)", "Separates buildable modifier fixes from judgment ones.", "Revenue integrity", "#1 vs #2 split"),
+  Q(12, "Lab, devices, routing", "PC/TC billing configuration by department", "Drives TC/26 modifier logic.", "Revenue integrity", "TC/26 logic"),
+  Q(13, "Compliance and coverage", "Medical necessity / ABN process (LCD-NCD checks, GA/GX/GZ modifiers)", "Coverage-denial and ABN findings.", "Compliance", "#30, coverage denials"),
+  Q(14, "Compliance and coverage", "Price transparency posture (MRF status, shoppable services coverage)", "Transparency compliance findings.", "Compliance", "#44"),
+  Q(15, "Compliance and coverage", "Imaging equipment inventory (film, CR, NEMA XR-29 status)", "Drives FX/FY/CT imaging modifiers.", "Radiology", "FX/FY/CT modifiers"),
+  Q(16, "Facility and levels", "Facility profile", "Selects which rules run and which files are required.", "CFO / revenue cycle", "Rule set, required files", true,
+    ["Acute general hospital", "Critical access hospital", "Psychiatric hospital", "Hospital-based behavioral health (PHP/IOP)", "Residential / substance use treatment", "Professional (pro-fee) practice"]),
+  Q(17, "Facility and levels", "Does the facility treat substance use disorder (42 CFR Part 2 applies)?", "Triggers the patient-data privacy gate.", "Compliance", "Patient-data privacy gate", true, YES_NO),
+  Q(18, "Facility and levels", "ED level source (CDM level codes, claim APC level or internal acuity points) and is the leveling criteria document available?", "Needed for ED level distribution (X1).", "ED director / HIM", "X1 ED level distribution"),
+  Q(19, "Facility and levels", "Which clinics assign E/M levels, and which payers pay by level?", "Needed for X2 valuation.", "Revenue integrity", "X2"),
+  Q(20, "Facility and levels", "Surgery levels: OR-time tiers in the CDM, APC level or other? Is an OR log (minutes) available?", "Needed for X3.", "Perioperative", "X3"),
+  Q(21, "Facility and levels", "Endoscopy levels: CDM tiers, APC level or other?", "Needed for X4.", "GI services", "X4"),
+  Q(22, "Facility and levels", "Peer group: trauma designation, teaching status, bed size, rural or urban", "Sets the benchmark peer group.", "Finance / planning", "Benchmark peer group"),
+  Q(23, "Facility and levels", "Pro-fee scope (specialties, rendering providers, locality)", "Needed for pro-fee rules.", "Practice manager", "Pro-fee rules"),
+  Q(24, "Facility and levels", "Anesthesia and recovery: billed separately on the facility claim (037x, 071x) or included in the OR level plus time? Which cases are exempt?", "Needed for CC-2.", "Perioperative / Finance", "CC-2 OR companions", true,
+    ["Billed separately (037x and 071x)", "Included in the OR level plus time", "Mixed: some cases exempt"]),
+  Q(25, "Facility and levels", "ED: is venipuncture or IV start charged separately, or included in the ED visit?", "Needed for CC-1 and CC-6.", "ED director", "CC-1, CC-6", true,
+    ["Charged separately", "Included in the ED visit"]),
+  Q(26, "Facility and levels", "Which department charges arterial punctures and blood gases?", "Needed for CC-6.", "Respiratory / Lab", "CC-6", false,
+    ["Respiratory therapy", "Laboratory", "Both"]),
+  Q(27, "Facility and levels", "Which collection codes does the facility charge (36415, 36416, 36591, 36592, 36600), and in which departments?", "Needed for CC-6.", "Lab / infusion", "CC-6 collection companions"),
+  Q(28, "Facility and levels", "Vaccines: which outpatient areas give vaccines billed to payers, and does the facility take part in Vaccines for Children?", "Needed for CC-5.", "Clinics / pharmacy", "CC-5 vaccine companions", true),
+  Q(29, "Facility and levels", "Devices supplied at no cost (warranty or manufacturer credit): how are they reported on the claim?", "Needed for CC-4.", "Supply chain / RI", "CC-4, #31 device credits"),
+  Q(30, "Facility and levels", "Transfusion administration: which department charges it, and are product and administration charged in different departments?", "Needed for CC-3.", "Blood bank / nursing", "CC-3"),
+];
+
+export const QUESTION_BY_ID: Record<string, SetupQuestion> = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q]));
+
+export type SetupFacts = Record<string, string | null | undefined>;
+
+/** A question counts as answered when it has a real value (not blank, not "unknown"). */
+export function isAnswered(v: unknown): boolean {
+  const s = String(v ?? "").trim().toLowerCase();
+  return !!s && s !== "unknown" && s !== "not answered";
+}
+
+/** The questions asked for a tier: Rapid asks only the rapid-flagged ones. */
+export function questionsForTier(tier: Tier): SetupQuestion[] {
+  return tier === "rapid" ? SETUP_QUESTIONS.filter((q) => q.rapid) : SETUP_QUESTIONS;
+}
+
+// ── Setup-fact gates ────────────────────────────────────────
+export interface SetupGate {
+  rule: string;          // Greg register ref, e.g. "CC-2"
+  what: string;          // plain-language rule name
+  questions: string[];   // every in-tier question here must be answered
+  engineIds: string[];   // exact engine rule ids this gate holds back
+}
+
+export const SETUP_GATES: SetupGate[] = [
+  { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: [] },          // not built in the engine yet
+  { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: [] },          // not built in the engine yet
+  { rule: "X1", what: "ED level distribution", questions: ["q18"], engineIds: [] },                 // not built in the engine yet
+  { rule: "CC-2", what: "OR anesthesia and recovery companions", questions: ["q24"], engineIds: ["CC2.or_no_anesthesia", "CC2.or_no_recovery"] },
+  { rule: "CC-6", what: "Specimen collection companions", questions: ["q25", "q26", "q27"], engineIds: ["CC.coll_no_lab"] },
+  { rule: "CC-5", what: "Vaccine companions", questions: ["q28"], engineIds: ["CC2.imm_product_no_admin"] },
+  { rule: "CC-4", what: "Device companions (procedure with no device C-code)", questions: ["q29"], engineIds: ["CC2.dev_proc_no_ccode", "IM.device"] },
+  { rule: "#31", what: "Device credits and missing device C-codes", questions: ["q29"], engineIds: ["2c.F", "2c.R"] },
+  { rule: "CC-3", what: "Blood product and transfusion companions", questions: ["q30"], engineIds: ["CC2.blood_product_no_admin", "CC2.blood_admin_no_product"] },
+];
+
+export interface BlockedRule {
+  rule: string;
+  what: string;
+  question_id: string;   // first unanswered question that blocks it
+  owner: string;
+  engine_ids: string[];
+}
+
+/**
+ * Rules blocked right now. `isActive(engineId)` says whether an engine rule would
+ * otherwise run (tier, facility type and rule toggles); a gate whose engine rules
+ * are all off, or that the engine does not implement, blocks nothing.
+ */
+export function blockedRulesFor(facts: SetupFacts | null | undefined, tier: Tier, isActive: (engineId: string) => boolean = () => true): BlockedRule[] {
+  const asked = new Set(questionsForTier(tier).map((q) => q.id));
+  const out: BlockedRule[] = [];
+  for (const g of SETUP_GATES) {
+    const live = g.engineIds.filter(isActive);
+    if (!live.length) continue;
+    const missing = g.questions.find((qid) => asked.has(qid) && !isAnswered(facts?.[qid]));
+    if (!missing) continue;
+    out.push({ rule: g.rule, what: g.what, question_id: missing, owner: QUESTION_BY_ID[missing]?.owner || "", engine_ids: live });
+  }
+  return out;
+}
+
+/** Engine rule ids held back by the blocked rules. */
+export function blockedEngineIds(blocked: BlockedRule[]): Set<string> {
+  const s = new Set<string>();
+  for (const b of blocked) b.engine_ids.forEach((id) => s.add(id));
+  return s;
+}
+
+/** Rules (by Greg ref) that a question unlocks in the engine, for the UI. */
+export function gatesForQuestion(qid: string): SetupGate[] {
+  return SETUP_GATES.filter((g) => g.questions.includes(qid) && g.engineIds.length > 0);
+}
+
+// ── Facility profile (q16) ↔ engine facility type ───────────
+// The engine supports four facility types; two of Greg's six profiles have no
+// rule set yet and fall back to the acute set.
+export const FACILITY_PROFILE_LABEL: Record<string, string> = {
+  short_term_acute: "Acute general hospital",
+  critical_access: "Critical access hospital",
+  behavioral_php_iop: "Hospital-based behavioral health (PHP/IOP)",
+  pro_fee: "Professional (pro-fee) practice",
+};

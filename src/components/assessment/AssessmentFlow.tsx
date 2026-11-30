@@ -701,7 +701,8 @@ function OrphanPeers({ comps, peerCounts, auditId, onChanged }: any) {
   );
 }
 
-function Peer({ comps, setComps, saveComps, auditId, peerCounts, onBack }: any) {
+// Exported so the Setup stepper (src/components/setup/PeerStep.tsx) reuses it unchanged.
+export function Peer({ comps, setComps, saveComps, auditId, peerCounts, onBack }: any) {
   // The analysis runs automatically after peer files are added or changed
   // (debounced). No manual "run" button.
   const [scanState, setScanState] = useState<"idle" | "running" | "done">("idle");
