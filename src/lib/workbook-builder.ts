@@ -7,7 +7,10 @@
 //   <Department>  Questions block, then Lines to correct (fixed columns)
 //   Open Items    setup questions that block rules, with YOUR ANSWER
 // Every row a hospital edits carries a hidden "Row ID" column so answers and
-// line statuses round-trip to the exact finding (or setup question).
+// line statuses round-trip to the exact finding (or setup question), plus a
+// hidden "Row Key" column with the finding's stable carry key (finding-carry's
+// carryKey: rule + charge code). A re-run deletes and re-inserts findings, so
+// the Row ID can go stale; the importer then matches the row by its key.
 //
 // Client files never carry rule numbers, status indicators, APCs, internal
 // fields (effort, days to cash, dependencies) or internal-only findings. Every
@@ -16,11 +19,30 @@
 
 import * as XLSX from "xlsx";
 import { clientSafeText } from "./greg-model";
+import { carryKey } from "./finding-carry";
 import { money, PHASES, type OppAction } from "./opportunity";
 
 export const ROW_ID = "Row ID";
-export const Q_HEADERS = ["Priority", "Level", "Question", "Topic", "Why / what it unlocks", "Suggested answerer", "YOUR ANSWER", "Status", ROW_ID];
-export const L_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "What to change", "Gross $", "MC+MA $", "Status", ROW_ID];
+export const ROW_KEY = "Row Key";
+export const Q_HEADERS = ["Priority", "Level", "Question", "Topic", "Why / what it unlocks", "Suggested answerer", "YOUR ANSWER", "Status", ROW_ID, ROW_KEY];
+export const L_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "What to change", "Gross $", "MC+MA $", "Status", ROW_ID, ROW_KEY];
+
+// ── Stable row key ──────────────────────────────────────────
+// The carry key holds the internal rule id, which a client file must never show
+// in plain text, so the hidden cell stores it base64url-encoded.
+const KEY_PREFIX = "k1.";
+export function encodeRowKey(key: string | null | undefined): string {
+  return key ? KEY_PREFIX + Buffer.from(key, "utf8").toString("base64url") : "";
+}
+export function decodeRowKey(cellValue: string | null | undefined): string | null {
+  const v = String(cellValue ?? "").trim();
+  if (!v.startsWith(KEY_PREFIX)) return null;
+  try { return Buffer.from(v.slice(KEY_PREFIX.length), "base64url").toString("utf8") || null; } catch { return null; }
+}
+/** Encoded stable key for a finding row (rule + charge code; see finding-carry). */
+export function rowKeyFor(f: { rule_id?: string | null; charge_item_id?: string | null; charge_code?: string | null; basis?: string | null; title?: string | null }): string {
+  return encodeRowKey(carryKey(f));
+}
 export const O_HEADERS = ["Question", "Why it matters", "YOUR ANSWER", ROW_ID];
 export const START_HEADERS = ["Rank", "Action", "Owner", "Phase", "Net per year", "Confidence"];
 
@@ -42,8 +64,9 @@ export function sheetName(dept: string): string {
   return dept.replace(/[\\/?*[\]:]/g, "-").replace(/\s+-\s+|-/g, " - ").replace(/\s{2,}/g, " ").slice(0, 31).trim();
 }
 
-function widths(ws: XLSX.WorkSheet, cols: number[], hiddenIdx?: number) {
-  ws["!cols"] = cols.map((wch, i) => (i === hiddenIdx ? { wch: 2, hidden: true } : { wch }));
+function widths(ws: XLSX.WorkSheet, cols: number[], hiddenIdx?: number | number[]) {
+  const hidden = new Set(Array.isArray(hiddenIdx) ? hiddenIdx : hiddenIdx == null ? [] : [hiddenIdx]);
+  ws["!cols"] = cols.map((wch, i) => (hidden.has(i) ? { wch: 2, hidden: true } : { wch }));
 }
 
 // ── Inputs ──────────────────────────────────────────────────
@@ -57,6 +80,7 @@ export interface WbQuestion {
   answerer: string;
   answer: string;
   status: string;        // "" | Answered
+  key?: string;          // encoded stable key (rowKeyFor)
 }
 export interface WbLine {
   id: string;
@@ -68,6 +92,7 @@ export interface WbLine {
   gross: number | null;
   mcma: number | null;
   status: string;        // "" | Done | Won't change: note
+  key?: string;          // encoded stable key (rowKeyFor)
 }
 export interface WbOpenItem { qid: string; question: string; why: string; answer: string }
 
@@ -127,13 +152,13 @@ export function buildDepartmentWorkbook(args: {
     ["Questions"],
     Q_HEADERS,
   ];
-  for (const q of args.questions) d.push([q.priority, q.level, clientSafe(q.question), clientSafe(q.topic), clientSafe(q.why), q.answerer, q.answer, q.status, q.id]);
+  for (const q of args.questions) d.push([q.priority, q.level, clientSafe(q.question), clientSafe(q.topic), clientSafe(q.why), q.answerer, q.answer, q.status, q.id, q.key || ""]);
   if (!args.questions.length) d.push(["", "", "No questions for this department."]);
   d.push([], ["Lines to correct"], L_HEADERS);
-  for (const l of args.lines) d.push([l.cdmCode, l.hcpcs, l.description, clientSafe(l.issue), clientSafe(l.change), l.gross ?? "", l.mcma ?? "", l.status, l.id]);
+  for (const l of args.lines) d.push([l.cdmCode, l.hcpcs, l.description, clientSafe(l.issue), clientSafe(l.change), l.gross ?? "", l.mcma ?? "", l.status, l.id, l.key || ""]);
   if (!args.lines.length) d.push(["", "", "No lines to correct for this department."]);
   const ws = XLSX.utils.aoa_to_sheet(d);
-  widths(ws, [12, 12, 52, 22, 44, 22, 36, 18, 0], 8);
+  widths(ws, [12, 12, 52, 22, 44, 22, 36, 18, 0, 0], [8, 9]);
   XLSX.utils.book_append_sheet(wb, ws, sheetName(args.department));
 
   const o: string[][] = [
@@ -160,7 +185,7 @@ export function buildDepartmentWorkbook(args: {
     if (r[0] === "Lines to correct") { inLines = true; continue; }
     if (r === Q_HEADERS || r === L_HEADERS) continue;
     r.forEach((v, i) => {
-      if (i === 8) return;
+      if (i === 8 || i === 9) return;
       if (inLines && i <= 2) return;
       if (hasClientViolation(v)) violations.push(String(v));
     });
@@ -232,8 +257,8 @@ export function aoaWorkbook(sheet: string, aoa: (string | number | null)[][], co
 }
 
 // ── Parse a returned workbook ───────────────────────────────
-export interface ParsedQuestion { id: string; question: string; answer: string; status: string }
-export interface ParsedLine { id: string; cdmCode: string; description: string; status: string }
+export interface ParsedQuestion { id: string; key: string | null; question: string; answer: string; status: string }
+export interface ParsedLine { id: string; key: string | null; cdmCode: string; description: string; status: string }
 export interface ParsedOpenItem { qid: string; question: string; answer: string }
 export interface ParsedWorkbook {
   marker: string | null;
@@ -274,7 +299,7 @@ export function parseReturnedWorkbook(buf: ArrayBuffer | Buffer): ParsedWorkbook
         for (const r of b.rows) {
           const id = cell(r[idCol]);
           if (!id) continue;
-          res.questions.push({ id, question: cell(r[c("question")]), answer: cell(r[c("your answer")]), status: cell(r[c("status")]) });
+          res.questions.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), question: cell(r[c("question")]), answer: cell(r[c("your answer")]), status: cell(r[c("status")]) });
         }
       } else if (h.includes("what to change")) {
         res.sheet = res.sheet || name;
@@ -283,7 +308,7 @@ export function parseReturnedWorkbook(buf: ArrayBuffer | Buffer): ParsedWorkbook
         for (const r of b.rows) {
           const id = cell(r[idCol]);
           if (!id) continue;
-          res.lines.push({ id, cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]) });
+          res.lines.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]) });
         }
       } else if (h.includes("why it matters") && h.includes("your answer")) {
         const b = block(rows, i);
@@ -297,6 +322,48 @@ export function parseReturnedWorkbook(buf: ArrayBuffer | Buffer): ParsedWorkbook
     }
   }
   return res;
+}
+
+// ── Resolve returned rows to the current findings ───────────
+export interface ResolvableFinding {
+  id: string;
+  rule_id?: string | null;
+  charge_item_id?: string | null;
+  charge_code?: string | null;
+  basis?: string | null;
+  title?: string | null;
+  owner_dept?: string | null;
+  client_status?: string | null;
+}
+
+/**
+ * Match each returned row to a current finding of this engagement + department:
+ * by Row ID first, then by the stable Row Key (a re-run since the workbook was
+ * built gave the findings new ids). Internal-only and excluded findings never
+ * match. Returns the current finding id per returned row id (unmatched rows are
+ * left out) and how each was matched.
+ */
+export function resolveWorkbookRows<T extends ResolvableFinding>(
+  rows: { id: string; key: string | null }[],
+  current: T[],
+  dept: string,
+): { byRowId: Map<string, T>; byKey: number; unknown: string[] } {
+  const eligible = current.filter((f) => (f.owner_dept || "Chargemaster / Finance") === dept && !["excluded", "internal_only"].includes(f.client_status || "included"));
+  const byId = new Map(eligible.map((f) => [f.id, f]));
+  const byStable = new Map<string, T>();
+  for (const f of eligible) { const k = carryKey(f); if (k && !byStable.has(k)) byStable.set(k, f); }
+  const out = new Map<string, T>();
+  const unknown: string[] = [];
+  let viaKey = 0;
+  for (const r of rows) {
+    if (out.has(r.id)) continue;
+    const hit = byId.get(r.id);
+    if (hit) { out.set(r.id, hit); continue; }
+    const k = r.key ? byStable.get(r.key) : undefined;
+    if (k) { out.set(r.id, k); viaKey++; continue; }
+    unknown.push(r.id);
+  }
+  return { byRowId: out, byKey: viaKey, unknown };
 }
 
 /** Interpret a line Status cell: Done, Won't change (with the reason after it), or nothing. */

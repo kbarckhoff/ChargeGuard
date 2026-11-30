@@ -2,8 +2,8 @@ import { PageHead } from "@/components/layout/PageHead";
 import { NoEngagement } from "@/components/engagement/common";
 import { ReportsView } from "@/components/engagement/ReportsView";
 import { pageEngagement } from "@/lib/page-engagement";
-import { clientFacing, loadFindings } from "@/lib/engagement-data";
-import { DEPARTMENTS } from "@/lib/greg-model";
+import { clientFacing, loadFindings, ruleValidationOff } from "@/lib/engagement-data";
+import { DEPARTMENTS, validationAckOf } from "@/lib/greg-model";
 
 // Reports: Act / Decide / Explore / Internal downloads for the engagement.
 // Only files that really exist are downloadable; the rest say "Not built yet".
@@ -38,6 +38,8 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       lastWorkbook={last["Built workbook"] || null}
       lastScoping={last["Downloaded scoping sheet"] || null}
       lastRun={last["Ran analysis"] || a.metadata?.last_run?.at || null}
+      validationOff={await ruleValidationOff(admin)}
+      validationAck={validationAckOf(a)}
     />
   );
 }

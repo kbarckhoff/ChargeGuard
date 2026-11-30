@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { engagementFor, type EngagementCtx } from "@/lib/engagement-data";
+import { engagementFor, ruleValidationOff, type EngagementCtx } from "@/lib/engagement-data";
+import { VALIDATION_ACK_LABEL, VALIDATION_OFF_TEXT, validationAckOf } from "@/lib/greg-model";
 
 // Small helpers for the Greg-model route handlers (summary, workbooks,
 // history, client settings, rule library).
@@ -41,6 +42,17 @@ export async function ownerRequest(): Promise<{ ok: true; admin: any; userId: st
   const { data: me } = await admin.from("users").select("is_platform_owner").eq("id", user.id).maybeSingle();
   if (!me?.is_platform_owner) return { ok: false, res: fail("Only an admin can do this.", 403) };
   return { ok: true, admin, userId: user.id };
+}
+
+/**
+ * Client downloads (workbooks, Start Here, SOW drafts) are blocked while rule
+ * validation is off, until someone acknowledges it once for this engagement.
+ * Returns the error response to send, or null when the download may go ahead.
+ */
+export async function clientExportGate(admin: any, ctx: EngagementCtx): Promise<NextResponse | null> {
+  if (validationAckOf(ctx.audit)) return null;
+  if (!(await ruleValidationOff(admin))) return null;
+  return fail(`${VALIDATION_OFF_TEXT} Client files are blocked for this engagement until you tick "${VALIDATION_ACK_LABEL}" on Reports or Workbooks, or validate rules in the Rule library.`, 409);
 }
 
 export const fileSafe = (s: string) => (s || "").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "Client";

@@ -551,3 +551,16 @@ export function isMissingColumnError(err: { code?: string; message?: string } | 
   if (!err) return false;
   return err.code === "42703" || err.code === "PGRST204" || /column .* does not exist|could not find the .* column/i.test(err.message || "");
 }
+
+// ── Rule validation off (empty Rule library) ────────────────
+// While rule_sources is empty the scan does not apply validation, so every
+// rule's findings are client-facing. That state must be visible, and client
+// downloads need a one-time acknowledgement per engagement
+// (audits.metadata.validation_ack).
+export const VALIDATION_OFF_TEXT = "Rule validation is off: no rules have been validated in the Rule library, so every rule's findings are client-facing.";
+export const VALIDATION_ACK_LABEL = "I understand, export anyway";
+export interface ValidationAck { user_id: string; user_email: string | null; at: string }
+export function validationAckOf(audit: any): ValidationAck | null {
+  const a = audit?.metadata?.validation_ack;
+  return a && typeof a === "object" && a.at ? (a as ValidationAck) : null;
+}

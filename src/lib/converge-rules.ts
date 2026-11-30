@@ -481,6 +481,8 @@ export function runEdDxCompanionRules(cdm: CdmLite[], claims: ClaimRow[]): Conve
 export const NON_DENIAL_CARCS = new Set(["1", "2", "3", "45", "253"]);
 export const carcNumber = (code: string | null | undefined) => String(code ?? "").trim().toUpperCase().replace(/^(CO|PR|OA|PI|CR)[\s-]*/, "");
 export const isDenialCode = (code: string | null | undefined) => { const c = carcNumber(code); return !!c && !NON_DENIAL_CARCS.has(c); };
+/** CARC as used in the denial rule id (DEN.<carc>): group prefix and leading zeros dropped. */
+export const denialRuleCarc = (code: string | null | undefined) => carcNumber(code).replace(/^0+(?=[0-9A-Z])/, "");
 
 /**
  * Denial analysis: recurring denial reasons by code + CARC + payer, from the
@@ -494,7 +496,9 @@ export function runDenialRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRule
   for (const r of claims) {
     if (!isDenialCode(r.denial_code)) continue;
     const h = norm(r.hcpcs); if (!h) continue;
-    const key = `${h}|${r.denial_code}`;
+    // Key on the bare CARC so "CO-97", "CO97", "097" and "97" are one finding (DEN.97),
+    // not one per spelling of the code in the extract.
+    const key = `${h}|${denialRuleCarc(r.denial_code)}`;
     const e = agg.get(key) || { count: 0, denied: 0, payers: new Set() };
     e.count++; e.denied += Math.max(0, (r.billed_amount || 0) - (r.paid_amount || 0));
     if (r.payer) e.payers.add(r.payer);

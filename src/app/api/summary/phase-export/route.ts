@@ -1,6 +1,6 @@
 import { loadFindings, logEvent, opportunityFor } from "@/lib/engagement-data";
 import { buildScopingWorkbook, buildSowWorkbook, clientSafe, hasClientViolation } from "@/lib/workbook-builder";
-import { engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
+import { clientExportGate, engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
 
@@ -22,6 +22,8 @@ export async function GET(request: Request) {
   const clientName = ctx.audit.hospital_name || "Client";
 
   if (kind === "sow") {
+    const gate = await clientExportGate(admin, ctx);
+    if (gate) return gate;
     const bad = actions.map((a) => clientSafe(a.text)).find(hasClientViolation);
     if (bad) return fail(`Client-output check failed on "${bad.slice(0, 80)}". Edit the finding text and try again.`, 422);
   }

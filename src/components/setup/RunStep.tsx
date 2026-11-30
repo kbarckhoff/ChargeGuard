@@ -10,6 +10,7 @@ import { REFERENCE_SOURCES } from "@/lib/reference-sources";
 import type { StepProps } from "./types";
 import { filesForTier, countFor } from "./ImportsStep";
 import { BTN_P, BTN_S, Card, Chip, Kpi, Callout, LINK, TH, TD } from "./ui";
+import { ValidationOffBanner } from "@/components/engagement/common";
 
 // Which loaded file each "needs" word refers to.
 const NEED_FILE: Record<string, string> = { "Claims extract": "claims_extract", claims: "claims_extract", CDM: "cdm", "R&U": "ru", formulary: "formulary", "Chart samples": "chart" };
@@ -60,6 +61,8 @@ export function RunStep({ data, go }: StepProps) {
           </div>
         </div>
         <div className="px-6 pb-6 flex flex-col gap-4">
+          {/* ruleSources null = the Rule library is empty (or unreadable): the scan applies no validation. */}
+          {data.ruleSources == null && <ValidationOffBanner />}
           <div className="grid grid-cols-4 gap-3">
             <Kpi label="Rules that will run" value={willRun} band={TIERS[data.tier].name} />
             <Kpi label="Not in this tier" value={notInTier} />

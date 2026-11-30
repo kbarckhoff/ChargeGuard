@@ -1,7 +1,7 @@
 import { DEPARTMENTS } from "@/lib/greg-model";
 import { departmentContents, loadFindings, logEvent, opportunityFor } from "@/lib/engagement-data";
 import { buildDepartmentWorkbook, sheetName } from "@/lib/workbook-builder";
-import { engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
+import { clientExportGate, engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
 
@@ -15,6 +15,8 @@ export async function GET(request: Request) {
   const { admin, ctx } = r;
   const dept = sp.get("department") || "";
   if (!(DEPARTMENTS as readonly string[]).includes(dept)) return fail("Unknown department");
+  const gate = await clientExportGate(admin, ctx);
+  if (gate) return gate;
 
   const { rows, migrationMissing } = await loadFindings(admin, ctx.audit.id);
   if (migrationMissing) return fail("The database update for workbooks hasn't been run yet (supabase-greg-model-migration.sql).", 409);

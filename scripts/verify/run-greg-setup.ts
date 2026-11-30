@@ -104,7 +104,10 @@ console.log("\n(6) Re-run keeps client work (same engagement)");
   const fresh = (o: any) => ({ client_status: "included", exclude_reason: null, exclude_note: null, client_issue: "New issue", client_change: "New change", ...o });
 
   const a = inheritFields(fresh({ rule_id: "12", charge_item_id: "L1" }), prev.get("L|12|L1"));
-  check("Done status kept", a.client_status === "done", a.client_status);
+  // Done but still produced by the new run: reopens as the new result (fix #5), work kept.
+  check("Done finding still produced reopens as included", a.client_status === "included", a.client_status);
+  const a2 = inheritFields(fresh({ rule_id: "12", charge_item_id: "L1", client_status: "internal_only" }), prev.get("L|12|L1"));
+  check("Done finding of a now-unvalidated rule reopens as internal_only (never leaks)", a2.client_status === "internal_only", a2.client_status);
   check("question, level, answerer, answer, hospital note kept", a.question === "Is 0123 retired?" && a.question_level === "line" && a.suggested_answerer === "Pharmacy" && a.answer === "Yes, fixed" && a.hospital_note === "Fixed 5/1", a);
   check("edited wording kept over new wording", a.client_issue === "Edited issue" && a.client_change === "Edited change", a);
 

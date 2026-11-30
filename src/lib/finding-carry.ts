@@ -95,7 +95,10 @@ export function indexPrevious(rows: CarryRow[]): Map<string, CarryRow> {
 /**
  * Merge a previous finding's client work into a newly produced finding.
  *   client_status   the previous one, unless the previous was internal_only and
- *                   the new result differs (then the new one).
+ *                   the new result differs (then the new one), or the previous
+ *                   was Done (the hospital said it was fixed, but this run still
+ *                   finds it, so it comes back as the new result: included, or
+ *                   internal_only for an unvalidated rule; see reopensDone).
  *   exclude_*       follow whichever status was kept.
  *   text fields     the previous value when it has one, else the new value.
  * Returns the fields to overlay on the new row (empty when there is no match).
@@ -108,6 +111,7 @@ export function inheritFields(next: CarryRow, prev: CarryRow | null | undefined)
   // included -> internal_only when the rule is no longer validated (never leak it to the client).
   const nextStatus = next.client_status || null;
   const useNew = !prevStatus
+    || reopensDone(prev)
     || (prevStatus === "internal_only" && nextStatus !== "internal_only")
     || (prevStatus === "included" && nextStatus === "internal_only");
   if (useNew) {
@@ -124,6 +128,16 @@ export function inheritFields(next: CarryRow, prev: CarryRow | null | undefined)
     else out[k] = prev[k] != null ? prev[k] : (next[k] ?? null);
   }
   return out;
+}
+
+/**
+ * The hospital marked the finding Done, yet the new run still produces it: the
+ * fix did not land. It reopens (status from the new run) and keeps its text
+ * fields, including the hospital note; the scan logs an activity note.
+ */
+export const DONE_STILL_PRESENT = "Still present after the hospital marked it Done";
+export function reopensDone(prev: CarryRow | null | undefined): boolean {
+  return !!prev && prev.client_status === "done";
 }
 
 /**

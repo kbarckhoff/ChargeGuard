@@ -2,8 +2,8 @@ import { PageHead } from "@/components/layout/PageHead";
 import { NoEngagement } from "@/components/engagement/common";
 import { WorkbooksView, type DeptWorkbook, type OpenItemRow } from "@/components/engagement/WorkbooksView";
 import { pageEngagement } from "@/lib/page-engagement";
-import { clientFacing, loadFindings, openItemsFor, opportunityFor } from "@/lib/engagement-data";
-import { DEPARTMENTS } from "@/lib/greg-model";
+import { clientFacing, loadFindings, openItemsFor, opportunityFor, ruleValidationOff } from "@/lib/engagement-data";
+import { DEPARTMENTS, validationAckOf } from "@/lib/greg-model";
 import { QUESTION_BY_ID, isAnswered } from "@/lib/setup-questions";
 
 // Workbooks: one per owning department with at least one client-facing
@@ -68,6 +68,8 @@ export default async function WorkbooksPage({ searchParams }: { searchParams: Pr
       initialDept={dept && depts.some((x) => x.dept === dept) ? dept : depts[0]?.dept || null}
       openItems={openItems}
       lastRun={a.metadata?.last_run?.at || null}
+      validationOff={await ruleValidationOff(admin)}
+      validationAck={validationAckOf(a)}
     />
   );
 }

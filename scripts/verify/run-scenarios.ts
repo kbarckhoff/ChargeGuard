@@ -5,8 +5,10 @@
  * (src/lib/scan-engine.ts runEngine), and asserts against expected.json for
  *   tiers {rapid, full, remediation} x facility {4 types} x setup answers {none, all}
  * plus: rapid scope, pro-fee scope, setup gates, client-facing text, net <= gross,
- * opportunity totals, workbook build -> hospital edits -> import round trip, and
- * carry-forward across a re-run on the "after fixes" CDM.
+ * opportunity totals, workbook build -> hospital edits -> import round trip
+ * (also after a re-run gave the findings new ids), carry-forward across a re-run
+ * on the "after fixes" CDM (incl. Done findings that still fire), and one denial
+ * finding per CARC however the extract spells it.
  *
  * Compile: node node_modules/typescript/bin/tsc -p scripts/verify/tsconfig.json
  * Run:     cd .verify-dist && node -r ./_alias.js scripts/verify/run-scenarios.js
@@ -21,7 +23,8 @@ import { SETUP_QUESTIONS } from "@/lib/setup-questions";
 import { RULE_CATALOG, FACILITY_TYPES } from "@/lib/rule-catalog";
 import { buildOpportunity, isClientFacing, type OppFinding } from "@/lib/opportunity";
 import { indexPrevious, type CarryRow } from "@/lib/finding-carry";
-import { buildDepartmentWorkbook, parseReturnedWorkbook, lineStatusFrom, hasClientViolation, ROW_ID } from "@/lib/workbook-builder";
+import { buildDepartmentWorkbook, parseReturnedWorkbook, lineStatusFrom, hasClientViolation, resolveWorkbookRows, decodeRowKey, ROW_ID } from "@/lib/workbook-builder";
+import { runDenialRules } from "@/lib/converge-rules";
 import { GOLDEN, loadInputs, loadCdm, loadGl, fakeDb, cdmMappingFor } from "./golden-load";
 
 // engagement-data imports active-org, which imports next/headers (request-scoped). Stub it for Node.
@@ -206,6 +209,7 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null,
     confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id,
     question: null, question_level: null, suggested_answerer: null, answer: null, hospital_note: null,
+    charge_code: f.charge_code, basis: f.basis,
   });
   const rows = base.findings.map(toOpp);
   {
@@ -286,6 +290,61 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     check("workbooks carried every client-facing finding exactly once", roundTrips === rows.filter((r) => isClientFacing(r)).length, [roundTrips, rows.filter((r) => isClientFacing(r)).length]);
   }
 
+  // ── (4b) Returned workbook after a re-run: the findings have new ids ──
+  console.log("\n(4b) Workbook import after a re-run (new finding ids, matched by Row Key)");
+  {
+    const items = full.items;
+    const usage = [...full.usageByCode.values()].map((u) => ({ ...u, audit_id: "A1" }));
+    const admin = fakeDb({ charge_items: items, charge_usage: usage });
+    const ctx = { userId: "u", orgId: "o", isOwner: true, locked: false, settings: {}, audit: { id: "A1", metadata: { setup_facts: {} } } };
+    const opp = buildOpportunity(rows);
+    // re-run: the scan deletes and re-inserts, so every finding gets a new id
+    const rerun: (OppFinding & Record<string, any>)[] = run("full", "short_term_acute", true).findings.map((f, i) => ({ ...toOpp(f, i), id: `R${i}` }));
+    for (const q of rows.filter((r) => r.question)) {            // the analyst's question carries over by key
+      const r2 = rerun.find((x) => x.rule_id === q.rule_id && x.charge_code === q.charge_code && x.basis === q.basis && x.title === q.title);
+      if (r2) r2.question = q.question;
+    }
+    let total = 0, landed = 0, viaKey = 0, sameFinding = true;
+    for (const dept of DEPARTMENTS) {
+      const c = await departmentContents(admin, ctx, rows, dept);
+      if (!c.findings.length) continue;
+      const { buffer } = buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: [] });
+      const wb = XLSX.read(buffer, { type: "buffer" });
+      const sheet = wb.Sheets[wb.SheetNames[1]];
+      const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
+      let mode = "";
+      aoa.forEach((r) => {
+        if (r.includes("YOUR ANSWER") && r.includes("Priority")) { mode = "q"; return; }
+        if (r.includes("What to change")) { mode = "l"; return; }
+        if (!String(r[8] || "")) return;
+        if (mode === "q") r[6] = `Answer from ${dept}`;
+        if (mode === "l") r[7] = "Done";
+      });
+      wb.Sheets[wb.SheetNames[1]] = XLSX.utils.aoa_to_sheet(aoa);
+      const back = parseReturnedWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+      const all = [...back.questions, ...back.lines];
+      check(`${dept}: every returned row carries a decodable Row Key`, all.every((x) => !!x.key), all.filter((x) => !x.key).length);
+      // before a re-run the Row ID still matches (id first)
+      const same = resolveWorkbookRows(all, rows, dept);
+      check(`${dept}: before a re-run rows match by Row ID`, same.unknown.length === 0 && same.byKey === 0, [same.unknown.length, same.byKey]);
+      // after the re-run, the Row IDs are gone; the importer matches by key
+      const res = resolveWorkbookRows(all, rerun, dept);
+      check(`${dept}: after a re-run every row resolves by its key`, res.unknown.length === 0 && res.byKey === all.length, [res.unknown.length, res.byKey, all.length]);
+      for (const x of all) {
+        const old = rows.find((r) => r.id === x.id)!, now = res.byRowId.get(x.id);
+        if (!now || now.rule_id !== old.rule_id || now.charge_code !== old.charge_code || now.title !== old.title) sameFinding = false;
+      }
+      // apply the way /api/workbooks/import does: answers -> answered, Done -> done
+      for (const q of back.questions) { const f = res.byRowId.get(q.id); if (f && q.answer) { f.answer = q.answer; f.client_status = "answered"; } }
+      for (const l of back.lines) { const f = res.byRowId.get(l.id); if (f && lineStatusFrom(l.status).status === "done") f.client_status = "done"; }
+      total += all.length; viaKey += res.byKey;
+      landed += back.questions.filter((q) => res.byRowId.get(q.id)?.answer === `Answer from ${dept}`).length + back.lines.filter((l) => res.byRowId.get(l.id)?.client_status === "done").length;
+    }
+    check("re-run: every returned row matched the same finding (rule + code) under its new id", sameFinding);
+    check("re-run: answers and Done statuses land on the new findings", total > 0 && landed === total && viaKey === total, [landed, viaKey, total]);
+    check("Row Key holds the carry key, not the rule id in plain text", decodeRowKey("k1." + Buffer.from("C|NDC|63600690").toString("base64url")) === "C|NDC|63600690" && decodeRowKey("F12") === null);
+  }
+
   // ── (5) Re-run carry-forward on the "after fixes" CDM ──
   console.log("\n(5) Carry-forward across a re-run (after-fixes CDM)");
   {
@@ -298,7 +357,7 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
       ["637", "63700200", { client_status: "wont_change", hospital_note: "Policy keeps this line" }],
       ["12", "36011100", { client_status: "done" }],          // fixed in the after-fixes CDM
       ["S.2", "36000000", { client_status: "question_sent", question: "Which revenue code?" }], // fixed
-      ["INF", "63602250", { client_status: "done" }],         // NOT fixed: still fires
+      ["INF", "63602250", { client_status: "done", hospital_note: "Fixed in the EHR build" }], // NOT fixed: still fires
       ["PT.missing", null, { client_status: "excluded", exclude_reason: "Not offered" }],
     ];
     for (const [rule, code, w] of work) Object.assign(find(rule, code), w);
@@ -311,7 +370,10 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     check("answered question + answer carried", get("DEN.97", "26096375")?.client_status === "answered" && get("DEN.97", "26096375")?.answer === "Payer bundles it; appeal in progress");
     check("exclusion + reason carried", get("NDC", "63600690")?.client_status === "excluded" && get("NDC", "63600690")?.exclude_reason === "Contract carve-out");
     check("Won't change + hospital note carried", get("637", "63700200")?.client_status === "wont_change" && get("637", "63700200")?.hospital_note === "Policy keeps this line");
-    check("Done finding on a line still in defect stays Done (current carry rule)", get("INF", "63602250")?.client_status === "done");
+    const inf = get("INF", "63602250");
+    check("Done finding still produced by the re-run comes back as included", inf?.client_status === "included", inf?.client_status);
+    check("reopened Done finding keeps the hospital note", inf?.hospital_note === "Fixed in the EHR build", inf?.hospital_note);
+    check("reopened Done finding is flagged for the activity note", !!inf?.reopenedDone && r2.reopenedDone === r2.findings.filter((f) => f.reopenedDone).length && r2.findings.filter((f) => f.reopenedDone).every((f) => f.rule_id === "INF"), r2.reopenedDone);
     check("non-line exclusion carried by rule + title", r2.findings.find((f) => f.rule_id === "PT.missing" && f.result.title === ptExcludedTitle)?.client_status === "excluded");
     for (const fx of EXP.after_fixes.fixed as { code: string; rule: string }[]) check(`fixed line ${fx.code}: ${fx.rule} no longer fires`, !r2.findings.some((f) => f.rule_id === fx.rule && f.charge_code === fx.code));
     for (const d of EXP.after_fixes.dropped as string[]) check(`retired line ${d} has no findings`, !r2.findings.some((f) => f.charge_code === d));
@@ -319,6 +381,16 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     check("after-fixes rule counts match expected.json", d.length === 0, d);
     check("kept-work count", r2.keptWork === EXP.after_fixes.kept_work, r2.findings.filter((f) => f.keptWork).map((f) => `${f.rule_id}@${f.charge_code}:${f.client_status}`));
     check("carry survives the re-import (new row ids, same charge codes)", r2.findings.filter((f) => f.line_tied).every((f) => f.charge_item_id!.startsWith("re_")));
+  }
+
+  // ── (6) Denial rule id: one finding per CARC however the extract spells it ──
+  console.log("\n(6) Denial CARC normalization");
+  {
+    const cdm = [{ id: "L1", procedure_number: "26096375", hcpcs_cpt_code: "96375", charge_description: "IV push add-on", revenue_code: "0260", gross_charge: 100 }];
+    const claim = (code: string, i: number) => ({ claim_id: `C${i}`, hcpcs: "96375", rev_code: "0260", units: 1, denial_code: code, billed_amount: 100, paid_amount: 0, allowed_amount: 0, payer: `P${i}` });
+    const den = runDenialRules(cdm as any, ["CO-97", "97", "CO97", "co 97", "097"].map(claim) as any);
+    check("CO-97, 97, CO97, co 97 and 097 are one finding DEN.97", den.length === 1 && den[0].rule_id === "DEN.97" && /5 claim/.test(den[0].description), den.map((d) => d.rule_id));
+    check("golden run: no denial rule id keeps a group prefix (DEN.CO-97)", base.findings.every((f) => !/^DEN\.(CO|PR|OA|PI|CR)/i.test(f.rule_id)), base.findings.filter((f) => /^DEN\.\D/.test(f.rule_id)).map((f) => f.rule_id));
   }
 
   console.log("\nScenario matrix:");

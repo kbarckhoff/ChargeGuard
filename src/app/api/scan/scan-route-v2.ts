@@ -8,7 +8,7 @@ import { loadDeptMaps, isStructuralCategory } from "@/lib/departments";
 import { changeFieldForCategory, AWAITING_SYNC_STATUSES } from "@/lib/change-log";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { normalizeTier, TIERS, gregRefFor, isMissingColumnError, type Tier } from "@/lib/greg-model";
-import { CARRY_SELECT, indexPrevious, type CarryRow } from "@/lib/finding-carry";
+import { CARRY_SELECT, DONE_STILL_PRESENT, indexPrevious, type CarryRow } from "@/lib/finding-carry";
 import { runEngine } from "@/lib/scan-engine";
 
 export const maxDuration = 60;
@@ -473,14 +473,36 @@ export async function POST(request: Request) {
     const blockedRules = engine.blockedRules;
     const keptWork = engine.keptWork;
 
-    // Clear previous scan findings for this audit before re-inserting.
-    // (Delete ALL for the audit — the prior `.like("title","%-%")` filter missed
-    // findings whose titles have no hyphen, e.g. Multi Rev Code / New Codes, so
-    // they accumulated as duplicates on every re-scan.)
-    await supabaseAdmin
-      .from("findings")
-      .delete()
-      .eq("audit_id", auditId);
+    // Replace the previous run's findings safely: note the ids of the current
+    // rows, insert the new rows (keeping their ids), and only once EVERY batch
+    // has saved delete the old rows by id. If a batch fails, the new rows that
+    // did save are deleted again and the previous findings stay as they were.
+    // (Every old row of the audit is replaced, not a title-filtered subset, so
+    // no stale duplicates accumulate across re-scans.)
+    const oldIds: string[] = [];
+    for (let off = 0; ; off += 1000) {
+      const { data, error } = await supabaseAdmin.from("findings").select("id").eq("audit_id", auditId).order("id").range(off, off + 999);
+      if (error) {
+        await releaseGuard();
+        return NextResponse.json({ error: "Could not read the current findings, so the run was stopped to keep them. Try again." }, { status: 500 });
+      }
+      if (!data || !data.length) break;
+      for (const r of data as any[]) oldIds.push(String(r.id));
+      if (data.length < 1000) break;
+    }
+    const deleteIds = async (ids: string[]): Promise<string | null> => {
+      for (let i = 0; i < ids.length; i += 300) {
+        const { error } = await supabaseAdmin.from("findings").delete().in("id", ids.slice(i, i + 300));
+        if (error) return error.message;
+      }
+      return null;
+    };
+    const failRun = async (why: string) => {
+      const { error: evErr } = await supabaseAdmin.from("engagement_events").insert({ audit_id: auditId, org_id: userData.org_id, actor: user.id, action: "Analysis failed", detail: why });
+      if (evErr) console.warn("[scan] engagement_events not written:", evErr.message);
+      await releaseGuard();
+      return NextResponse.json({ error: why }, { status: 500 });
+    };
 
     // Insert findings in batches. Precedence: a re-found approved change (lagging
     // EHR) takes over as read-only; else a prior rejection carries forward; else
@@ -519,18 +541,39 @@ export async function POST(request: Request) {
     let legacyInsert = false;
     const BATCH_SIZE = 500;
     let inserted = 0;
+    const newIds: string[] = [];
+    let insertError: string | null = null;
     for (let i = 0; i < findings.length; i += BATCH_SIZE) {
       const batch = findings.slice(i, i + BATCH_SIZE);
-      let { error } = await supabaseAdmin.from("findings").insert(legacyInsert ? batch.map(legacyRow) : batch);
+      let { data: saved, error } = await supabaseAdmin.from("findings").insert(legacyInsert ? batch.map(legacyRow) : batch).select("id");
       if (error && !legacyInsert && isMissingColumnError(error)) {
         legacyInsert = true;
         console.warn(`[scan] The findings table is missing the columns added by supabase-greg-model-migration.sql (${error.message}). Saving findings without rule_id, report_tab, owner_dept, client_status and the money fields. Run the migration to store them.`);
-        ({ error } = await supabaseAdmin.from("findings").insert(batch.map(legacyRow)));
+        ({ data: saved, error } = await supabaseAdmin.from("findings").insert(batch.map(legacyRow)).select("id"));
       }
+      for (const r of (saved as any[]) || []) newIds.push(String(r.id));
       if (error) {
         console.error(`Finding insert error at ${i}:`, JSON.stringify(error));
-      } else {
-        inserted += batch.length;
+        insertError = `batch ${Math.floor(i / BATCH_SIZE) + 1} of ${Math.ceil(findings.length / BATCH_SIZE)} did not save (${error.message})`;
+        break;
+      }
+      inserted += batch.length;
+    }
+    if (insertError) {
+      const rollback = await deleteIds(newIds);
+      if (rollback) console.error("[scan] could not remove the partly saved run:", rollback);
+      return failRun(rollback
+        ? `The analysis could not save its findings: ${insertError}. Removing the partly saved rows also failed, so the findings list may show duplicates until the next run. Run the analysis again.`
+        : `The analysis could not save its findings: ${insertError}. Nothing was changed; the previous findings are still in place. Run the analysis again.`);
+    }
+    // Every batch saved: now remove the previous run's rows.
+    {
+      const delErr = await deleteIds(oldIds);
+      if (delErr) {
+        const rollback = await deleteIds(newIds);
+        return failRun(rollback
+          ? `The analysis saved its findings but could not remove the previous ones (${delErr}), and undoing it also failed, so the findings list may show both runs. Run the analysis again.`
+          : `The analysis could not replace the previous findings (${delErr}). Nothing was changed; the previous findings are still in place. Run the analysis again.`);
       }
     }
     const tally = engine.tally;
@@ -583,6 +626,18 @@ export async function POST(request: Request) {
       const detail = `${TIERS[tier].name}. ${parts.join(": ")}. ${blockedRules.length ? `${blockedRules.length} rule${blockedRules.length === 1 ? "" : "s"} blocked, waiting on setup answers (${blockedRules.map((b) => b.rule).join(", ")}).` : "No rules blocked."}`;
       const { error: evErr } = await supabaseAdmin.from("engagement_events").insert({ audit_id: auditId, org_id: userData.org_id, actor: user.id, action: "Ran analysis", detail });
       if (evErr) console.warn("[scan] engagement_events not written:", evErr.message);
+      // A finding the hospital marked Done that this run still produces comes back
+      // as included (hospital note kept); note each one in the activity history.
+      if (!legacyInsert && engine.reopenedDone) {
+        const evs = engine.findings.filter((f) => f.reopenedDone).map((f) => ({
+          audit_id: auditId, org_id: userData.org_id, actor: user.id, action: DONE_STILL_PRESENT,
+          detail: `${f.owner_dept} · ${f.client_issue || f.result.title}${f.charge_code ? ` (CDM ${f.charge_code})` : ""}`,
+        }));
+        for (let i = 0; i < evs.length; i += 500) {
+          const { error: e2 } = await supabaseAdmin.from("engagement_events").insert(evs.slice(i, i + 500));
+          if (e2) { console.warn("[scan] reopened-Done events not written:", e2.message); break; }
+        }
+      }
     }
 
     // Summary by rule
@@ -606,6 +661,7 @@ export async function POST(request: Request) {
       blocked: blockedRules.length,
       blockedRules,
       keptWork,
+      reopenedDone: engine.reopenedDone,
       legacyInsert,
       summary,
     });

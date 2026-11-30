@@ -6,8 +6,8 @@ import { useRouter } from "next/navigation";
 import { PageHead } from "@/components/layout/PageHead";
 import { BTN_P, BTN_S, BTN_SM, Callout, Card, Chip, INPUT, Kpi, TD, TH, type Tone } from "@/components/setup/ui";
 import { Modal } from "@/components/portfolio/ui";
-import { LockedNote, MigrationNote, Toast, download, postJson } from "@/components/engagement/common";
-import { DEPARTMENTS } from "@/lib/greg-model";
+import { LockedNote, MigrationNote, Toast, ValidationExportGate, download, postJson } from "@/components/engagement/common";
+import { DEPARTMENTS, type ValidationAck } from "@/lib/greg-model";
 import { money } from "@/lib/opportunity";
 
 export interface DeptWorkbook {
@@ -57,7 +57,11 @@ interface Preview {
 export function WorkbooksView(p: {
   auditId: string; locked: boolean; migrationMissing: boolean; hasFindings: boolean;
   depts: DeptWorkbook[]; initialDept: string | null; openItems: OpenItemRow[]; lastRun: string | null;
+  validationOff: boolean; validationAck: ValidationAck | null;
 }) {
+  // Workbook downloads wait for the one-time acknowledgement while validation is off.
+  const clientBlocked = p.validationOff && !p.validationAck;
+  const blockedTitle = clientBlocked ? "Blocked until you confirm the rule validation notice above" : undefined;
   const router = useRouter();
   const [sel, setSel] = useState<string | null>(p.initialDept);
   const [toast, setToast] = useState<string | null>(null);
@@ -122,6 +126,7 @@ export function WorkbooksView(p: {
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
       <PageHead title="Workbooks" sub="Everything that goes to the hospital and comes back: one workbook per owning department, plus the open setup questions." />
       <div className="px-6 pb-8 flex flex-col gap-4">
+        <ValidationExportGate auditId={p.auditId} validationOff={p.validationOff} ack={p.validationAck} />
         {p.locked && <LockedNote />}
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && !p.hasFindings && <Callout>No findings yet, so there are no workbooks. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}
@@ -177,16 +182,16 @@ export function WorkbooksView(p: {
                   {!p.locked && (
                     <div className="flex gap-2 flex-wrap">
                       {w.status === "draft" && <>
-                        <button className={BTN_P} disabled={!!busy} onClick={() => build(w.dept)}>{busy === "build" ? "Building…" : "Build and download"}</button>
+                        <button className={BTN_P} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>{busy === "build" ? "Building…" : "Build and download"}</button>
                         <button className={BTN_S} disabled={!!busy} onClick={async () => { if (await act("sent")) say("Marked as sent"); }}>Mark as sent</button>
                       </>}
                       {w.status !== "draft" && <>
                         <button className={w.status === "sent" || w.status === "returned" ? BTN_P : BTN_S} disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === "preview" ? "Reading…" : "Import returned workbook"}</button>
-                        <button className={BTN_S} disabled={!!busy} onClick={async () => { if (await act("new_version")) await build(w.dept); }}>Send updated version</button>
+                        <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={async () => { if (await act("new_version")) await build(w.dept); }}>Send updated version</button>
                       </>}
                     </div>
                   )}
-                  {(p.locked || w.status !== "draft") && <button className={BTN_S} disabled={!!busy} onClick={() => build(w.dept)}>Download current workbook</button>}
+                  {(p.locked || w.status !== "draft") && <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>Download current workbook</button>}
                   <input ref={fileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f, false); }} />
                   <div className="text-[12px] text-[#64748b]">Plain language only. Rule numbers, status indicators, APCs, internal fields (effort, days to cash, dependencies) and internal-only findings are left out automatically, and the file is checked before it downloads.</div>
                 </div>

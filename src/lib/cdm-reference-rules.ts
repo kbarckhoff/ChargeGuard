@@ -41,6 +41,20 @@ const PASS_THROUGH_SI: Record<string, string> = {
   H: "Device pass-through — separate category payment",
 };
 
+/**
+ * R&U units billed for a CDM line in the utilization period (treated as the
+ * annual volume), or 0 when there is no R&U row / no units. Per-unit price gaps
+ * are annualized as gap x these units, the same way the other $ rules (e.g. the
+ * vaccine admin gap) compute; with no units the finding is count-only.
+ */
+function ruUnits(usageByCode: Map<string, any> | undefined, item: any): number {
+  if (!usageByCode) return 0;
+  const cc = String(item?.procedure_number ?? "").replace(/\.0+$/, "").trim();
+  const u = cc ? usageByCode.get(cc) : undefined;
+  const n = u ? parseFloat(u.units) : 0;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
 function num(v: any): number {
   const n = parseFloat(v);
   return isNaN(n) ? 0 : n;
@@ -245,13 +259,17 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
         const markup = price / clfsRate;
         if (markup < 3.0) {
           const floor = 3.0 * clfsRate;
+          // Annualized: the per-unit gap to the 3.0x floor times the line's R&U
+          // units. With no R&U units the finding is count-only (no $ headline); a
+          // one-unit gap is not an annual figure.
+          const l3Units = ruUnits(usageByCode, item);
           out.push({
             rule_id: "L3.low", charge_item_id: item.id,
             title: `Lab priced below CLFS band — ${code} at ${markup.toFixed(1)}x CLFS - ${procNum}`,
             description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. The target self-pay/commercial band is 3.0x to 3.5x CLFS, so repricing to the 3.0x floor ($${floor.toFixed(2)}) is a revenue opportunity.`,
             severity: markup < 1.0 ? "high" : "medium",
             category: "Laboratory Pricing (CLFS)",
-            financial_impact: floor - price,
+            financial_impact: l3Units > 0 ? (floor - price) * l3Units : undefined,
             recommendation: `Reprice toward the 3.0x CLFS floor ($${floor.toFixed(2)}) per the facility's lab markup policy.`,
           });
         } else if (markup > 4.5) {
@@ -273,6 +291,9 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
       const rate = Math.max(refNum(ref.mc_fee), refNum(ref.clfs));
       if (price > 0) {
         const belowFs = rate > 0 && price < rate;
+        // Annualized: per-unit gap to the fee schedule times the line's R&U units;
+        // count-only when units are unknown (a one-unit gap is not an annual figure).
+        const siaUnits = ruUnits(usageByCode, item);
         out.push({
           rule_id: "SIA", charge_item_id: item.id,
           title: belowFs
@@ -282,7 +303,7 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
             ? `"${item.charge_description}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS), and is priced $${price.toFixed(2)} vs the fee schedule $${rate.toFixed(2)} — a revenue gap.`
             : `"${item.charge_description}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS/DMEPOS), not OPPS APC.${rate > 0 ? ` Priced $${price.toFixed(2)} vs fee schedule $${rate.toFixed(2)} (at/above schedule — commercial/self-pay pricing).` : " No MPFS/CLFS rate on file; confirm the correct fee-schedule basis."}`,
           severity: belowFs ? "medium" : "info", category: "SI=A Non-OPPS Fee Schedule",
-          financial_impact: belowFs ? rate - price : undefined,
+          financial_impact: belowFs && siaUnits > 0 ? (rate - price) * siaUnits : undefined,
           recommendation: belowFs
             ? `Raise the charge to at least the non-OPPS fee-schedule amount ($${rate.toFixed(2)}).`
             : `Confirm SI=A pricing basis; Medicare pays the fee schedule, the CDM price drives commercial/self-pay.`,
@@ -350,7 +371,7 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
   }
 
   // ── Step 10: Bilateral (Mod-50) 1.75x pricing ─────────────
-  out.push(...runBilateralRules(items));
+  out.push(...runBilateralRules(items, DEFAULT_BILATERAL_MULTIPLIER, usageByCode));
 
   return out;
 }
@@ -431,7 +452,7 @@ export const DEFAULT_BILATERAL_MULTIPLIER = 1.5;
  * path/lab, E/M visits) are excluded outright. The expected bilateral-to-unilateral
  * ratio is a configurable pricing policy (`multiplier`, default 150%).
  */
-function runBilateralRules(items: any[], multiplier: number = DEFAULT_BILATERAL_MULTIPLIER): RuleResult[] {
+function runBilateralRules(items: any[], multiplier: number = DEFAULT_BILATERAL_MULTIPLIER, usageByCode?: Map<string, any>): RuleResult[] {
   const out: RuleResult[] = [];
   const byCode = new Map<string, any[]>();
 
@@ -504,12 +525,15 @@ function runBilateralRules(items: any[], multiplier: number = DEFAULT_BILATERAL_
           recommendation: `Confirm the bilateral charge for ${code}; the expected level is ~$${expected.toFixed(2)} (${pct}% of the unilateral rate).`,
         });
       } else if (ratio < multiplier * 0.9) {
+        // Annualized: per-unit gap to the expected bilateral price times the
+        // bilateral line's R&U units; count-only when units are unknown.
+        const bUnits = ruUnits(usageByCode, it);
         out.push({
           rule_id: "10", charge_item_id: it.id,
           title: `Bilateral ${code} priced ${ratio.toFixed(2)}x unilateral (below ${multiplier.toFixed(2)}x) - ${procNum}`,
           description: `Code ${code}: the bilateral line is $${p.toFixed(2)} = ${ratio.toFixed(2)}x the unilateral base $${basePrice.toFixed(2)}, below the ${pct}% bilateral level. Potential underpricing.`,
           severity: "low", category: "Bilateral Pricing",
-          financial_impact: expected - p > 0 ? expected - p : undefined,
+          financial_impact: expected - p > 0 && bUnits > 0 ? (expected - p) * bUnits : undefined,
           recommendation: `Consider repricing the bilateral line toward ~$${expected.toFixed(2)} (${pct}% of the unilateral rate).`,
         });
       }
@@ -618,7 +642,10 @@ export function runMultiplierRules(items: any[]): RuleResult[] {
         title: `Verify HCPCS multiplier for ${code} (should be ${m.mult}) - ${item.procedure_number || item.id}`,
         description: `"${item.charge_description}" (${code}) is a sub-unit-billed drug. ${m.note}`,
         severity: "high", category: "Billing Unit / Multiplier",
-        financial_impact: num(item.gross_charge) || undefined,
+        // Count-only (output contract): the multiplier is unverified, so the line's
+        // full gross charge is not a defensible dollar figure. It used to book
+        // gross_charge as the opportunity.
+        financial_impact: undefined,
         recommendation: `Confirm the CDM HCPCS multiplier/units for ${code} (${m.mult}) so the full dose is billed.`,
       });
     }
@@ -810,7 +837,9 @@ export function runFormularyRules(items: any[], formularyByCode: Map<string, any
         title: `CDM NDC differs from formulary NDC - ${code}`,
         description: `"${item.charge_description}" has CDM NDC ${item.ndc_code} but the formulary lists NDC ${fm.ndc}${fm.drug_name ? ` (${fm.drug_name})` : ""}. Mismatched NDCs cause claim and pricing errors.`,
         severity: "medium", category: "Pharmacy NDC Mismatch",
-        financial_impact: gross || undefined,
+        // Count-only data-quality finding (output contract): a mismatched NDC is a
+        // claim-error risk, not lost revenue equal to the line's whole R&U gross.
+        financial_impact: undefined,
         recommendation: "Reconcile the CDM NDC with the formulary's NDC of record.",
       });
     }
@@ -877,10 +906,15 @@ export function runFormularyRules(items: any[], formularyByCode: Map<string, any
             rule_id: "PBU", charge_item_id: item.id,
             title: `Pharmacy price ${ratio.toFixed(0)}x ASP - ${code}`,
             description: perVial
-              ? `"${item.charge_description}" is priced $${price.toFixed(2)} vs an ASP limit of $${asp.toFixed(2)} per ${ref.dosage} (${ratio.toFixed(0)}x). The package is ${pkgAmt} ${fm.pkg_unit}${converted ? ` (unit-converted)` : ""} = ~${Math.round(unitsPerVial)} billing units/vial, so the correct price is ≈ $${correctPerUnit.toFixed(4)}/unit. The CDM looks priced per vial while Medicare reimburses per billing unit.${billed > 0 ? ` R&U ${Math.round(billed).toLocaleString()} units → est. overbilling $${(estOver || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })}.` : " Import R&U to quantify overbilling."}`
+              ? `"${item.charge_description}" is priced $${price.toFixed(2)} vs an ASP limit of $${asp.toFixed(2)} per ${ref.dosage} (${ratio.toFixed(0)}x). The package is ${pkgAmt} ${fm.pkg_unit}${converted ? ` (unit-converted)` : ""} = ~${Math.round(unitsPerVial)} billing units/vial, so the correct price is ≈ $${correctPerUnit.toFixed(4)}/unit. The CDM looks priced per vial while Medicare reimburses per billing unit.${billed > 0 ? ` R&U ${Math.round(billed).toLocaleString()} units → rough overbilling estimate $${(estOver || 0).toLocaleString(undefined, { maximumFractionDigits: 0 })} (unverified; not counted in the dollar totals).` : " Import R&U to quantify overbilling."}`
               : `"${item.charge_description}" is priced $${price.toFixed(2)} = ${ratio.toFixed(0)}x the ASP limit of $${asp.toFixed(2)} per ${ref.dosage}. It bills per single unit (no per-vial error), but the markup over ASP is high — confirm the price is defensible.`,
             severity: ratio > 40 ? "critical" : "high", category: "Pharmacy Billing Unit",
-            financial_impact: estOver,
+            // Count-only (output contract). The overbilling estimate mixes units
+            // (R&U gross vs billed units x a per-billing-unit price derived from a
+            // per-vial CDM price) and, as an OVERbilling figure, is not revenue to
+            // gain; on the golden data it alone was ~$397k of the net headline.
+            // The estimate stays in the description for the analyst.
+            financial_impact: undefined,
             recommendation: perVial
               ? `Reprice to the per-billing-unit basis (~$${correctPerUnit.toFixed(4)}/unit).`
               : `Review the price of ${code} against the ASP acquisition cost + markup policy.`,

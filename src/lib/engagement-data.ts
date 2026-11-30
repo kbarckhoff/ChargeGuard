@@ -6,11 +6,11 @@ import { resolveActiveOrg } from "./active-org";
 import { DEPARTMENTS, isMissingColumnError, type Confidence } from "./greg-model";
 import { QUESTION_BY_ID } from "./setup-questions";
 import { buildOpportunity, type ActionOverride, type OppFinding, type Opportunity } from "./opportunity";
-import { clientSafe, levelLabel, priorityFor, type WbLine, type WbOpenItem, type WbQuestion } from "./workbook-builder";
+import { clientSafe, levelLabel, priorityFor, rowKeyFor, type WbLine, type WbOpenItem, type WbQuestion } from "./workbook-builder";
 
 export const FINDING_COLS =
   "id, rule_id, category, title, client_issue, client_change, owner_dept, level, net_realizable, gross_scope, financial_impact, " +
-  "confidence, cadence, client_status, line_tied, charge_item_id, question, question_level, suggested_answerer, answer, hospital_note";
+  "confidence, cadence, client_status, line_tied, charge_item_id, charge_code, basis, question, question_level, suggested_answerer, answer, hospital_note";
 
 export interface WbFinding extends OppFinding {
   question: string | null;
@@ -18,6 +18,8 @@ export interface WbFinding extends OppFinding {
   suggested_answerer: string | null;
   answer: string | null;
   hospital_note: string | null;
+  charge_code?: string | null;   // stable carry key parts (workbook Row Key)
+  basis?: string | null;
 }
 
 export interface EngagementCtx {
@@ -150,6 +152,7 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
       answerer: f.suggested_answerer || "",
       answer: f.answer || "",
       status: (f.answer || "").trim() ? "Answered" : "",
+      key: rowKeyFor(f),
     };
   }).sort((a, b) => ["High", "Medium", "Low"].indexOf(a.priority) - ["High", "Medium", "Low"].indexOf(b.priority));
 
@@ -166,6 +169,7 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
       gross: u ? Math.round(u.gross) : null,
       mcma: u ? Math.round(u.mcma) : null,
       status: f.client_status === "done" ? "Done" : f.client_status === "wont_change" ? `Won't change${f.hospital_note ? `: ${f.hospital_note}` : ""}` : "",
+      key: rowKeyFor(f),
     };
   }).sort((a, b) => a.cdmCode.localeCompare(b.cdmCode));
 
@@ -176,4 +180,14 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
     .map((o) => ({ qid: o.question_id, question: QUESTION_BY_ID[o.question_id].question, why: QUESTION_BY_ID[o.question_id].why, answer: facts[o.question_id] || "" }));
 
   return { findings: mine, questions, lines, openItems };
+}
+
+/**
+ * Is rule validation off? True when the Rule library (rule_sources) is empty or
+ * can't be read: the scan then applies no validation (scan-route-v2), so every
+ * rule's findings are client-facing.
+ */
+export async function ruleValidationOff(admin: any): Promise<boolean> {
+  const { data, error } = await admin.from("rule_sources").select("rule_id").limit(1);
+  return !!error || !data?.length;
 }

@@ -1,7 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Callout } from "@/components/setup/ui";
+import { VALIDATION_ACK_LABEL, VALIDATION_OFF_TEXT, type ValidationAck } from "@/lib/greg-model";
 
 // Shared bits for Summary, Workbooks, Reports and History.
 
@@ -71,3 +74,52 @@ export function Toast({ msg, onClose }: { msg: string | null; onClose: () => voi
 }
 
 export const NAVY_CELL = "font-semibold text-[#0f172a]";
+
+/** Prominent notice while the Rule library is empty (validation not applied). */
+export function ValidationOffBanner({ children }: { children?: React.ReactNode }) {
+  return (
+    <div role="alert" className="rounded-lg px-4 py-3.5 border-2 border-[#f5c46b] bg-[#fff7e6] text-[#7c2d12] flex gap-3 items-start">
+      <span className="shrink-0 font-bold text-[16px] leading-5">!</span>
+      <div className="min-w-0 text-[13px]">
+        <div className="font-semibold text-[14px] text-[#7c2d12]">{VALIDATION_OFF_TEXT}</div>
+        <div className="mt-1">Validate rules in the <Link className="text-[#197ff9] hover:underline" href="/rules">Rule library</Link> to keep unvalidated rules internal.</div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Banner + one-time acknowledgement for client downloads while validation is
+ * off. Renders nothing when validation is on. `blocked` (for the caller) is
+ * validationOff && no acknowledgement yet.
+ */
+export function ValidationExportGate({ auditId, validationOff, ack }: { auditId: string; validationOff: boolean; ack: ValidationAck | null }) {
+  const router = useRouter();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!validationOff) return null;
+  const tick = async () => {
+    setBusy(true); setErr(null);
+    const r = await postJson("/api/engagements/validation-ack", { auditId });
+    setBusy(false);
+    if (!r.ok) setErr(r.error || "Not saved");
+    else router.refresh();
+  };
+  return (
+    <ValidationOffBanner>
+      {ack ? (
+        <div className="mt-1.5">Client downloads are allowed for this engagement: {ack.user_email || "an analyst"} ticked &quot;{VALIDATION_ACK_LABEL}&quot; on {new Date(ack.at).toLocaleString("en-US")}.</div>
+      ) : (
+        <>
+          <div className="mt-1.5">Client downloads (department workbooks, Start Here, SOW drafts) are blocked for this engagement until you confirm. Internal files still download.</div>
+          <label className="mt-2 inline-flex items-center gap-2 font-semibold cursor-pointer">
+            <input type="checkbox" checked={false} disabled={busy} onChange={tick} />
+            {busy ? "Saving…" : VALIDATION_ACK_LABEL}
+          </label>
+          {err && <div className="mt-1 text-[#7f1d1d]">{err}</div>}
+        </>
+      )}
+    </ValidationOffBanner>
+  );
+}

@@ -1,6 +1,6 @@
 import { loadFindings, opportunityFor } from "@/lib/engagement-data";
 import { buildStartHereWorkbook } from "@/lib/workbook-builder";
-import { engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
+import { clientExportGate, engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
 
@@ -9,6 +9,8 @@ export async function GET(request: Request) {
   const r = await engagementRequest(new URL(request.url).searchParams.get("auditId"));
   if (!r.ok) return r.res;
   const { admin, ctx } = r;
+  const gate = await clientExportGate(admin, ctx);
+  if (gate) return gate;
   const { rows, migrationMissing } = await loadFindings(admin, ctx.audit.id);
   if (migrationMissing) return fail("The database update for this page hasn't been run yet (supabase-greg-model-migration.sql).", 409);
   const opp = opportunityFor(ctx, rows);

@@ -27,7 +27,7 @@ import {
   type Tier, type RuleFamily, type RealizationKey,
 } from "./greg-model";
 import { blockedRulesFor, blockedEngineIds, type BlockedRule, type SetupFacts } from "./setup-questions";
-import { carryKey, inheritFields, hadClientWork, type CarryRow } from "./finding-carry";
+import { carryKey, inheritFields, hadClientWork, reopensDone, type CarryRow } from "./finding-carry";
 
 /** Prefix of the stand-in line ids used when Rapid runs with no CDM. */
 export const SYNTH = "claims:";
@@ -99,6 +99,7 @@ export interface EngineFinding extends GregFields {
   answer?: string | null;
   hospital_note?: string | null;
   keptWork: boolean;                  // the previous run's work was carried onto this finding
+  reopenedDone: boolean;              // marked Done by the hospital, but this run still finds it
 }
 
 export interface EngineOutput {
@@ -110,6 +111,7 @@ export interface EngineOutput {
   findings: EngineFinding[];
   tally: { included: number; internal_only: number; excluded: number };
   keptWork: number;
+  reopenedDone: number;               // findings marked Done that this run still produces
 }
 
 /** Stand-in CDM lines for Rapid with no CDM: one per billed HCPCS. */
@@ -246,6 +248,7 @@ export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutp
   };
 
   let keptWork = 0;
+  let reopenedDone = 0;
   const tally = { included: 0, internal_only: 0, excluded: 0 };
   const findings: EngineFinding[] = ruleResults.map((r) => {
     const g = gregFields(r);
@@ -257,12 +260,14 @@ export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutp
     const prev = prevByKey ? (prevByKey.get(carryKey({ ...keyBase, charge_code: lineCode }) || "") || prevByKey.get(carryKey(keyBase) || "")) : undefined;
     const kept = hadClientWork(prev, g as CarryRow);
     if (kept) keptWork++;
-    const f: EngineFinding = { ...g, ...(inheritFields(g as CarryRow, prev) as any), result: r, charge_item_id: realId, charge_code: lineCode, keptWork: kept };
+    const reopened = reopensDone(prev);
+    if (reopened) reopenedDone++;
+    const f: EngineFinding = { ...g, ...(inheritFields(g as CarryRow, prev) as any), result: r, charge_item_id: realId, charge_code: lineCode, keptWork: kept, reopenedDone: reopened };
     if (f.client_status === "excluded") tally.excluded++;
     else if (f.client_status === "internal_only") tally.internal_only++;
     else tally.included++;
     return f;
   });
 
-  return { ccItems, ruleResultsAll, ruleResults, disabledRules, blockedRules, findings, tally, keptWork };
+  return { ccItems, ruleResultsAll, ruleResults, disabledRules, blockedRules, findings, tally, keptWork, reopenedDone };
 }

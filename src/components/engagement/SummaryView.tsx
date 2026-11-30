@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { PageHead } from "@/components/layout/PageHead";
 import { BTN_P, BTN_S, BTN_SM, Callout, Card, Kpi, TD, TH, Toggle, Tag } from "@/components/setup/ui";
 import { Modal, Info } from "@/components/portfolio/ui";
-import { LockedNote, MigrationNote, Toast, download, postJson } from "@/components/engagement/common";
+import { LockedNote, MigrationNote, Toast, ValidationOffBanner, download, postJson } from "@/components/engagement/common";
 import { PHASES, money, type ActionOverride, type OppAction, type Opportunity } from "@/lib/opportunity";
 
 interface Props {
@@ -21,6 +21,7 @@ interface Props {
   openItems: number;
   grossReviewed: number;
   workbooksNotBack: number;
+  validationOff: boolean;      // Rule library empty: every rule's findings are client-facing
 }
 
 const CONF_DOT: Record<string, string> = { High: "#15803d", Expected: "#475569", Low: "#b45309" };
@@ -105,6 +106,7 @@ export function SummaryView(p: Props) {
         </div>
       } />
       <div className="px-6 pb-8 flex flex-col gap-4">
+        {p.validationOff && <ValidationOffBanner />}
         {p.locked && <LockedNote />}
         {p.migrationMissing && <MigrationNote />}
         {noData && <Callout>No findings yet, so there is nothing to total. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}

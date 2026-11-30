@@ -2,14 +2,17 @@ import { NextResponse } from "next/server";
 import { DEPARTMENTS } from "@/lib/greg-model";
 import { QUESTION_BY_ID, isAnswered } from "@/lib/setup-questions";
 import { logEvent } from "@/lib/engagement-data";
-import { lineStatusFrom, parseReturnedWorkbook } from "@/lib/workbook-builder";
+import { lineStatusFrom, parseReturnedWorkbook, resolveWorkbookRows } from "@/lib/workbook-builder";
 import { engagementRequest, fail } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
 
 // POST /api/workbooks/import  (multipart: file, auditId, department, apply?)
 // Reads a returned department workbook (the same xlsx we built) by its hidden
-// Row ID columns. Without apply=1 it returns a preview; with apply=1 it writes:
+// Row ID columns. A row whose id no longer exists (the analysis was re-run after
+// the workbook was built, so the findings got new ids) is matched by its hidden
+// Row Key (rule + charge code) against this engagement + department's current
+// findings. Without apply=1 it returns a preview; with apply=1 it writes:
 //   questions with an answer      -> client_status 'answered' + answer
 //   lines marked Done             -> client_status 'done'
 //   lines marked Won't change     -> client_status 'wont_change' + hospital_note
@@ -42,21 +45,36 @@ export async function POST(request: Request) {
   }
 
   // Only findings of this engagement and department, and never internal ones.
-  const ids = [...new Set([...parsed.questions.map((q) => q.id), ...parsed.lines.map((l) => l.id)])];
-  const known = new Map<string, any>();
-  for (let i = 0; i < ids.length; i += 300) {
-    const { data, error } = await admin.from("findings").select("id, owner_dept, client_status, answer, hospital_note, question")
-      .eq("audit_id", ctx.audit.id).in("id", ids.slice(i, i + 300));
+  // Load the department's current findings, then match each returned row by
+  // Row ID first and by its stable Row Key second (see resolveWorkbookRows).
+  const current: any[] = [];
+  for (let off = 0; ; off += 1000) {
+    const { data, error } = await admin.from("findings")
+      .select("id, rule_id, charge_item_id, charge_code, basis, title, owner_dept, client_status, answer, hospital_note, question")
+      .eq("audit_id", ctx.audit.id).order("id").range(off, off + 999);
     if (error) return fail(error.message, 500);
-    for (const f of data || []) if ((f.owner_dept || "Chargemaster / Finance") === dept && !["excluded", "internal_only"].includes(f.client_status)) known.set(f.id, f);
+    if (!data?.length) break;
+    current.push(...data);
+    if (data.length < 1000) break;
   }
+  const resolved = resolveWorkbookRows([...parsed.questions, ...parsed.lines], current, dept);
+  // Rewrite each returned row to the current finding id; drop unmatched rows.
+  const seen = new Set<string>();
+  const remap = <T extends { id: string }>(xs: T[]): T[] => xs.flatMap((x) => {
+    const f = resolved.byRowId.get(x.id);
+    if (!f || seen.has(f.id)) return [];
+    seen.add(f.id);
+    return [{ ...x, id: f.id }];
+  });
+  const qRows = remap(parsed.questions);
+  const lRows = remap(parsed.lines);
+  const known = new Map<string, any>([...resolved.byRowId.values()].map((f) => [f.id, f]));
 
-  const answers = parsed.questions.filter((q) => known.has(q.id) && q.answer && q.answer !== (known.get(q.id).answer || ""));
-  const blankQs = parsed.questions.filter((q) => known.has(q.id) && !q.answer);
+  const answers = qRows.filter((q) => q.answer && q.answer !== (known.get(q.id).answer || ""));
+  const blankQs = qRows.filter((q) => !q.answer);
   const done: string[] = [];
   const wont: { id: string; note: string; cdm: string }[] = [];
-  for (const l of parsed.lines) {
-    if (!known.has(l.id)) continue;
+  for (const l of lRows) {
     const s = lineStatusFrom(l.status);
     const cur = known.get(l.id);
     if (s.status === "done" && cur.client_status !== "done") done.push(l.id);
@@ -64,12 +82,13 @@ export async function POST(request: Request) {
   }
   const facts = (ctx.audit.metadata?.setup_facts || {}) as Record<string, string>;
   const factAnswers = parsed.openItems.filter((o) => QUESTION_BY_ID[o.qid] && isAnswered(o.answer) && facts[o.qid] !== o.answer);
-  const unknown = ids.filter((id) => !known.has(id)).length;
+  const unknown = resolved.unknown.length;
 
   const preview = {
     file: (file as File).name,
-    questions: { total: parsed.questions.filter((q) => known.has(q.id)).length, answered: answers.length, blank: blankQs.length },
-    lines: { total: parsed.lines.filter((l) => known.has(l.id)).length, done: done.length, wontChange: wont.length },
+    questions: { total: qRows.length, answered: answers.length, blank: blankQs.length },
+    lines: { total: lRows.length, done: done.length, wontChange: wont.length },
+    matchedByKey: resolved.byKey,
     items: [
       ...answers.slice(0, 50).map((q) => ({ item: q.question, answer: q.answer, effect: "Finding moves to Answered for your review." })),
       ...blankQs.slice(0, 20).map((q) => ({ item: q.question, answer: "", effect: "Stays open; carried to the next version." })),

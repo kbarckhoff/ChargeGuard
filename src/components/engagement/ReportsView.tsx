@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { PageHead } from "@/components/layout/PageHead";
 import { BTN_SM, Callout, Card, TD, TH } from "@/components/setup/ui";
-import { MigrationNote, Toast, download } from "@/components/engagement/common";
+import { MigrationNote, Toast, ValidationExportGate, download } from "@/components/engagement/common";
 import { PHASES } from "@/lib/opportunity";
+import type { ValidationAck } from "@/lib/greg-model";
 
 type Row = {
   name: string; who: string; what: string; last: string | null;
@@ -17,7 +18,10 @@ const fmt = (d: string | null) => (d ? new Date(d).toLocaleDateString("en-US") :
 export function ReportsView(p: {
   auditId: string; migrationMissing: boolean; hasFindings: boolean; depts: string[];
   lastWorkbook: string | null; lastScoping: string | null; lastRun: string | null;
+  validationOff: boolean; validationAck: ValidationAck | null;
 }) {
+  // Client downloads wait for the one-time acknowledgement while validation is off.
+  const clientBlocked = p.validationOff && !p.validationAck;
   const q = `auditId=${p.auditId}`;
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,6 +60,7 @@ export function ReportsView(p: {
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
       <PageHead title="Reports" sub="Everything this engagement produces, grouped by Greg's three outputs plus the internal files." />
       <div className="px-6 pb-8 flex flex-col gap-4">
+        <ValidationExportGate auditId={p.auditId} validationOff={p.validationOff} ack={p.validationAck} />
         {p.migrationMissing && <MigrationNote />}
         {!p.hasFindings && !p.migrationMissing && <Callout>No findings yet. Reports fill in after the analysis runs.</Callout>}
         {groups.map(([g, rows]) => (
@@ -63,7 +68,7 @@ export function ReportsView(p: {
             <table className="w-full">
               <thead><tr><th className={TH}>Report</th><th className={TH}>For</th><th className={TH}>What&apos;s in it</th><th className={TH}>Last made</th><th className={TH}></th></tr></thead>
               <tbody>
-                {rows.map((r) => (
+                {rows.map((r) => { const blocked = clientBlocked && g !== "Internal"; return (
                   <tr key={r.name}>
                     <td className={`${TD} font-semibold text-[#0f172a]`}>{r.name}</td>
                     <td className={TD}>{r.who}</td>
@@ -76,13 +81,13 @@ export function ReportsView(p: {
                             <select className="border border-[#cbd5e1] rounded-md px-1.5 py-1 text-[12px] max-w-[200px]" value={picked[r.name] || r.pick.options[0]} onChange={(e) => setPicked((s) => ({ ...s, [r.name]: e.target.value }))}>
                               {r.pick.options.map((o) => <option key={o}>{o}</option>)}
                             </select>
-                            <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings} onClick={() => get(r.name, r.pick!.url(picked[r.name] || r.pick!.options[0]))}>{busy === r.name ? "Building…" : "Download"}</button>
+                            <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings || blocked} title={blocked ? "Blocked until you confirm the rule validation notice above" : undefined} onClick={() => get(r.name, r.pick!.url(picked[r.name] || r.pick!.options[0]))}>{busy === r.name ? "Building…" : "Download"}</button>
                           </div>
-                        ) : r.url ? <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings} onClick={() => get(r.name, r.url!)}>{busy === r.name ? "Building…" : "Download"}</button>
+                        ) : r.url ? <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings || blocked} title={blocked ? "Blocked until you confirm the rule validation notice above" : undefined} onClick={() => get(r.name, r.url!)}>{busy === r.name ? "Building…" : "Download"}</button>
                         : null}
                     </td>
                   </tr>
-                ))}
+                ); })}
               </tbody>
             </table>
           </Card>
