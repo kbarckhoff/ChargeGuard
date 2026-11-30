@@ -83,7 +83,7 @@ export function normConfidence(c?: string | null): Confidence {
 export interface ActionOverride { effort?: string; days?: string; deps?: string }
 
 export interface OppAction {
-  key: string;             // rule_id (or category when no rule id)
+  key: string;             // rule_id (or category when no rule id); "|one_time" suffix for one-time groups
   text: string;            // plain-language action
   owner: string;
   phase: 1 | 2 | 3 | 4;
@@ -161,7 +161,9 @@ export function buildOpportunity(
       d(owner).exposure += ex; exposureTotal += ex;
       continue;
     }
-    const arr = groups.get(key) || []; arr.push(f); groups.set(key, arr);
+    // Recurring and one-time never share an action (their nets are never added together).
+    const gkey = f.cadence === "one_time" ? `${key}|one_time` : key;
+    const arr = groups.get(gkey) || []; arr.push(f); groups.set(gkey, arr);
     const net = f.level === "$" ? Math.max(0, Number(f.net_realizable) || 0) : 0;
     if (f.level === "$" && net > 0) {
       grossScope += Math.max(0, Number(f.gross_scope) || 0);
@@ -171,7 +173,7 @@ export function buildOpportunity(
 
   const actions: OppAction[] = [];
   for (const [key, g] of groups) {
-    const cadence = mode(g.map((f) => (f.cadence === "one_time" ? "one_time" : "recurring") as "recurring" | "one_time"), "recurring");
+    const cadence: "recurring" | "one_time" = g[0].cadence === "one_time" ? "one_time" : "recurring";
     const confidence = mode(g.map((f) => normConfidence(f.confidence)), "Expected");
     let net = 0, low = 0, high = 0, dollarFindings = 0;
     for (const f of g) {

@@ -589,11 +589,15 @@ export async function POST(request: Request) {
       const lagging = laggingFor(r);
       const carry = lagging ? null : carryFor(r);
       const g = gregFields(r);
-      const prev = prevByKey.get(carryKey({ rule_id: r.rule_id, charge_item_id: g.line_tied ? r.charge_item_id : null, basis: g.basis }) || "");
+      const lineCode = g.line_tied ? String(itemById.get(r.charge_item_id!)?.procedure_number ?? "").trim() || null : null;
+      const keyBase = { rule_id: r.rule_id, charge_item_id: g.line_tied ? r.charge_item_id : null, basis: g.basis, title: r.title };
+      // Try the charge-code key first; fall back to the row-id key for findings saved before charge_code existed.
+      const prev = prevByKey.get(carryKey({ ...keyBase, charge_code: lineCode }) || "") || prevByKey.get(carryKey(keyBase) || "");
       if (hadClientWork(prev)) keptWork++;
       return {
         ...g,
         ...inheritFields(g, prev),
+        charge_code: lineCode,
         audit_id: auditId,
         phase_id: ruleToPhase(r.rule_id),
         org_id: userData.org_id,
@@ -617,7 +621,7 @@ export async function POST(request: Request) {
     // Before supabase-greg-model-migration.sql runs, the client-facing columns
     // don't exist. Detect that on the first failed batch and fall back to the
     // pre-migration insert so the scan still works.
-    const GREG_COLS = ["rule_id", "report_tab", "owner_dept", "level", "client_status", "exclude_reason", "exclude_note", "gross_scope", "net_realizable", "confidence", "cadence", "line_tied", "basis", "client_issue", "client_change", "question", "question_level", "suggested_answerer", "answer", "hospital_note"];
+    const GREG_COLS = ["charge_code", "rule_id", "report_tab", "owner_dept", "level", "client_status", "exclude_reason", "exclude_note", "gross_scope", "net_realizable", "confidence", "cadence", "line_tied", "basis", "client_issue", "client_change", "question", "question_level", "suggested_answerer", "answer", "hospital_note"];
     const legacyRow = (f: Record<string, any>) => { const o = { ...f }; for (const k of GREG_COLS) delete o[k]; return o; };
     let legacyInsert = false;
     const BATCH_SIZE = 500;

@@ -4,8 +4,11 @@
 // newly produced finding to the previous run's finding and merge the work in.
 //
 // Match key (same engagement only):
-//   line finding      same rule_id + same charge_item_id
-//   non-line finding  same rule_id + same basis
+//   line finding      same rule_id + same charge code (procedure number), so the
+//                     match survives a CDM re-import that replaces charge_items rows;
+//                     falls back to charge_item_id when no code is stored
+//   non-line finding  same rule_id + same basis + same title (the basis text is
+//                     often a constant, so the title tells the findings apart)
 
 /** Text fields the client or analyst edits on a finding, carried as-is. */
 export const CARRY_TEXT_FIELDS = [
@@ -14,13 +17,15 @@ export const CARRY_TEXT_FIELDS = [
 
 /** Columns to read from the previous run (before the delete). */
 export const CARRY_SELECT = [
-  "id", "rule_id", "charge_item_id", "basis", "client_status", "exclude_reason", "exclude_note", ...CARRY_TEXT_FIELDS,
+  "id", "rule_id", "charge_item_id", "charge_code", "basis", "title", "client_status", "exclude_reason", "exclude_note", ...CARRY_TEXT_FIELDS,
 ].join(", ");
 
 export interface CarryRow {
   rule_id?: string | null;
   charge_item_id?: string | null;
+  charge_code?: string | null;
   basis?: string | null;
+  title?: string | null;
   client_status?: string | null;
   exclude_reason?: string | null;
   exclude_note?: string | null;
@@ -34,11 +39,14 @@ export interface CarryRow {
 }
 
 /** Match key for a finding, or null when it has no rule id. */
-export function carryKey(f: { rule_id?: string | null; charge_item_id?: string | null; basis?: string | null }): string | null {
+export function carryKey(f: { rule_id?: string | null; charge_item_id?: string | null; charge_code?: string | null; basis?: string | null; title?: string | null }): string | null {
   const rule = String(f.rule_id ?? "").trim();
   if (!rule) return null;
+  const code = String(f.charge_code ?? "").trim();
+  if (code) return `C|${rule}|${code}`;
   if (f.charge_item_id) return `L|${rule}|${f.charge_item_id}`;
-  return `B|${rule}|${String(f.basis ?? "").trim()}`;
+  const title = String(f.title ?? "").trim();
+  return `B|${rule}|${String(f.basis ?? "").trim()}${title ? `|${title}` : ""}`;
 }
 
 const SYSTEM_STATUSES = new Set(["included", "internal_only"]);
@@ -78,7 +86,12 @@ export function inheritFields(next: CarryRow, prev: CarryRow | null | undefined)
   if (!prev) return {};
   const out: Partial<CarryRow> = {};
   const prevStatus = prev.client_status || null;
-  const useNew = !prevStatus || (prevStatus === "internal_only" && (next.client_status || null) !== "internal_only");
+  // System statuses are recomputed: internal_only -> the new result when it differs, and
+  // included -> internal_only when the rule is no longer validated (never leak it to the client).
+  const nextStatus = next.client_status || null;
+  const useNew = !prevStatus
+    || (prevStatus === "internal_only" && nextStatus !== "internal_only")
+    || (prevStatus === "included" && nextStatus === "internal_only");
   if (useNew) {
     out.client_status = next.client_status ?? null;
     out.exclude_reason = next.exclude_reason ?? null;

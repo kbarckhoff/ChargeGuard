@@ -31,6 +31,7 @@ end $$;
 
 -- ── findings: client-facing fields (existing status enum left alone) ──
 alter table findings add column if not exists rule_id text;
+alter table findings add column if not exists charge_code text;  -- carry key that survives a CDM re-import
 alter table findings add column if not exists report_tab text;
 alter table findings add column if not exists level text;
 alter table findings add column if not exists owner_dept text;
@@ -113,10 +114,15 @@ create table if not exists engagement_events (
 );
 create index if not exists idx_engagement_events_audit on engagement_events(audit_id, created_at desc);
 
--- Append-only: block updates and deletes, even for the service role.
+-- Append-only: block updates and deletes, even for the service role. A delete
+-- that cascades from deleting the audit or organization (FK on delete cascade,
+-- which runs as a nested trigger) is allowed, so engagements can still be deleted.
 create or replace function engagement_events_append_only()
 returns trigger language plpgsql as $$
 begin
+  if tg_op = 'DELETE' and pg_trigger_depth() > 1 then
+    return old;
+  end if;
   raise exception 'engagement_events is append-only';
 end $$;
 drop trigger if exists trg_engagement_events_append_only on engagement_events;

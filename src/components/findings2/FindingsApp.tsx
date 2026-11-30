@@ -30,6 +30,7 @@ export interface FindingsMeta {
   hasEarlier: boolean;
   departments: string[];
   initialReport: string | null;
+  initialKeys?: string[];
 }
 
 interface LineRow { item: Record<string, any>; findings: LightFinding[]; ruUnits: number | null; ruGross: number | null; hasNote: boolean }
@@ -62,7 +63,7 @@ async function postJson<T>(url: string, body: any): Promise<T & { error?: string
 export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const rapid = meta.tier === "rapid";
   const validReport = (r: string | null) => !!r && (r === NOT_TIED || meta.sections.some(([, tabs]) => tabs.some(([t]) => t === r)));
-  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All" });
+  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All", keys: meta.initialKeys || [] });
   const [qInput, setQInput] = useState("");
   const [onlyFlag, setOnlyFlag] = useState(true);
   const [page, setPage] = useState(1);

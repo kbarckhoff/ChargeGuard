@@ -83,6 +83,12 @@ console.log("\n(6) Re-run keeps client work (same engagement)");
   check("line key = rule + line", carryKey({ rule_id: "12", charge_item_id: "L1", basis: null }) === "L|12|L1");
   check("non-line key = rule + basis", carryKey({ rule_id: "CC2.x", charge_item_id: null, basis: "From the claims extract, code 99285." }) === "B|CC2.x|From the claims extract, code 99285.");
   check("no rule id -> no key", carryKey({ rule_id: "", charge_item_id: "L1" }) === null);
+  check("charge-code key preferred over row id", carryKey({ rule_id: "12", charge_item_id: "L1", charge_code: "25001877", basis: null }) === "C|12|25001877");
+  {
+    const idx = indexPrevious([{ rule_id: "12", charge_item_id: "OLD-ROW", charge_code: "25001877", client_status: "answered", answer: "Bill 10 units" }]);
+    const hit = idx.get(carryKey({ rule_id: "12", charge_item_id: "NEW-ROW", charge_code: "25001877" })!);
+    check("work survives CDM re-import (new row id, same charge code)", !!hit && hit.answer === "Bill 10 units");
+  }
   check("select reads every carried column", ["client_status", "exclude_reason", "exclude_note", "question", "question_level", "suggested_answerer", "answer", "hospital_note", "client_issue", "client_change", "basis", "charge_item_id", "rule_id"].every((c) => CARRY_SELECT.includes(c)));
 
   const prev = indexPrevious([
