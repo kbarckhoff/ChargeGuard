@@ -12,7 +12,7 @@
 --   access_expires_at   (existing)
 --
 -- RLS follows supabase-schema.sql: org-scoped tables use
--- org_id = auth.user_org_id(), widened here to org_members grants and platform
+-- the user's home org (users.org_id), widened here to org_members grants and platform
 -- owners so multi-client analysts can read their clients. The app itself uses
 -- the service role. Idempotent: safe to re-run.
 -- ============================================================
@@ -138,20 +138,20 @@ alter table engagement_events enable row level security;
 -- Org-scoped: home org, membership grant, or platform owner.
 drop policy if exists policy_workbooks_org on workbooks;
 create policy policy_workbooks_org on workbooks for all using (
-  org_id = auth.user_org_id()
+  org_id = (select u0.org_id from users u0 where u0.id = auth.uid())
   or exists (select 1 from org_members m where m.user_id = auth.uid() and m.org_id = workbooks.org_id)
   or exists (select 1 from users u where u.id = auth.uid() and u.is_platform_owner)
 );
 
 drop policy if exists policy_engagement_events_read on engagement_events;
 create policy policy_engagement_events_read on engagement_events for select using (
-  org_id = auth.user_org_id()
+  org_id = (select u0.org_id from users u0 where u0.id = auth.uid())
   or exists (select 1 from org_members m where m.user_id = auth.uid() and m.org_id = engagement_events.org_id)
   or exists (select 1 from users u where u.id = auth.uid() and u.is_platform_owner)
 );
 drop policy if exists policy_engagement_events_insert on engagement_events;
 create policy policy_engagement_events_insert on engagement_events for insert with check (
-  org_id = auth.user_org_id()
+  org_id = (select u0.org_id from users u0 where u0.id = auth.uid())
   or exists (select 1 from org_members m where m.user_id = auth.uid() and m.org_id = engagement_events.org_id)
   or exists (select 1 from users u where u.id = auth.uid() and u.is_platform_owner)
 );
