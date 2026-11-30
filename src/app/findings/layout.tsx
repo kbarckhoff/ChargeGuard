@@ -1,15 +1,6 @@
-import { createClient } from "@/lib/supabase/server";
-import { redirect } from "next/navigation";
-import { AppSidebar } from "@/components/layout/AppSidebar";
+import { ClientFrame } from "@/components/layout/AppFrame";
 
-export default async function FindingsLayout({ children }: { children: React.ReactNode }) {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect("/auth/login");
-  return (
-    <div className="flex h-screen bg-white overflow-hidden">
-      <AppSidebar />
-      <main className="flex-1 flex flex-col overflow-hidden min-h-0">{children}</main>
-    </div>
-  );
+// Inside a client: sidebar, client top bar and tabs (see ClientShell).
+export default function Layout({ children }: { children: React.ReactNode }) {
+  return <ClientFrame>{children}</ClientFrame>;
 }

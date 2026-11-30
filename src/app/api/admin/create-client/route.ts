@@ -32,19 +32,25 @@ export async function POST(request: Request) {
     const { data: me } = await db.from("users").select("is_platform_owner").eq("id", user.id).single();
     if (!me?.is_platform_owner) return NextResponse.json({ error: "Only the platform owner can add hospitals" }, { status: 403 });
 
-    const { hospital_name, admin_email, admin_name, run_cadence, access_months } = await request.json();
+    const { hospital_name, admin_email, admin_name, run_cadence, access_months, provision_admin, state, contact_email, access_until, analyst_ids } = await request.json();
     const name = String(hospital_name || "").trim();
-    const email = String(admin_email || "").trim().toLowerCase();
+    // Greg's model (Portfolio "Add client"): hospitals never log in, so no admin
+    // account is created. The main contact is optional and only stored.
+    const provision = provision_admin !== false;
+    const email = String((provision ? admin_email : contact_email) || "").trim().toLowerCase();
     if (!name) return NextResponse.json({ error: "A hospital name is required" }, { status: 400 });
-    if (!email || !/.+@.+\..+/.test(email)) return NextResponse.json({ error: "A valid admin email is required" }, { status: 400 });
+    if (provision && (!email || !/.+@.+\..+/.test(email))) return NextResponse.json({ error: "A valid admin email is required" }, { status: 400 });
+    if (!provision && email && !/.+@.+\..+/.test(email)) return NextResponse.json({ error: "The main contact must be an email address" }, { status: 400 });
 
     // Client plan settings (stored in organizations.settings JSONB):
     //   run_cadence  "quarterly" (one review per quarter) or "unlimited".
     //   access_months  length of the client's access window; 0/blank = no expiry.
-    const cadence = run_cadence === "unlimited" ? "unlimited" : "quarterly";
+    const cadence = run_cadence === "unlimited" || !provision ? "unlimited" : "quarterly";
     const months = Number(access_months);
     let accessExpiresAt: string | null = null;
-    if (Number.isFinite(months) && months > 0) {
+    if (typeof access_until === "string" && /^\d{4}-\d{2}-\d{2}$/.test(access_until)) {
+      accessExpiresAt = new Date(`${access_until}T23:59:59Z`).toISOString();
+    } else if (Number.isFinite(months) && months > 0) {
       const d = new Date(); d.setMonth(d.getMonth() + Math.round(months));
       accessExpiresAt = d.toISOString();
     }
@@ -53,13 +59,26 @@ export async function POST(request: Request) {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString(36);
     const { data: org, error: orgErr } = await db
       .from("organizations")
-      .insert({ name, slug, contact_email: email, product: PRODUCT, settings: { run_cadence: cadence, access_expires_at: accessExpiresAt } })
+      .insert({ name, slug, contact_email: email || null, product: PRODUCT, settings: { run_cadence: cadence, access_expires_at: accessExpiresAt, ...(state ? { state: String(state) } : {}) } })
       .select("id, name")
       .single();
     if (orgErr || !org) return NextResponse.json({ error: orgErr?.message || "Could not create hospital" }, { status: 500 });
 
     // 2) Seed departments + rev-code routing.
     try { await seedOrgDepartments(db, org.id); } catch { /* re-seedable from Settings */ }
+
+    // Analysts who can open this client (org_members grants).
+    const analystIds: string[] = Array.isArray(analyst_ids) ? analyst_ids.map(String).filter(Boolean) : [];
+    if (analystIds.length) {
+      await db.from("org_members").upsert(analystIds.map((uid) => ({ user_id: uid, org_id: org.id })), { onConflict: "user_id,org_id" });
+    }
+
+    if (!provision) {
+      (await cookies()).set(ACTIVE_ORG_COOKIE, org.id, {
+        httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 90,
+      });
+      return NextResponse.json({ ok: true, org });
+    }
 
     // 3) Provision the assigned admin.
     const fullName = String(admin_name || "").trim() || nameFromEmail(email);

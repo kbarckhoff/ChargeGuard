@@ -62,7 +62,7 @@ export function TabEmptyState({ tab, auditId }: { tab: FindingBucket; auditId: s
       <p className="text-[12.5px] text-[#64748b] mt-1.5 max-w-xl mx-auto">
         This tab is fed by the {BUCKET_INPUT[tab]}. If that file has not been imported for this review, the rules behind this tab did not run. If it was imported, none of them fired.
       </p>
-      <a href={`/assessment?auditId=${auditId}`} className="inline-block mt-4 px-3.5 py-2 rounded-lg bg-[#197ff9] text-white text-[12.5px] font-semibold hover:bg-[#0a6cff]">Open imports</a>
+      <a href={`/setup?auditId=${auditId}`} className="inline-block mt-4 px-3.5 py-2 rounded-lg bg-[#197ff9] text-white text-[12.5px] font-semibold hover:bg-[#0a6cff]">Open imports</a>
     </div>
   );
 }

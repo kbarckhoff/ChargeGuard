@@ -96,7 +96,7 @@ export default async function FindingsPage({
       <div className="flex items-center gap-2 text-sm flex-shrink-0">
         <a href={`/api/findings/export?auditId=${auditId}&bucket=all`} title="Download all findings" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><Table size={13} /> <span className="hidden xl:inline">Download all findings</span></a>
         <a href={`/api/export?auditId=${auditId}&format=xlsx`} download title="Download report" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1e293b] text-white text-xs font-semibold hover:bg-[#0f172a] whitespace-nowrap"><FileDown size={13} /> <span className="hidden xl:inline">Download report</span></a>
-        <a href={`/assessment?auditId=${auditId}`} title="Open review setup" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><SlidersHorizontal size={13} /> <span className="hidden xl:inline">Open review setup</span></a>
+        <a href={`/setup?auditId=${auditId}`} title="Open review setup" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><SlidersHorizontal size={13} /> <span className="hidden xl:inline">Open review setup</span></a>
       </div>
     </header>
   );
@@ -369,7 +369,7 @@ export default async function FindingsPage({
         <div className="flex items-center gap-2 text-sm flex-shrink-0">
           <a href={`/api/findings/export?auditId=${auditId}&bucket=all`} title="Download all findings" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><Table size={13} /> <span className="hidden xl:inline">Download all findings</span></a>
           <a href={`/api/export?auditId=${auditId}&format=xlsx`} download title="Download report" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1e293b] text-white text-xs font-semibold hover:bg-[#0f172a] whitespace-nowrap"><FileDown size={13} /> <span className="hidden xl:inline">Download report</span></a>
-          <a href={`/assessment?auditId=${auditId}`} title="Open review setup" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><SlidersHorizontal size={13} /> <span className="hidden xl:inline">Open review setup</span></a>
+          <a href={`/setup?auditId=${auditId}`} title="Open review setup" className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-[#e2e8f0] text-[#374151] text-xs font-semibold hover:bg-[#f6f7f9] whitespace-nowrap"><SlidersHorizontal size={13} /> <span className="hidden xl:inline">Open review setup</span></a>
         </div>
       </header>
       <div className="flex-1 overflow-y-auto p-6">

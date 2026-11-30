@@ -80,7 +80,7 @@ export async function updateSession(request: NextRequest) {
     path === "/auth/verify-otp" ||
     path === "/auth/update-password"
   ) {
-    return redirectTo("/runs");
+    return redirectTo("/portfolio");
   }
 
   // Stamp "last seen" so the Admin Users list reflects real activity (a

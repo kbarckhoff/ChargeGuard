@@ -9,7 +9,6 @@ import {
   FileSpreadsheet, Database, Pill, Download, DollarSign, FileText,
   AlertTriangle, ListChecks, Zap, Lock, Plus, X, Loader2, Trash2, LogOut, Building2, ArrowRight,
 } from "lucide-react";
-import { AppSidebar } from "@/components/layout/AppSidebar";
 import { parseMrf, splitCsvLine, extractCsvRow, previewCsv, aggregate } from "@/lib/mrf-parser";
 
 interface StreamOpts { headerLineIndex: number; codeIdx: number; typeIdx: number; grossIdx: number; method: string }
@@ -164,9 +163,8 @@ export function AssessmentFlow({
   };
 
   return (
-    <div className="flex min-h-screen">
-      <AppSidebar />
-      <main className="flex-1 min-w-0 bg-white flex flex-col min-h-screen">
+    <div className="flex-1 flex min-h-0">
+      <main className="flex-1 min-w-0 bg-white flex flex-col min-h-0">
         {/* header */}
         <div className="bg-white border-b border-[#e6e9f2] px-8 py-4">
           <h1 className="text-[18px] font-bold tracking-tight text-[#0f172a]">{auditName}</h1>
