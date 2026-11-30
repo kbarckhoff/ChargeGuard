@@ -73,6 +73,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
     columns: cols.columns,
     columnsSource: cols.source,
     fileColumns: cols.fileColumns,
+    fileName: cols.fileName,
     tabCounts: sum.tabCounts,
     sections: sum.sections,
     findingTypes: sum.findingTypes,

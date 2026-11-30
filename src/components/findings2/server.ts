@@ -61,13 +61,24 @@ export async function loadAllFindings(db: any, auditId: string): Promise<{ rows:
  *            import mapping (cdm_import_configs auto:cdm:*), in file order.
  *   default  nothing known: show the standard mapped fields.
  */
-export async function resolveColumns(db: any, orgId: string, auditId: string): Promise<{ columns: CdmColumn[]; source: ColumnsSource; fileColumns: number | null }> {
+export async function resolveColumns(db: any, orgId: string, auditId: string): Promise<{ columns: CdmColumn[]; source: ColumnsSource; fileColumns: number | null; fileName: string | null }> {
+  // The engagement's own upload (audits.metadata.cdm_file: name + headers in
+  // file order), written by /api/import. Older imports don't have it.
+  const { data: aRow } = await db.from("audits").select("metadata").eq("id", auditId).maybeSingle();
+  const cdmFile = ((aRow as any)?.metadata || {}).cdm_file || null;
+  const fileHeaders: string[] = Array.isArray(cdmFile?.headers) ? cdmFile.headers.map(String) : [];
+  const fileName: string | null = cdmFile?.name ? String(cdmFile.name) : null;
+
+  // The mapping for this layout: prefer the remembered config whose headers are
+  // this file's headers; else the most recent CDM mapping for the client.
   const { data: cfgs } = await db.from("cdm_import_configs")
     .select("name, column_mappings, sample_headers, created_at")
-    .eq("org_id", orgId).like("name", "auto:cdm:%").order("created_at", { ascending: false }).limit(1);
-  const cfg = (cfgs || [])[0] as any;
+    .eq("org_id", orgId).like("name", "auto:cdm:%").order("created_at", { ascending: false }).limit(20);
+  const sig = (hs: string[]) => hs.map((h) => String(h).toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean).sort().join("|");
+  const fileSig = fileHeaders.length ? sig(fileHeaders) : "";
+  const cfg = ((fileSig && (cfgs || []).find((c: any) => Array.isArray(c.sample_headers) && sig(c.sample_headers) === fileSig)) || (cfgs || [])[0]) as any;
   const mapping: Record<string, string> = (cfg?.column_mappings || {}) as Record<string, string>;
-  const headers: string[] = Array.isArray(cfg?.sample_headers) ? cfg.sample_headers.map(String) : [];
+  const headers: string[] = fileHeaders.length ? fileHeaders : Array.isArray(cfg?.sample_headers) ? cfg.sample_headers.map(String) : [];
   const fieldForHeader = new Map<string, string>();
   for (const [target, src] of Object.entries(mapping)) if (src && CDM_FIELD_SET.has(target)) fieldForHeader.set(String(src), target);
   const kindOf = (field?: string) => CDM_FIELDS.find((f) => f.field === field)?.kind;
@@ -81,7 +92,7 @@ export async function resolveColumns(db: any, orgId: string, auditId: string): P
       const field = fieldForHeader.get(h);
       return { key: `r:${h}`, label: h, raw: h, field, kind: kindOf(field) } as CdmColumn;
     });
-    return { columns, source: "raw", fileColumns: columns.length };
+    return { columns, source: "raw", fileColumns: columns.length, fileName };
   }
 
   // 2. Mapped fields under the file's header names.
@@ -96,14 +107,14 @@ export async function resolveColumns(db: any, orgId: string, auditId: string): P
   }
   if (mapped.length) {
     if (!seen.has("procedure_number")) mapped.unshift({ key: "f:procedure_number", label: "Charge code", field: "procedure_number", kind: "code" });
-    return { columns: mapped, source: "mapped", fileColumns: headers.length || null };
+    return { columns: mapped, source: "mapped", fileColumns: headers.length || null, fileName };
   }
 
   // 3. Fallback.
   const def = ["procedure_number", "charge_description", "hcpcs_cpt_code", "modifier_1", "modifier_2", "revenue_code", "gross_charge", "department", "department_gl", "ndc_code"];
   return {
     columns: CDM_FIELDS.filter((f) => def.includes(f.field)).map((f) => ({ key: `f:${f.field}`, label: f.label, field: f.field, kind: f.kind })),
-    source: "default", fileColumns: null,
+    source: "default", fileColumns: null, fileName,
   };
 }
 

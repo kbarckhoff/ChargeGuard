@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
 import { resolveActiveOrg } from "@/lib/active-org";
+import { isMissingColumnError } from "@/lib/greg-model";
 
 // Vercel Hobby: API routes get 60s (vs 10s for Server Actions)
 export const maxDuration = 60;
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "User not found" }, { status: 404 });
     }
 
-    const { auditId, items, columnMappings, saveMappingAs, replace, fileType, fileHeaders, rowOffset } = await request.json();
+    const { auditId, items, columnMappings, saveMappingAs, replace, fileType, fileHeaders, rowOffset, fileName, totalRows } = await request.json();
 
     if (!auditId || !items || !columnMappings) {
       return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
@@ -40,6 +41,12 @@ export async function POST(request: Request) {
     const headerSig = (headers: string[]) =>
       headers.map((h) => String(h).toLowerCase().replace(/[^a-z0-9]/g, "")).filter(Boolean).sort().join("|");
 
+    // The engagement must belong to the user's active client.
+    const { data: own } = await supabaseAdmin.from("audits").select("org_id, metadata").eq("id", auditId).maybeSingle();
+    if (!own || (own as any).org_id !== userData.org_id) {
+      return NextResponse.json({ error: "Engagement not found for this client" }, { status: 404 });
+    }
+
     if (await isAuditLocked(supabaseAdmin, auditId)) {
       return NextResponse.json({ error: "This quarter is completed (locked). Reopen it to import." }, { status: 409 });
     }
@@ -47,6 +54,20 @@ export async function POST(request: Request) {
     // Replace existing charge items for this audit (first chunk of a fresh upload)
     if (replace) {
       await supabaseAdmin.from("charge_items").delete().eq("audit_id", auditId);
+    }
+
+    // Remember the uploaded file on the engagement: its name and the header list in
+    // file order (raw_data is jsonb, which does not keep key order). The Findings
+    // grid uses these for its columns and caption.
+    if (replace && Array.isArray(fileHeaders) && fileHeaders.length) {
+      const meta = (((own as any).metadata as any) || {}) as Record<string, any>;
+      meta.cdm_file = {
+        name: typeof fileName === "string" && fileName.trim() ? fileName.trim().slice(0, 255) : null,
+        headers: (fileHeaders as unknown[]).map((h) => String(h)),
+        rows: typeof totalRows === "number" && Number.isFinite(totalRows) ? totalRows : null,
+        imported_at: new Date().toISOString(),
+      };
+      await supabaseAdmin.from("audits").update({ metadata: meta }).eq("id", auditId);
     }
 
     // Optionally save the column mapping under a user-supplied name.
@@ -88,9 +109,13 @@ export async function POST(request: Request) {
     // Transform rows
     const baseRow = typeof rowOffset === "number" ? rowOffset : null;
     const chargeItems = items.map((row: Record<string, string>, idx: number) => {
+      // The original row, header -> value, all as text (codes keep leading zeros).
+      const raw: Record<string, string> = {};
+      for (const [k, v] of Object.entries(row || {})) raw[String(k)] = v == null ? "" : String(v);
       const mapped: Record<string, unknown> = {
         audit_id: auditId,
         org_id: userData.org_id,
+        raw_data: raw,
         // 1-based position in the source file (record 1 = first data row).
         ...(baseRow != null ? { source_row: baseRow + idx + 1 } : {}),
       };
@@ -103,9 +128,13 @@ export async function POST(request: Request) {
         if (sourceCol && row[sourceCol as string] !== undefined) {
           const val = String(row[sourceCol as string] || "");
           if (targetCol === "gross_charge") {
-            mapped[targetCol] = parseFloat(val.replace(/[,$]/g, "")) || null;
+            // "$1,234.00" and accounting negatives "(1,234.00)" both parse.
+            const t = val.replace(/[,$\s]/g, "");
+            const neg = /^\(.*\)$/.test(t);
+            const n = parseFloat(neg ? t.slice(1, -1) : t);
+            mapped[targetCol] = Number.isFinite(n) && n !== 0 ? (neg ? -n : n) : null;
           } else if (targetCol === "units_billed") {
-            mapped[targetCol] = parseInt(val) || 1;
+            mapped[targetCol] = parseInt(val.replace(/[,\s]/g, "")) || 1;
           } else {
             mapped[targetCol] = val || null;
           }
@@ -123,10 +152,16 @@ export async function POST(request: Request) {
     const BATCH_SIZE = 2000;
     let inserted = 0;
     const errors: string[] = [];
+    let noRaw = false;
+    const stripRaw = (r: Record<string, unknown>) => { const o = { ...r }; delete o.raw_data; return o; };
 
     for (let i = 0; i < chargeItems.length; i += BATCH_SIZE) {
       const batch = chargeItems.slice(i, i + BATCH_SIZE);
-      const { error } = await supabaseAdmin.from("charge_items").insert(batch);
+      let { error } = await supabaseAdmin.from("charge_items").insert(noRaw ? batch.map(stripRaw) : batch);
+      if (error && !noRaw && isMissingColumnError(error) && /raw_data/.test(error.message || "")) {
+        noRaw = true;
+        ({ error } = await supabaseAdmin.from("charge_items").insert(batch.map(stripRaw)));
+      }
       if (error) {
         console.error(`Batch error at row ${i}:`, JSON.stringify(error));
         errors.push(`Row ${i}: ${error.message}`);

@@ -18,7 +18,8 @@ export async function POST(request: Request) {
   const orgIds: string[] = Array.isArray(b?.orgIds) ? b.orgIds.map(String) : [];
   if (!email) return fail("Missing email");
 
-  const { data: u } = await admin.from("users").select("id, org_id").ilike("email", email).maybeSingle();
+  // Case-insensitive exact match: escape the LIKE wildcards (_ and % are legal in emails).
+  const { data: u } = await admin.from("users").select("id, org_id").ilike("email", email.replace(/[\\%_]/g, "\\$&")).maybeSingle();
   if (!u) return fail("User not found", 404);
   const { data: valid } = orgIds.length
     ? await admin.from("organizations").select("id").eq("product", PRODUCT).in("id", orgIds)

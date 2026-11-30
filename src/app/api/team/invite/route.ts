@@ -4,6 +4,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { sendEmail, sesConfigured, renderEmail } from "@/lib/email";
 import { genTempPassword } from "@/lib/otp";
 import { resolveActiveOrg } from "@/lib/active-org";
+import { getActor } from "@/lib/roles";
 
 export const runtime = "nodejs";
 
@@ -39,7 +40,10 @@ export async function POST(request: Request) {
 
     const { email, org_id, full_name: fullNameIn, app_role: appRoleIn, department } = await request.json();
     if (!email || !/.+@.+\..+/.test(email)) return NextResponse.json({ error: "A valid email is required" }, { status: 400 });
-    const appRole = ["super_user", "analyst", "member"].includes(appRoleIn) ? appRoleIn : "member";
+    // Only an admin (platform owner or super user) may give a new user an
+    // elevated role; anyone else's invite creates a regular user.
+    const inviter = await getActor(db, user.id);
+    const appRole = inviter.isSuper && ["super_user", "analyst", "member"].includes(appRoleIn) ? appRoleIn : "member";
     const dept = (department || "").toString().trim() || null;
     // Add to the client the inviter is currently working in (platform owners may
     // target another org explicitly).
@@ -157,8 +161,9 @@ export async function DELETE(request: Request) {
     if (!id) return NextResponse.json({ error: "Missing id" }, { status: 400 });
     const db = admin();
     const { data: me } = await db.from("users").select("org_id, is_platform_owner").eq("id", user.id).single();
+    if (!(await getActor(db, user.id)).isSuper) return NextResponse.json({ error: "Only an admin can deactivate users" }, { status: 403 });
     let q = db.from("users").update({ is_active: false }).eq("id", id);
-    if (!me?.is_platform_owner) q = q.eq("org_id", me?.org_id);
+    if (!me?.is_platform_owner) q = q.eq("org_id", me?.org_id).eq("is_platform_owner", false);
     const { error } = await q;
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
     return NextResponse.json({ ok: true });

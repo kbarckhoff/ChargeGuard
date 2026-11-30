@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
+import { getActor } from "@/lib/roles";
 
 const admin = () => createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
 
@@ -19,11 +20,17 @@ export async function POST(request: Request) {
     const { user_id, department_ids, is_active, app_role, department, can_manage_peers } = await request.json();
     if (!user_id) return NextResponse.json({ error: "Missing user_id" }, { status: 400 });
 
-    const { data: target } = await db.from("users").select("id, org_id").eq("id", user_id).single();
+    const { data: target } = await db.from("users").select("id, org_id, is_platform_owner").eq("id", user_id).single();
     if (!target) return NextResponse.json({ error: "User not found" }, { status: 404 });
     if (!me.is_platform_owner && target.org_id !== me.org_id) {
       return NextResponse.json({ error: "Not allowed" }, { status: 403 });
     }
+    // Role, access and active status are admin changes: platform owner or super
+    // user only, and only a platform owner may change another platform owner.
+    const actor = await getActor(db, user.id);
+    const adminChange = app_role !== undefined || can_manage_peers !== undefined || is_active !== undefined;
+    if (adminChange && !actor.isSuper) return NextResponse.json({ error: "Only an admin can change roles or access" }, { status: 403 });
+    if (target.is_platform_owner && !me.is_platform_owner) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
 
     const userUpdates: Record<string, unknown> = {};
     if (typeof is_active === "boolean") userUpdates.is_active = is_active;

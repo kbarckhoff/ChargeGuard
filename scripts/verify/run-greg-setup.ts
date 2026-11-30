@@ -1,12 +1,14 @@
 /* Verifies Phase 2 setup logic (Greg's model):
  *   tier scoping of engine rule ids, setup-fact gates, setup rule groups cover
- *   the catalog, and plain-language client text.
+ *   the catalog, plain-language client text, and keeping client work when the
+ *   scan re-runs inside the same engagement (finding-carry).
  * Run: compiled to CJS, then `node -r _alias.js scripts/verify/run-greg-setup.js` from .verify-dist.
  */
 import { engineRuleRunsInTier, SETUP_RULE_GROUPS, clientText, isMissingColumnError } from "@/lib/greg-model";
 import { blockedRulesFor, questionsForTier, SETUP_QUESTIONS, SETUP_GATES } from "@/lib/setup-questions";
 import { RULE_CATALOG } from "@/lib/rule-catalog";
 import { setupRuleView, ruleWillRun } from "@/lib/setup-rules";
+import { carryKey, indexPrevious, inheritFields, hadClientWork, CARRY_SELECT } from "@/lib/finding-carry";
 
 let pass = 0, fail = 0;
 const check = (name: string, cond: boolean, got?: any) => { cond ? (pass++, console.log(`  PASS  ${name}`)) : (fail++, console.log(`  FAIL  ${name}${got !== undefined ? "  got=" + JSON.stringify(got) : ""}`)); };
@@ -75,6 +77,55 @@ check("strips #20 and em dash", clientText("#20 Retired HCPCS — code deleted")
 check("keeps plain text", clientText("Add the drug charge from the MAR.") === "Add the drug charge from the MAR.");
 check("missing-column error detected", isMissingColumnError({ code: "PGRST204", message: "Could not find the 'rule_id' column of 'findings' in the schema cache" }));
 check("other errors not treated as missing column", !isMissingColumnError({ code: "23505", message: "duplicate key" }));
+
+console.log("\n(6) Re-run keeps client work (same engagement)");
+{
+  check("line key = rule + line", carryKey({ rule_id: "12", charge_item_id: "L1", basis: null }) === "L|12|L1");
+  check("non-line key = rule + basis", carryKey({ rule_id: "CC2.x", charge_item_id: null, basis: "From the claims extract, code 99285." }) === "B|CC2.x|From the claims extract, code 99285.");
+  check("no rule id -> no key", carryKey({ rule_id: "", charge_item_id: "L1" }) === null);
+  check("select reads every carried column", ["client_status", "exclude_reason", "exclude_note", "question", "question_level", "suggested_answerer", "answer", "hospital_note", "client_issue", "client_change", "basis", "charge_item_id", "rule_id"].every((c) => CARRY_SELECT.includes(c)));
+
+  const prev = indexPrevious([
+    { rule_id: "12", charge_item_id: "L1", client_status: "done", question: "Is 0123 retired?", question_level: "line", suggested_answerer: "Pharmacy", answer: "Yes, fixed", hospital_note: "Fixed 5/1", client_issue: "Edited issue", client_change: "Edited change" },
+    { rule_id: "12", charge_item_id: "L2", client_status: "excluded", exclude_reason: "Not billable", exclude_note: "Per Greg" },
+    { rule_id: "8", charge_item_id: "L3", client_status: "internal_only" },
+    { rule_id: "9", charge_item_id: "L4", client_status: "internal_only", hospital_note: "keep me" },
+    { rule_id: "CC2.x", charge_item_id: null, basis: "B1", client_status: "wont_change", answer: "We bundle it" },
+    // duplicate key: the one with more work wins
+    { rule_id: "7", charge_item_id: "L5", client_status: "included" },
+    { rule_id: "7", charge_item_id: "L5", client_status: "question_sent", question: "Why?" },
+  ]);
+  const fresh = (o: any) => ({ client_status: "included", exclude_reason: null, exclude_note: null, client_issue: "New issue", client_change: "New change", ...o });
+
+  const a = inheritFields(fresh({ rule_id: "12", charge_item_id: "L1" }), prev.get("L|12|L1"));
+  check("Done status kept", a.client_status === "done", a.client_status);
+  check("question, level, answerer, answer, hospital note kept", a.question === "Is 0123 retired?" && a.question_level === "line" && a.suggested_answerer === "Pharmacy" && a.answer === "Yes, fixed" && a.hospital_note === "Fixed 5/1", a);
+  check("edited wording kept over new wording", a.client_issue === "Edited issue" && a.client_change === "Edited change", a);
+
+  const b = inheritFields(fresh({ rule_id: "12", charge_item_id: "L2" }), prev.get("L|12|L2"));
+  check("exclusion kept with reason and note", b.client_status === "excluded" && b.exclude_reason === "Not billable" && b.exclude_note === "Per Greg", b);
+  check("new wording used when none was edited", b.client_issue === "New issue" && b.client_change === "New change", b);
+
+  const c = inheritFields(fresh({ rule_id: "8", charge_item_id: "L3", client_status: "included" }), prev.get("L|8|L3"));
+  check("internal_only -> new result when condense now differs", c.client_status === "included", c.client_status);
+  const c2 = inheritFields(fresh({ rule_id: "8", charge_item_id: "L3", client_status: "internal_only" }), prev.get("L|8|L3"));
+  check("internal_only stays when condense agrees", c2.client_status === "internal_only", c2.client_status);
+  const c3 = inheritFields(fresh({ rule_id: "9", charge_item_id: "L4", client_status: "included" }), prev.get("L|9|L4"));
+  check("internal_only -> included still keeps notes", c3.client_status === "included" && c3.hospital_note === "keep me", c3);
+  const c4 = inheritFields(fresh({ rule_id: "8", charge_item_id: "L3", client_status: "excluded", exclude_reason: "Excluded on a prior engagement", exclude_note: "Carried" }), prev.get("L|8|L3"));
+  check("internal_only -> cross-engagement exclusion uses the new reason", c4.client_status === "excluded" && c4.exclude_reason === "Excluded on a prior engagement", c4);
+
+  const d = inheritFields(fresh({ rule_id: "CC2.x", charge_item_id: null, basis: "B1" }), prev.get(carryKey({ rule_id: "CC2.x", charge_item_id: null, basis: "B1" })!));
+  check("non-line finding matched by basis keeps Won't change + answer", d.client_status === "wont_change" && d.answer === "We bundle it", d);
+  check("different basis does not match", !prev.get(carryKey({ rule_id: "CC2.x", charge_item_id: null, basis: "B2" })!));
+  check("different line does not match", !prev.get("L|12|L9"));
+  check("different rule on the same line does not match", !prev.get("L|13|L1"));
+  check("duplicate previous rows: the one with work wins", prev.get("L|7|L5")?.client_status === "question_sent");
+
+  const e = inheritFields(fresh({ rule_id: "99", charge_item_id: "L8" }), undefined);
+  check("no match -> nothing overlaid", Object.keys(e).length === 0);
+  check("client work detected", hadClientWork(prev.get("L|12|L1")) && !hadClientWork({ rule_id: "x", client_status: "included" }));
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail) process.exit(1);

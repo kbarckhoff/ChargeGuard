@@ -74,6 +74,25 @@ function autoMap(headers: string[]) {
   return mapping;
 }
 
+// Read a sheet as text, cell by cell, the way the file shows it: a code formatted
+// "00123" stays "00123". Long whole numbers in General format are kept in full
+// (Excel would show 1.23457E+11). Every row is sent as text and the import
+// stores it as the line's original row (charge_items.raw_data).
+function sheetAsText(ws: XLSX.WorkSheet): Record<string, string>[] {
+  const shown = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false }) as Record<string, any>[];
+  const values = XLSX.utils.sheet_to_json(ws, { defval: "" }) as Record<string, any>[];
+  const same = values.length === shown.length;
+  return shown.map((r, i) => {
+    const out: Record<string, string> = {};
+    for (const k of Object.keys(r)) {
+      const f = r[k] == null ? "" : String(r[k]);
+      const v = same ? values[i]?.[k] : undefined;
+      out[k] = typeof v === "number" && /e[+-]?\d/i.test(f) ? String(v) : f;
+    }
+    return out;
+  });
+}
+
 export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; label?: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -106,7 +125,7 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
         Papa.parse(file, { header: true, skipEmptyLines: true, complete: (r) => load(r.data as any[]), error: (err) => { setMsg("Parse error: " + err.message); setBusy(false); } });
       } else if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
         const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
-        load(XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "" }) as Record<string, any>[]);
+        load(sheetAsText(wb.Sheets[wb.SheetNames[0]]));
       } else { setMsg("Upload a .csv, .xlsx, or .xls file."); setBusy(false); }
     } catch (err: any) { setMsg("Failed: " + err.message); setBusy(false); }
     finally { if (fileRef.current) fileRef.current.value = ""; }
@@ -122,7 +141,10 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
       const chunk = rows!.slice(i, i + CHUNK);
       const res = await fetch("/api/import", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ auditId, items: chunk, columnMappings: mapping, replace: i === 0, fileType: FILE_TYPE, fileHeaders: i === 0 ? headers : undefined, rowOffset: i }),
+        body: JSON.stringify({
+          auditId, items: chunk, columnMappings: mapping, replace: i === 0, fileType: FILE_TYPE, rowOffset: i,
+          ...(i === 0 ? { fileHeaders: headers, fileName, totalRows: rows!.length } : {}),
+        }),
       });
       const j = await res.json();
       if (!res.ok) { setMsg("Failed: " + (j.error || res.status)); setBusy(false); return; }

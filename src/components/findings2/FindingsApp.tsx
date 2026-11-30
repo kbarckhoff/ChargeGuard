@@ -21,6 +21,7 @@ export interface FindingsMeta {
   columns: CdmColumn[];
   columnsSource: ColumnsSource;
   fileColumns: number | null;
+  fileName?: string | null;
   tabCounts: Record<string, number>;
   sections: [string, [string, number][]][];
   findingTypes: FindingType[];
@@ -660,7 +661,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     ? `${meta.tierName} · claims extract only (no CDM), so findings are listed one per row · ${meta.totalFindings.toLocaleString()} findings`
     : filters.report === NOT_TIED
       ? "Findings that come from a pattern or a rate, not one CDM line"
-      : `Main CDM · ${meta.totalLines.toLocaleString()} lines · ${srcNote} · ${meta.totalFindings.toLocaleString()} findings`;
+      : `${meta.fileName || "Main CDM"} · ${meta.totalLines.toLocaleString()} lines · ${srcNote} · ${meta.totalFindings.toLocaleString()} findings`;
 
   return (
     <div className="flex-1 flex min-h-0 bg-[#F4F6F9] text-[13px] text-[#1E293B]">

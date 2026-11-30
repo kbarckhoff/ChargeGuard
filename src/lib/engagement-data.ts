@@ -113,7 +113,9 @@ export async function logEvent(admin: any, e: { auditId: string; orgId: string; 
 
 /** Split an event detail written by logEvent back into department + detail. */
 export function splitEventDetail(detail: string | null): { dept: string; detail: string } {
-  const d = detail || "";
+  // Drop the machine tags ([line <uuid>], [finding <uuid>]) used to link events
+  // to a CDM line or finding; they are not for display or export.
+  const d = String(detail || "").replace(/\s*\[(?:line|finding) [0-9a-f-]{36}\]/gi, "").trim();
   for (const name of DEPARTMENTS) if (d.startsWith(`${name} · `)) return { dept: name, detail: d.slice(name.length + 3) };
   return { dept: "", detail: d };
 }

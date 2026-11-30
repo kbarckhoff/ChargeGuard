@@ -1,0 +1,98 @@
+// Re-running the scan inside the same engagement deletes and re-inserts the
+// findings. Client work on a finding (status, exclusion, question, answer,
+// hospital note, edited wording) must survive that. These pure helpers match a
+// newly produced finding to the previous run's finding and merge the work in.
+//
+// Match key (same engagement only):
+//   line finding      same rule_id + same charge_item_id
+//   non-line finding  same rule_id + same basis
+
+/** Text fields the client or analyst edits on a finding, carried as-is. */
+export const CARRY_TEXT_FIELDS = [
+  "question", "question_level", "suggested_answerer", "answer", "hospital_note", "client_issue", "client_change",
+] as const;
+
+/** Columns to read from the previous run (before the delete). */
+export const CARRY_SELECT = [
+  "id", "rule_id", "charge_item_id", "basis", "client_status", "exclude_reason", "exclude_note", ...CARRY_TEXT_FIELDS,
+].join(", ");
+
+export interface CarryRow {
+  rule_id?: string | null;
+  charge_item_id?: string | null;
+  basis?: string | null;
+  client_status?: string | null;
+  exclude_reason?: string | null;
+  exclude_note?: string | null;
+  question?: string | null;
+  question_level?: string | null;
+  suggested_answerer?: string | null;
+  answer?: string | null;
+  hospital_note?: string | null;
+  client_issue?: string | null;
+  client_change?: string | null;
+}
+
+/** Match key for a finding, or null when it has no rule id. */
+export function carryKey(f: { rule_id?: string | null; charge_item_id?: string | null; basis?: string | null }): string | null {
+  const rule = String(f.rule_id ?? "").trim();
+  if (!rule) return null;
+  if (f.charge_item_id) return `L|${rule}|${f.charge_item_id}`;
+  return `B|${rule}|${String(f.basis ?? "").trim()}`;
+}
+
+const SYSTEM_STATUSES = new Set(["included", "internal_only"]);
+const hasText = (v: any) => v != null && String(v).trim() !== "";
+
+/** How much client work a previous row holds (used to pick one of several matches). */
+function workScore(p: CarryRow): number {
+  let s = 0;
+  if (p.client_status && !SYSTEM_STATUSES.has(p.client_status)) s += 100;
+  if (hasText(p.answer)) s += 10;
+  if (hasText(p.question)) s += 5;
+  for (const k of ["exclude_reason", "exclude_note", "hospital_note", "client_issue", "client_change", "suggested_answerer", "question_level"] as const) if (hasText(p[k])) s += 1;
+  return s;
+}
+
+/** Index the previous run's rows by match key. With duplicates, the row with the most work wins. */
+export function indexPrevious(rows: CarryRow[]): Map<string, CarryRow> {
+  const out = new Map<string, CarryRow>();
+  for (const r of rows || []) {
+    const k = carryKey(r);
+    if (!k) continue;
+    const cur = out.get(k);
+    if (!cur || workScore(r) > workScore(cur)) out.set(k, r);
+  }
+  return out;
+}
+
+/**
+ * Merge a previous finding's client work into a newly produced finding.
+ *   client_status   the previous one, unless the previous was internal_only and
+ *                   the new result differs (then the new one).
+ *   exclude_*       follow whichever status was kept.
+ *   text fields     the previous value when it has one, else the new value.
+ * Returns the fields to overlay on the new row (empty when there is no match).
+ */
+export function inheritFields(next: CarryRow, prev: CarryRow | null | undefined): Partial<CarryRow> {
+  if (!prev) return {};
+  const out: Partial<CarryRow> = {};
+  const prevStatus = prev.client_status || null;
+  const useNew = !prevStatus || (prevStatus === "internal_only" && (next.client_status || null) !== "internal_only");
+  if (useNew) {
+    out.client_status = next.client_status ?? null;
+    out.exclude_reason = next.exclude_reason ?? null;
+    out.exclude_note = next.exclude_note ?? null;
+  } else {
+    out.client_status = prevStatus;
+    out.exclude_reason = prev.exclude_reason ?? null;
+    out.exclude_note = prev.exclude_note ?? null;
+  }
+  for (const k of CARRY_TEXT_FIELDS) out[k] = prev[k] != null ? prev[k] : (next[k] ?? null);
+  return out;
+}
+
+/** True when the previous row held client work worth reporting as kept. */
+export function hadClientWork(prev: CarryRow | null | undefined): boolean {
+  return !!prev && workScore(prev) > 0;
+}

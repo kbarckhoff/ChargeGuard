@@ -20,6 +20,7 @@ import {
   netFor, realizationKeyFor, gregRefFor, clientText, isMissingColumnError, type Tier,
 } from "@/lib/greg-model";
 import { blockedRulesFor, blockedEngineIds, type BlockedRule } from "@/lib/setup-questions";
+import { CARRY_SELECT, carryKey, indexPrevious, inheritFields, hadClientWork, type CarryRow } from "@/lib/finding-carry";
 
 export const maxDuration = 60;
 
@@ -66,6 +67,13 @@ export async function POST(request: Request) {
     const { auditId } = await request.json();
     if (!auditId) {
       return NextResponse.json({ error: "Missing auditId" }, { status: 400 });
+    }
+    // The engagement must belong to the user's active client.
+    {
+      const { data: own } = await supabaseAdmin.from("audits").select("org_id").eq("id", auditId).maybeSingle();
+      if (!own || (own as any).org_id !== userData.org_id) {
+        return NextResponse.json({ error: "Engagement not found for this client" }, { status: 404 });
+      }
     }
     guardAuditId = auditId;
     if (await isAuditLocked(supabaseAdmin, auditId)) {
@@ -341,6 +349,29 @@ export async function POST(request: Request) {
       return phaseNum ? phaseMap[phaseNum] || null : null;
     }
 
+    // Client work on this engagement's current findings (status, exclusion,
+    // question, answer, hospital note, edited wording). Read it before the delete
+    // so each re-found finding keeps it. Before the Greg-model migration the
+    // columns don't exist; then there is nothing to keep.
+    const prevRows: CarryRow[] = [];
+    let prevReadFailed = false;
+    for (let off = 0; ; off += 1000) {
+      const { data, error } = await supabaseAdmin.from("findings").select(CARRY_SELECT).eq("audit_id", auditId).order("id").range(off, off + 999);
+      if (error) {
+        if (!isMissingColumnError(error)) { prevReadFailed = true; console.error("[scan] previous findings not read:", error.message); }
+        break;
+      }
+      if (!data || !data.length) break;
+      prevRows.push(...(data as unknown as CarryRow[]));
+      if (data.length < 1000) break;
+    }
+    // Never wipe client work we could not read.
+    if (prevReadFailed) {
+      await releaseGuard();
+      return NextResponse.json({ error: "Could not read the current findings, so the run was stopped to keep the client's work. Try again." }, { status: 500 });
+    }
+    const prevByKey = indexPrevious(prevRows);
+
     // Clear previous scan findings for this audit before re-inserting.
     // (Delete ALL for the audit — the prior `.like("title","%-%")` filter missed
     // findings whose titles have no hyphen, e.g. Multi Rev Code / New Codes, so
@@ -553,11 +584,16 @@ export async function POST(request: Request) {
     // Insert findings in batches. Precedence: a re-found approved change (lagging
     // EHR) takes over as read-only; else a prior rejection carries forward; else
     // it's a new open finding.
+    let keptWork = 0;
     const findings = ruleResults.map((r) => {
       const lagging = laggingFor(r);
       const carry = lagging ? null : carryFor(r);
+      const g = gregFields(r);
+      const prev = prevByKey.get(carryKey({ rule_id: r.rule_id, charge_item_id: g.line_tied ? r.charge_item_id : null, basis: g.basis }) || "");
+      if (hadClientWork(prev)) keptWork++;
       return {
-        ...gregFields(r),
+        ...g,
+        ...inheritFields(g, prev),
         audit_id: auditId,
         phase_id: ruleToPhase(r.rule_id),
         org_id: userData.org_id,
@@ -581,7 +617,7 @@ export async function POST(request: Request) {
     // Before supabase-greg-model-migration.sql runs, the client-facing columns
     // don't exist. Detect that on the first failed batch and fall back to the
     // pre-migration insert so the scan still works.
-    const GREG_COLS = ["rule_id", "report_tab", "owner_dept", "level", "client_status", "exclude_reason", "exclude_note", "gross_scope", "net_realizable", "confidence", "cadence", "line_tied", "basis", "client_issue", "client_change"];
+    const GREG_COLS = ["rule_id", "report_tab", "owner_dept", "level", "client_status", "exclude_reason", "exclude_note", "gross_scope", "net_realizable", "confidence", "cadence", "line_tied", "basis", "client_issue", "client_change", "question", "question_level", "suggested_answerer", "answer", "hospital_note"];
     const legacyRow = (f: Record<string, any>) => { const o = { ...f }; for (const k of GREG_COLS) delete o[k]; return o; };
     let legacyInsert = false;
     const BATCH_SIZE = 500;
@@ -651,7 +687,7 @@ export async function POST(request: Request) {
     // History (append-only; best effort until the migration has run).
     {
       const parts = [`${inserted.toLocaleString("en-US")} findings`];
-      if (!legacyInsert) parts.push(`${tally.included.toLocaleString("en-US")} for the client, ${tally.internal_only.toLocaleString("en-US")} internal only${tally.excluded ? `, ${tally.excluded.toLocaleString("en-US")} excluded (carried from a prior engagement)` : ""}`);
+      if (!legacyInsert) parts.push(`${tally.included.toLocaleString("en-US")} for the client, ${tally.internal_only.toLocaleString("en-US")} internal only${tally.excluded ? `, ${tally.excluded.toLocaleString("en-US")} excluded` : ""}${keptWork ? `, ${keptWork.toLocaleString("en-US")} kept their status, questions and answers from the previous run` : ""}`);
       const detail = `${TIERS[tier].name}. ${parts.join(": ")}. ${blockedRules.length ? `${blockedRules.length} rule${blockedRules.length === 1 ? "" : "s"} blocked, waiting on setup answers (${blockedRules.map((b) => b.rule).join(", ")}).` : "No rules blocked."}`;
       const { error: evErr } = await supabaseAdmin.from("engagement_events").insert({ audit_id: auditId, org_id: userData.org_id, actor: user.id, action: "Ran analysis", detail });
       if (evErr) console.warn("[scan] engagement_events not written:", evErr.message);
@@ -677,6 +713,7 @@ export async function POST(request: Request) {
       excluded: legacyInsert ? null : tally.excluded,
       blocked: blockedRules.length,
       blockedRules,
+      keptWork,
       legacyInsert,
       summary,
     });
