@@ -3,23 +3,11 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
+import { mapRuRow } from "@/lib/import-mappers";
 
 export const maxDuration = 60;
 
-// Maps R&U CSV headers (flexible substring match) to charge_usage columns.
-function pick(row: Record<string, any>, ...hints: string[]): any {
-  const keys = Object.keys(row);
-  for (const h of hints) {
-    const k = keys.find((k) => k.toLowerCase().replace(/[\s_]/g, "").includes(h));
-    if (k != null) return row[k];
-  }
-  return undefined;
-}
-const num = (v: any) => {
-  if (v == null || v === "") return null;
-  const n = parseFloat(String(v).replace(/[$,]/g, ""));
-  return isNaN(n) ? null : n;
-};
+// Header mapping lives in src/lib/import-mappers.ts (shared with the offline harness).
 
 export async function POST(request: Request) {
   try {
@@ -45,20 +33,7 @@ export async function POST(request: Request) {
     }
 
     const records = rows
-      .map((r: Record<string, any>) => ({
-        audit_id: auditId,
-        org_id: userData.org_id,
-        charge_code: String(pick(r, "chargecode", "charge", "code") ?? "").trim() || null,
-        hcpcs: String(pick(r, "hcpcs") ?? "").trim() || null,
-        modifier: String(pick(r, "modifier", "mod") ?? "").trim() || null,
-        department: String(pick(r, "department", "dept") ?? "").trim() || null,
-        units: num(pick(r, "units")),
-        gross: num(pick(r, "grosscharges", "gross")),
-        visits: num(pick(r, "visits")),
-        medicare: num(pick(r, "medicare$", "medicare")),
-        mc_adv: num(pick(r, "mcadv", "advantage")),
-        mc_ma: num(pick(r, "mc+matotal", "mcmatotal", "mc+ma", "mcma")),
-      }))
+      .map((r: Record<string, any>) => ({ audit_id: auditId, org_id: userData.org_id, ...mapRuRow(r) }))
       .filter((r) => r.charge_code);
 
     if (records.length === 0) {

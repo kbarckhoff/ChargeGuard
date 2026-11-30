@@ -1,26 +1,15 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
-import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules } from "@/lib/cdm-reference-rules";
-import { runClaimsRules } from "@/lib/claims-rules";
-import { runChargeCapturePairRules, runChargeCaptureBatch2Rules, runDenialRules, runPricingVsPaidRules, runProcedureFollowOnRules, runAdminFamilyRules, runPayerSpecificRules, runEdDxCompanionRules } from "@/lib/converge-rules";
-import { runItemMasterRules } from "@/lib/item-master-rules";
-import { runPtpUnbundlingRules, runMueRules } from "@/lib/ncci-rules";
 import { loadRelevantPtp } from "@/lib/ncci";
-import { runPeerCompetitorRules } from "@/lib/peer-rules";
 import { isAuditLocked } from "@/lib/audit-lock";
-import { getReference, normalizeHcpcs, loadReferenceFromDb } from "@/lib/cms-reference";
+import { loadReferenceFromDb } from "@/lib/cms-reference";
 import { loadDeptMaps, isStructuralCategory } from "@/lib/departments";
 import { changeFieldForCategory, AWAITING_SYNC_STATUSES } from "@/lib/change-log";
 import { resolveActiveOrg } from "@/lib/active-org";
-import { runRules } from "@/lib/structural-rules";
-import { disabledRuleIdsForFacility, normalizeFacility } from "@/lib/rule-catalog";
-import {
-  normalizeTier, engineRuleRunsInTier, TIERS, routeFinding, reportTabFor, levelFor, condense,
-  netFor, realizationKeyFor, gregRefFor, clientText, isMissingColumnError, type Tier,
-} from "@/lib/greg-model";
-import { blockedRulesFor, blockedEngineIds, type BlockedRule } from "@/lib/setup-questions";
-import { CARRY_SELECT, carryKey, indexPrevious, inheritFields, hadClientWork, type CarryRow } from "@/lib/finding-carry";
+import { normalizeTier, TIERS, gregRefFor, isMissingColumnError, type Tier } from "@/lib/greg-model";
+import { CARRY_SELECT, indexPrevious, type CarryRow } from "@/lib/finding-carry";
+import { runEngine } from "@/lib/scan-engine";
 
 export const maxDuration = 60;
 
@@ -115,7 +104,7 @@ export async function POST(request: Request) {
     while (true) {
       const { data, error } = await supabaseAdmin
         .from("charge_items")
-        .select("id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code")
+        .select("id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data")
         .eq("audit_id", auditId)
         .range(offset, offset + PAGE_SIZE - 1);
 
@@ -179,18 +168,8 @@ export async function POST(request: Request) {
       await releaseGuard();
       return NextResponse.json({ error: "No claims extract loaded. Rapid Assessment needs the claims extract; load it on the Imports step." }, { status: 404 });
     }
-    // Rapid with no CDM: the claims-extract rules attach findings to a CDM line by
-    // HCPCS. Give them one stand-in line per billed code so they still report;
-    // those findings are stored with no CDM line ("Not tied to a CDM line").
-    const SYNTH = "claims:";
-    const ccItems: any[] = allItems.length ? allItems : (() => {
-      const seen = new Map<string, any>();
-      for (const r of claimsExtract) {
-        const h = normalizeHcpcs(String(r.hcpcs ?? ""));
-        if (h && !seen.has(h)) seen.set(h, { id: SYNTH + h, procedure_number: null, charge_description: null, hcpcs_cpt_code: h, revenue_code: r.rev_code || null, gross_charge: null });
-      }
-      return [...seen.values()];
-    })();
+    // Rapid with no CDM: the engine (scan-engine.ts) gives the claims rules one
+    // stand-in line per billed code; those findings are stored with no CDM line.
     // NCCI PTP edits relevant to the codes billed on this review (bounded fetch).
     const claimCodes = new Set<string>();
     for (const r of claimsExtract) if (r.hcpcs) claimCodes.add(String(r.hcpcs));
@@ -222,6 +201,7 @@ export async function POST(request: Request) {
     // review date should not be flagged. Low-volume threshold drives RVU analysis.
     let reviewDate: Date = new Date();
     let lowVolumeThreshold = 10;
+    let facilityType: string | null = null;
     try {
       const { data: auditRow } = await supabaseAdmin.from("audits").select("*").eq("id", auditId).single();
       const raw = (auditRow?.state || auditRow?.hospital_state || auditRow?.state_code || "") as string;
@@ -239,81 +219,13 @@ export async function POST(request: Request) {
       // program doesn't run the hospital OPPS rules. Add every catalog rule that
       // doesn't apply to this facility to the disabled set, so only the applicable
       // rules produce findings. Universal/engine-only rules are never in this list.
-      const ft = normalizeFacility(auditRow?.facility_type);
-      for (const id of disabledRuleIdsForFacility(ft)) disabledRules.add(id);
+      // (applied inside runEngine)
+      facilityType = auditRow?.facility_type ?? null;
     } catch { /* national fallback */ }
 
     // Load the live CMS reference set from the DB (falls back to bundled JSON),
     // so the automatic quarterly refresh takes effect for every scan.
     await loadReferenceFromDb(supabaseAdmin);
-
-    // Run all rules: self-contained structural rules + CMS reference-driven rules
-    const ruleResultsAll = [
-      ...runRules(allItems),
-      ...runReferenceRules(allItems, usageByCode),
-      ...runDeviceCrosswalkRules(allItems),
-      ...runCodingUpdateRules(allItems, usageByCode),
-      ...runPriceTransparencyRules(allItems),
-      ...runMultiplierRules(allItems),
-      ...runFormularyRules(allItems, formularyByCode, usageByCode),
-      ...runModifierRules(allItems, usageByCode),
-      ...runInternalPricingRules(allItems),
-      ...runRvuRules(allItems, usageByCode, lowVolumeThreshold),
-      ...runBenchmarkRules(allItems, auditState, formularyCodes),
-      ...runClaimsRules(allItems, claimLines),
-      ...runPeerCompetitorRules(allItems, peerRows, formularyCodes),
-      // Converge batch 1 — rules that use the new de-identified inputs.
-      ...runChargeCapturePairRules(ccItems, claimsExtract),
-      ...runChargeCaptureBatch2Rules(ccItems, claimsExtract),
-      // Charge-capture batch 3 — Greg CC-10..CC-13 (follow-on rate, admin family, payer-specific, ED dx companions).
-      ...runProcedureFollowOnRules(ccItems, claimsExtract),
-      ...runAdminFamilyRules(ccItems, claimsExtract),
-      ...runPayerSpecificRules(ccItems, claimsExtract),
-      ...runEdDxCompanionRules(ccItems, claimsExtract),
-      ...runDenialRules(ccItems, claimsExtract),
-      ...runPricingVsPaidRules(allItems, claimsExtract),
-      ...runItemMasterRules(allItems, itemMaster),
-      // Converge batch 2 — NCCI PTP unbundling + MUE unit caps (reference-driven).
-      ...runPtpUnbundlingRules(ccItems, claimsExtract, ptpMap),
-      ...runMueRules(ccItems, claimsExtract),
-    ];
-    // Effective-date awareness: skip findings for CDM lines whose code/line is not
-    // yet effective by the review date (e.g. a code effective 1/1/2026 in a 2025
-    // review). The effective date, when present, comes through the CDM in raw_data.
-    const effDateOf = (item: any): Date | null => {
-      const rd = (item?.raw_data || {}) as Record<string, any>;
-      for (const k of Object.keys(rd)) {
-        if (/eff|effective|start/i.test(k)) {
-          const v = String(rd[k] ?? "").trim();
-          if (!v) continue;
-          const d = new Date(v);
-          if (!isNaN(d.getTime())) return d;
-        }
-      }
-      return null;
-    };
-    const notYetEffective = new Set<string>();
-    for (const it of allItems) {
-      const d = effDateOf(it);
-      if (d && d.getTime() > reviewDate.getTime()) notYetEffective.add(it.id);
-    }
-
-    // Setup-fact gates (Greg): a rule whose required setup answer is missing
-    // produces no finding; it is recorded on audits.metadata.blocked_rules.
-    const isActiveRule = (id: string) => engineRuleRunsInTier(id, tier) && !disabledRules.has(id);
-    const blockedRules: BlockedRule[] = blockedRulesFor(setupFacts, tier, isActiveRule);
-    const blockedIds = blockedEngineIds(blockedRules);
-
-    // Drop findings the client deactivated, rules outside this tier, rules blocked
-    // on a setup answer, and any line not yet effective this year.
-    const ruleResults = ruleResultsAll.filter(
-      (r) => !disabledRules.has(r.rule_id)
-        && engineRuleRunsInTier(r.rule_id, tier)
-        && !blockedIds.has(r.rule_id)
-        // Denial findings carry the CARC in the id (DEN.<carc>); the catalog toggle is the bare "DEN".
-        && !(r.rule_id.startsWith("DEN.") && disabledRules.has("DEN"))
-        && !(r.charge_item_id && notYetEffective.has(r.charge_item_id))
-    );
 
     // Get phases for mapping
     const { data: phases } = await supabaseAdmin
@@ -376,10 +288,7 @@ export async function POST(request: Request) {
     // (Delete ALL for the audit — the prior `.like("title","%-%")` filter missed
     // findings whose titles have no hyphen, e.g. Multi Rev Code / New Codes, so
     // they accumulated as duplicates on every re-scan.)
-    await supabaseAdmin
-      .from("findings")
-      .delete()
-      .eq("audit_id", auditId);
+    // (the delete itself runs below, once the engine has produced the new findings)
 
     // Auto-route each finding to a department: structural/coding issues ->
     // Revenue Cycle/HIM; everything else by the line's UB-04 revenue code; no
@@ -540,12 +449,10 @@ export async function POST(request: Request) {
         priorExcl.set(key, { reason: p.exclude_reason || null, note: p.exclude_note || null, price: l.gross_charge == null ? null : Number(l.gross_charge), hcpcs: normCode(l.hcpcs_cpt_code), rev: normRev(l.revenue_code), at: p.created_at || "" });
       }
     } catch (e: any) { console.warn("[scan] prior exclusions skipped:", e?.message || e); }
-    const itemById = new Map<string, any>(allItems.map((it) => [it.id, it]));
-    const priorExclusionFor = (r: RuleResult) => {
-      const it = r.charge_item_id ? itemById.get(r.charge_item_id) : null;
+    const priorExclusionFor = (_r: { rule_id: string }, it: any) => {
       const code = String(it?.procedure_number ?? "").trim();
       if (!it || !code) return null;
-      const p = priorExcl.get(`${r.rule_id}||${code}`);
+      const p = priorExcl.get(`${_r.rule_id}||${code}`);
       if (!p) return null;
       const price = it.gross_charge == null ? null : Number(it.gross_charge);
       const samePrice = (p.price == null && price == null) || (p.price != null && price != null && Math.abs(p.price - price) < 0.005);
@@ -553,55 +460,41 @@ export async function POST(request: Request) {
       return p;
     };
 
-    const gregFields = (r: RuleResult) => {
-      const realId = r.charge_item_id && !r.charge_item_id.startsWith(SYNTH) ? r.charge_item_id : null;
-      const lineTied = !!realId;
-      const amount = Number(r.financial_impact) || 0;
-      const level = levelFor({ ruleId: r.rule_id, category: r.category, amount });
-      const validated = validatedFor ? validatedFor(r.rule_id) : true;
-      const excl = lineTied ? priorExclusionFor(r) : null;
-      const gross = level === "$" && amount > 0 ? amount : null;
-      const synthCode = r.charge_item_id?.startsWith(SYNTH) ? r.charge_item_id.slice(SYNTH.length) : "";
-      return {
-        rule_id: r.rule_id,
-        report_tab: reportTabFor(r.rule_id, r.category, lineTied),
-        owner_dept: routeFinding(r.rule_id, r.category, routing as any),
-        level,
-        client_status: excl ? "excluded" : condense({ level, validated }),
-        exclude_reason: excl ? (excl.reason || "Excluded on a prior engagement") : null,
-        exclude_note: excl ? (excl.note || "Carried from a prior engagement. The line is unchanged.") : null,
-        gross_scope: gross,
-        net_realizable: gross != null ? Math.round(netFor(gross, realizationKeyFor(r.rule_id, r.category), rates as any) * 100) / 100 : null,
-        confidence: "Expected",
-        cadence: "recurring",
-        line_tied: lineTied,
-        basis: lineTied ? null : synthCode ? `From the claims extract, code ${synthCode}. No CDM loaded for this engagement.` : "From the claims extract. Not tied to a single CDM line.",
-        client_issue: clientText(r.title) || null,
-        client_change: clientText(r.recommendation) || null,
-      };
-    };
+    // Run every rule, scope it (toggles, facility, tier, setup gates, effective
+    // dates) and fill Greg's client fields. Pure; see src/lib/scan-engine.ts.
+    const engine = runEngine(
+      { items: allItems, usageByCode, formularyByCode, claimLines, claimsExtract, itemMaster, peerRows, ptpMap },
+      {
+        tier, setupFacts, disabledRules, facilityType, auditState, reviewDate, lowVolumeThreshold,
+        routing: routing as any, rates: rates as any, validatedFor, priorExclusionFor, prevByKey,
+      },
+    );
+    const ruleResults = engine.ruleResults;
+    const blockedRules = engine.blockedRules;
+    const keptWork = engine.keptWork;
+
+    // Clear previous scan findings for this audit before re-inserting.
+    // (Delete ALL for the audit — the prior `.like("title","%-%")` filter missed
+    // findings whose titles have no hyphen, e.g. Multi Rev Code / New Codes, so
+    // they accumulated as duplicates on every re-scan.)
+    await supabaseAdmin
+      .from("findings")
+      .delete()
+      .eq("audit_id", auditId);
 
     // Insert findings in batches. Precedence: a re-found approved change (lagging
     // EHR) takes over as read-only; else a prior rejection carries forward; else
     // it's a new open finding.
-    let keptWork = 0;
-    const findings = ruleResults.map((r) => {
+    const findings = engine.findings.map((ef) => {
+      const r = ef.result as RuleResult;
       const lagging = laggingFor(r);
       const carry = lagging ? null : carryFor(r);
-      const g = gregFields(r);
-      const lineCode = g.line_tied ? String(itemById.get(r.charge_item_id!)?.procedure_number ?? "").trim() || null : null;
-      const keyBase = { rule_id: r.rule_id, charge_item_id: g.line_tied ? r.charge_item_id : null, basis: g.basis, title: r.title };
-      // Try the charge-code key first; fall back to the row-id key for findings saved before charge_code existed.
-      const prev = prevByKey.get(carryKey({ ...keyBase, charge_code: lineCode }) || "") || prevByKey.get(carryKey(keyBase) || "");
-      if (hadClientWork(prev)) keptWork++;
+      const { result: _result, keptWork: _kept, ...g } = ef;
       return {
         ...g,
-        ...inheritFields(g, prev),
-        charge_code: lineCode,
         audit_id: auditId,
         phase_id: ruleToPhase(r.rule_id),
         org_id: userData.org_id,
-        charge_item_id: r.charge_item_id && !r.charge_item_id.startsWith(SYNTH) ? r.charge_item_id : null,
         title: r.title,
         description: (r.description || "") + (carry?.descAppend || ""),
         severity: r.severity,
@@ -640,12 +533,7 @@ export async function POST(request: Request) {
         inserted += batch.length;
       }
     }
-    const tally = { included: 0, internal_only: 0, excluded: 0 };
-    for (const f of findings) {
-      if (f.client_status === "excluded") tally.excluded++;
-      else if (f.client_status === "internal_only") tally.internal_only++;
-      else tally.included++;
-    }
+    const tally = engine.tally;
 
     // Note which standing exceptions fired again this run.
     if (seenExceptionIds.size) {

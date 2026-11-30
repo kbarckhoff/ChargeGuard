@@ -3,18 +3,9 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
+import { mapFormularyRow } from "@/lib/import-mappers";
 
 export const maxDuration = 60;
-
-function pick(row: Record<string, any>, ...hints: string[]): any {
-  const keys = Object.keys(row);
-  for (const h of hints) {
-    const k = keys.find((k) => k.toLowerCase().replace(/[\s_]/g, "").includes(h));
-    if (k != null) return row[k];
-  }
-  return undefined;
-}
-const numOrNull = (v: any) => { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(/[$,]/g, "")); return isNaN(n) ? null : n; };
 
 export async function POST(request: Request) {
   try {
@@ -33,13 +24,7 @@ export async function POST(request: Request) {
     if (!auditId || !Array.isArray(rows)) return NextResponse.json({ error: "Missing auditId or rows" }, { status: 400 });
 
     const records = rows.map((r: Record<string, any>) => ({
-      audit_id: auditId, org_id: userData.org_id,
-      charge_code: String(pick(r, "chargecode", "charge", "code") ?? "").trim() || null,
-      status: String(pick(r, "status") ?? "").trim() || null,
-      ndc: String(pick(r, "ndc") ?? "").trim() || null,
-      drug_name: String(pick(r, "drugname", "name", "description") ?? "").trim() || null,
-      pkg_amt: numOrNull(pick(r, "pkgamt", "packageamount", "pkgamount")),
-      pkg_unit: String(pick(r, "pkgunit", "packageunit", "unit") ?? "").trim() || null,
+      audit_id: auditId, org_id: userData.org_id, ...mapFormularyRow(r),
     })).filter((r) => r.charge_code);
 
     if (records.length === 0) return NextResponse.json({ error: "No usable formulary rows (need a Charge Code column)" }, { status: 400 });

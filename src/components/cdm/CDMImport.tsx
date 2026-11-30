@@ -5,37 +5,9 @@ import { useRouter } from "next/navigation";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import { Upload, Loader2, Check, X } from "lucide-react";
+import { CDM_TARGETS, autoMapCdm, cdmSheetAsText } from "@/lib/import-mappers";
 
-const TARGETS = [
-  { key: "procedure_number", label: "Procedure Number", req: false },
-  { key: "charge_description", label: "Charge Description", req: true },
-  { key: "hcpcs_cpt_code", label: "HCPCS/CPT Code", req: true },
-  { key: "revenue_code", label: "Revenue Code", req: true },
-  { key: "department", label: "Department", req: false },
-  { key: "department_gl", label: "Department G/L", req: false },
-  { key: "gross_charge", label: "Gross Charge", req: true },
-  { key: "unit_of_service", label: "Unit of Service", req: false },
-  { key: "units_billed", label: "Units Billed", req: false },
-  { key: "ndc_code", label: "NDC Code", req: false },
-  { key: "modifier_1", label: "Modifier 1", req: false },
-  { key: "modifier_2", label: "Modifier 2", req: false },
-  { key: "service_line", label: "Service Line", req: false },
-];
-const ALIASES: Record<string, string[]> = {
-  procedure_number: ["procedurenumber", "procedureno", "procnum", "cdmnumber", "cdm", "cdmcode", "chargecode", "itemnumber", "chargenumber"],
-  charge_description: ["chargedescription", "description", "desc", "chargedesc", "servicedescription", "cdmdescription", "itemdescription"],
-  hcpcs_cpt_code: ["hcpcscpt", "hcpcscptcode", "hcpcs", "cptcode", "cpt", "hcpc"],
-  revenue_code: ["revenuecode", "revcode", "revenue", "ubrev", "rev"],
-  department: ["departmentname", "department", "deptname", "dept"],
-  department_gl: ["departmentgl", "deptgl", "glcode", "generalledger", "gl"],
-  gross_charge: ["grosscharge", "grosscharges", "gross", "chargeamount", "price", "amount", "fee", "charge"],
-  unit_of_service: ["unitofservice", "unitsofservice", "uos", "unitservice"],
-  units_billed: ["unitsbilled", "billedunits", "units", "quantity", "qty"],
-  ndc_code: ["ndccode", "ndcnumber", "ndc"],
-  modifier_1: ["modifier1", "mod1", "modifier"],
-  modifier_2: ["modifier2", "mod2"],
-  service_line: ["serviceline", "svcline", "servicearea"],
-};
+const TARGETS = CDM_TARGETS;
 const norm = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
 const FILE_TYPE = "cdm";
 // Signature for a header set (order-independent), matched against saved configs.
@@ -57,41 +29,9 @@ async function savedMappingFor(headers: string[]): Promise<Record<string, string
   } catch { return null; }
 }
 
-function autoMap(headers: string[]) {
-  const normed = headers.map((h) => ({ raw: h, n: norm(h) }));
-  const used = new Set<string>();
-  const mapping: Record<string, string> = {};
-  const pass = (mode: "exact" | "contains") => {
-    for (const { key } of TARGETS) {
-      if (mapping[key]) continue;
-      for (const a of ALIASES[key]) {
-        const hit = normed.find((h) => !used.has(h.raw) && (mode === "exact" ? h.n === a : h.n.includes(a)));
-        if (hit) { mapping[key] = hit.raw; used.add(hit.raw); break; }
-      }
-    }
-  };
-  pass("exact"); pass("contains");
-  return mapping;
-}
+const autoMap = autoMapCdm;
 
-// Read a sheet as text, cell by cell, the way the file shows it: a code formatted
-// "00123" stays "00123". Long whole numbers in General format are kept in full
-// (Excel would show 1.23457E+11). Every row is sent as text and the import
-// stores it as the line's original row (charge_items.raw_data).
-function sheetAsText(ws: XLSX.WorkSheet): Record<string, string>[] {
-  const shown = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false }) as Record<string, any>[];
-  const values = XLSX.utils.sheet_to_json(ws, { defval: "" }) as Record<string, any>[];
-  const same = values.length === shown.length;
-  return shown.map((r, i) => {
-    const out: Record<string, string> = {};
-    for (const k of Object.keys(r)) {
-      const f = r[k] == null ? "" : String(r[k]);
-      const v = same ? values[i]?.[k] : undefined;
-      out[k] = typeof v === "number" && /e[+-]?\d/i.test(f) ? String(v) : f;
-    }
-    return out;
-  });
-}
+const sheetAsText = cdmSheetAsText;
 
 export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; label?: string }) {
   const [busy, setBusy] = useState(false);

@@ -6,10 +6,11 @@ import { getReference, normalizeHcpcs } from "./cms-reference";
 
 const REV_CODES_REQUIRING_HCPCS = [
   "025", "026", "027", "030", "031", "032", "033", "034", "035",
-  "036", "037", "040", "041", "042", "043", "044", "045", "046",
+  // 037x anesthesia and 071x recovery room are facility time with no HCPCS; they are not listed.
+  "036", "040", "041", "042", "043", "044", "045", "046",
   "047", "048", "049", "050", "051", "052", "053", "054", "055",
   "056", "057", "058", "059", "060", "061", "062", "063", "064",
-  "070", "071", "072", "073", "074", "075", "076", "077", "078",
+  "070", "072", "073", "074", "075", "076", "077", "078",
   "080", "082", "083", "084", "085", "088", "090", "091", "094",
 ];
 
@@ -161,8 +162,10 @@ const RADIOLOGY_LATERALITY: Record<string, { desc: string; lateralityReq: boolea
 // Add-On CPT Crosswalk (from the reference "Add-On CPT Crosswalk" tab)
 const ADDON_CODES: Record<string, { desc: string; primaryRange: string[]; primaryRequired: boolean }> = {
   "11001": { desc: "Debridement add'l 20 sq cm", primaryRange: ["11000"], primaryRequired: true },
-  "11102": { desc: "Tangential biopsy add'l lesion", primaryRange: ["11100"], primaryRequired: true },
-  "11104": { desc: "Punch biopsy add'l lesion", primaryRange: ["11103"], primaryRequired: true },
+  // Biopsy add-ons (CPT 2019+): 11103 / 11105 / 11107 are the add-on codes; 11102 / 11104 / 11106 are the primaries.
+  "11103": { desc: "Tangential biopsy add'l lesion", primaryRange: ["11102", "11104", "11106"], primaryRequired: true },
+  "11105": { desc: "Punch biopsy add'l lesion", primaryRange: ["11104", "11106"], primaryRequired: true },
+  "11107": { desc: "Incisional biopsy add'l lesion", primaryRange: ["11106"], primaryRequired: true },
   "13102": { desc: "Repair complex wound add'l 5 cm", primaryRange: ["13101"], primaryRequired: true },
   "15003": { desc: "Skin graft wound prep add'l 100 sq cm", primaryRange: ["15002"], primaryRequired: true },
   "15101": { desc: "Split thickness autograft trunk/arm/leg", primaryRange: ["15100"], primaryRequired: true },
@@ -257,10 +260,13 @@ const NEVER_HARDCODE_MODS = ["59", "XE", "XS", "XP", "XU", "25", "76", "77"];
 const REV_CODE_CPT_RANGES: Record<string, { min: number; max: number; alpha?: string[] }[]> = {
   "025": [{ min: 0, max: 0, alpha: ["J", "A", "C", "Q"] }],
   "026": [{ min: 96360, max: 96379 }],
-  "030": [{ min: 80000, max: 89999 }],
-  "031": [{ min: 80000, max: 89999 }],
+  // Specimen collection (venipuncture 36415/36416, central line draws 36591/36592,
+  // arterial puncture 36600) is billed with the lab under 030x/031x.
+  "030": [{ min: 80000, max: 89999 }, { min: 36415, max: 36416 }, { min: 36591, max: 36592 }, { min: 36600, max: 36600 }],
+  "031": [{ min: 80000, max: 89999 }, { min: 36415, max: 36416 }, { min: 36591, max: 36592 }, { min: 36600, max: 36600 }],
   "032": [{ min: 70000, max: 76999 }],
-  "033": [{ min: 77000, max: 77999 }],
+  // 033x is radiation therapy AND chemotherapy administration (0331/0332/0335).
+  "033": [{ min: 77000, max: 77999 }, { min: 96401, max: 96549 }],
   "034": [{ min: 78000, max: 79999 }],
   "035": [{ min: 70000, max: 76999 }],
   "036": [{ min: 10000, max: 69999 }],
@@ -299,6 +305,10 @@ export function runRules(items: any[]): RuleResult[] {
   }
 
   const flaggedDupes = new Set<string>();
+  // Modifiers on a line, order-free ("LT", "RT", "50+TC"). Lines that differ only by
+  // modifier (an RT/LT pair, a bilateral line) are different charges, not duplicates.
+  const modKey = (g: any) => [g.modifier_1, g.modifier_2, g.modifier_3].map((m: any) => String(m || "").trim().toUpperCase()).filter(Boolean).sort().join("+");
+  const isBilateralMod = (g: any) => modKey(g).split("+").includes("50");
 
   for (const item of items) {
     const desc = (item.charge_description || "").toLowerCase();
@@ -419,7 +429,8 @@ export function runRules(items: any[]): RuleResult[] {
 
     // ─── Rule 1.8: Blood Product Check ─────────────────
     if (BLOOD_KEYWORDS.some((kw) => desc.includes(kw))) {
-      if (!rev.startsWith("038") && !rev.startsWith("039")) {
+      // rev3 is the normalized family, so "381" (leading zero dropped) reads as 038x.
+      if (rev3 !== "038" && rev3 !== "039") {
         results.push({
           rule_id: "1.8", charge_item_id: item.id,
           title: `Blood product may need 038X revenue code - ${procNum}`,
@@ -432,7 +443,7 @@ export function runRules(items: any[]): RuleResult[] {
 
     // ─── Rule 1.9: Implant Check ───────────────────────
     if (IMPLANT_KEYWORDS.some((kw) => desc.includes(kw))) {
-      if (!["0275", "0276", "0278"].includes(rev) && !rev.startsWith("027")) {
+      if (rev3 !== "027") {
         results.push({
           rule_id: "1.9", charge_item_id: item.id,
           title: `Implant may need implant revenue code - ${procNum}`,
@@ -575,11 +586,11 @@ export function runRules(items: any[]): RuleResult[] {
 
     // ─── Rule 1.11: Duplicate Check ────────────────────
     if (code && rev) {
-      const dupeKey = `${code}|${rev}|${price.toFixed(2)}`;
+      const dupeKey = `${code}|${rev}|${price.toFixed(2)}|${modKey(item)}`;
       const group = codeGroups.get(`${code}|${rev}`);
       if (group && group.length > 1 && !flaggedDupes.has(dupeKey)) {
         const samePrice = group.filter(
-          (g) => (parseFloat(g.gross_charge) || 0).toFixed(2) === price.toFixed(2)
+          (g) => (parseFloat(g.gross_charge) || 0).toFixed(2) === price.toFixed(2) && modKey(g) === modKey(item)
         );
         if (samePrice.length > 1) {
           flaggedDupes.add(dupeKey);
@@ -595,7 +606,8 @@ export function runRules(items: any[]): RuleResult[] {
 
       // Rule 3.2: Same code, different prices
       if (group && group.length > 1) {
-        const prices = group.map((g) => parseFloat(g.gross_charge) || 0).filter((p) => p > 0);
+        // A bilateral (modifier 50) line is priced off the unilateral rate on purpose; the bilateral rule owns it.
+        const prices = group.filter((g) => !isBilateralMod(g)).map((g) => parseFloat(g.gross_charge) || 0).filter((p) => p > 0);
         if (prices.length > 1) {
           const minP = Math.min(...prices);
           const maxP = Math.max(...prices);

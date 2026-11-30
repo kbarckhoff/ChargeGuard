@@ -75,12 +75,14 @@ const FORMULARY: IntakeFile = {
   handler: "formulary",
   countKey: "formulary",
   spec: [
+    { name: "Charge Code", required: true, desc: "The CDM charge code the drug bills under (the formulary is matched to the CDM by this code)." },
     { name: "Drug Name", required: true, desc: "Formulary drug description." },
     { name: "NDC", required: true, desc: "11-digit NDC." },
     { name: "HCPCS", required: false, desc: "Billing HCPCS (J-code) for the drug." },
-    { name: "Package / Billing Unit", required: true, desc: "Package size and billing unit of measure (e.g., per 0.1 mL, per 15 mg)." },
+    { name: "Package Amount", required: true, desc: "Package size as a number (e.g., 500 for a 500 mg vial)." },
+    { name: "Package Unit", required: true, desc: "Unit of the package amount (e.g., MG, ML, MCG, EA)." },
     { name: "Strength / Dose", required: false, desc: "Strength per package used to validate unit conversion." },
-    { name: "Active", required: false, desc: "Whether the drug is active on the formulary." },
+    { name: "Active", required: false, desc: "Whether the drug is active on the formulary (Y/N)." },
   ],
 };
 

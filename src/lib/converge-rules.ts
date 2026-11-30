@@ -49,9 +49,23 @@ const INFUSION_INITIAL = new Set(["96360", "96365", "96374", "96409", "96413"]);
 const INFUSION_ADDON = new Set(["96361", "96366", "96367", "96375", "96411", "96415", "96417"]);
 const COLLECTION = new Set(["36415", "36416"]);
 
-const isDrug = (r: ClaimRow) => {
+const isDrugProduct = (r: ClaimRow) => {
   const h = norm(r.hcpcs); const rc = digits(r.rev_code);
   return /^J\d/.test(h) || rc === "0636" || rc.startsWith("025");
+};
+// Hydration (96360/96361) is an administration that needs no drug.
+const HYDRATION = new Set(["96360", "96361"]);
+/**
+ * A drug that needs its own administration code on the claim. Products whose
+ * administration is part of another service, or that a dedicated check covers,
+ * are left out: contrast agents (part of the imaging exam, CC-7), radiopharma-
+ * ceuticals (the nuclear medicine study), vaccine products (CC-5 checks their
+ * administration) and inhalation drugs (the breathing treatment, CC-8).
+ */
+const isDrug = (r: ClaimRow) => {
+  if (!isDrugProduct(r)) return false;
+  const h = norm(r.hcpcs);
+  return !(isContrastAgent(h) || RADIOPHARM.test(h) || VACCINE_PRODUCT.test(h) || INHALE_DRUG.has(h));
 };
 const isAdmin = (h: string) => INFUSION_ADMIN.has(h) || VACCINE_ADMIN.has(h);
 const isLabTest = (h: string) => { const n = parseInt(h, 10); return /^\d{5}$/.test(h) && n >= 80000 && n <= 89999; };
@@ -81,10 +95,12 @@ export function runChargeCapturePairRules(cdm: CdmLite[], claims: ClaimRow[]): C
     const drugLines = lines.filter(isDrug);
     const hasAdmin = codes.some(isAdmin);
     const hasDrug = drugLines.length > 0;
+    const anyDrugProduct = lines.some(isDrugProduct);
+    const drugAdmin = codes.find((h) => isAdmin(h) && !HYDRATION.has(h));
     const drugAmt = drugLines.reduce((s, l) => s + (l.billed_amount || 0), 0);
 
     if (hasDrug && !hasAdmin) { const a = norm(drugLines[0].hcpcs); bump(`drug_no_admin|${a}`, a, drugAmt); }
-    if (hasAdmin && !hasDrug) { const a = codes.find(isAdmin)!; bump(`admin_no_drug|${a}`, a, 0); }
+    if (drugAdmin && !anyDrugProduct) bump(`admin_no_drug|${drugAdmin}`, drugAdmin, 0);
     // add-on infusion without any qualifying initial
     const addOns = codes.filter((h) => INFUSION_ADDON.has(h));
     const hasInitial = codes.some((h) => INFUSION_INITIAL.has(h));
@@ -145,7 +161,7 @@ const TRANSFUSION_ADMIN = new Set(["36430", "36440", "36450", "36455", "36456", 
 // Representative device-bearing procedures (stent, EP, vascular access, neurostim).
 const DEVICE_PROC = new Set(["92928", "92929", "92933", "92934", "37236", "37237", "47538", "43266", "93653", "93654", "93655", "93656", "93657", "36561", "36563", "36565", "36566", "36558", "36569", "36571", "36572", "36573", "63650", "63655", "63685", "64553", "64561", "64581", "61885", "61886", "64590"]);
 
-interface ClaimCtx { codes: Set<string>; revs: Set<string>; dxs: Set<string> }
+interface ClaimCtx { codes: Set<string>; revs: Set<string>; dxs: Set<string>; codesByRev?: Map<string, string[]> }
 interface Batch2Check {
   id: string; title: string; sev: ConvergeRuleResult["severity"]; category: string; rec: string;
   // Returns the anchor HCPCS (a code expected to be in the CDM) to attach the
@@ -158,7 +174,8 @@ const dxHit = (dxs: Set<string>, prefixes: string[]) => [...dxs].some((d) => pre
 const BATCH2_CHECKS: Batch2Check[] = [
   { id: "img_nucmed_no_radiopharm", title: "Nuclear medicine study without a radiopharmaceutical", sev: "medium", category: "Charge Capture — Missing Companion",
     rec: "Add the radiopharmaceutical charge (A9500–A9699) for the nuclear medicine study.",
-    find: (c) => c.revs.has("034") && ![...c.codes].some((h) => RADIOPHARM.test(h)) ? ([...c.codes].find((h) => h) || null) : null },
+    // Anchor on the nuclear medicine study itself (a code billed under 034x), not whatever code happens to be first on the claim.
+    find: (c) => c.revs.has("034") && ![...c.codes].some((h) => RADIOPHARM.test(h)) ? ((c.codesByRev?.get("034") || [])[0] || [...c.codes].find((h) => h) || null) : null },
   { id: "inf_inhale_no_treatment", title: "Inhaled medication without a breathing treatment", sev: "low", category: "Charge Capture — Missing Companion",
     rec: "Add the nebulizer / inhalation treatment charge (94640, or 94644 + 94645).",
     find: (c) => { const d = [...c.codes].find((h) => INHALE_DRUG.has(h)); return d && ![...c.codes].some((h) => INHALE_TREATMENT.has(h)) ? d : null; } },
@@ -213,7 +230,12 @@ export function runChargeCaptureBatch2Rules(cdm: CdmLite[], claims: ClaimRow[]):
       codes: new Set(lines.map((l) => norm(l.hcpcs)).filter(Boolean)),
       revs: new Set(lines.map((l) => rev3(l.rev_code)).filter(Boolean)),
       dxs: new Set(lines.map((l) => dxNorm(l.dx_code)).filter(Boolean)),
+      codesByRev: new Map(),
     };
+    for (const l of lines) {
+      const r = rev3(l.rev_code), h = norm(l.hcpcs);
+      if (r && h) (ctx.codesByRev!.get(r) || ctx.codesByRev!.set(r, []).get(r)!).push(h);
+    }
     for (const chk of BATCH2_CHECKS) {
       const anchor = chk.find(ctx);
       if (!anchor) continue;
@@ -451,6 +473,16 @@ export function runEdDxCompanionRules(cdm: CdmLite[], claims: ClaimRow[]): Conve
 }
 
 /**
+ * Adjustment reason codes that are not denials: contractual write-off (45),
+ * deductible / coinsurance / copay (1, 2, 3) and sequestration (253). They sit
+ * on paid lines, so counting them as "denied" would book every contractual
+ * write-off as a denial. Matched on the bare CARC ("CO-45", "CO45", "45").
+ */
+export const NON_DENIAL_CARCS = new Set(["1", "2", "3", "45", "253"]);
+export const carcNumber = (code: string | null | undefined) => String(code ?? "").trim().toUpperCase().replace(/^(CO|PR|OA|PI|CR)[\s-]*/, "");
+export const isDenialCode = (code: string | null | undefined) => { const c = carcNumber(code); return !!c && !NON_DENIAL_CARCS.has(c); };
+
+/**
  * Denial analysis: recurring denial reasons by code + CARC + payer, from the
  * claims extract (Greg #37 / BH-3). Summed denied dollars, attached to the CDM
  * line for the code.
@@ -460,7 +492,7 @@ export function runDenialRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRule
   type Agg = { count: number; denied: number; payers: Set<string> };
   const agg = new Map<string, Agg>(); // key: hcpcs|carc
   for (const r of claims) {
-    if (!r.denial_code) continue;
+    if (!isDenialCode(r.denial_code)) continue;
     const h = norm(r.hcpcs); if (!h) continue;
     const key = `${h}|${r.denial_code}`;
     const e = agg.get(key) || { count: 0, denied: 0, payers: new Set() };
@@ -494,12 +526,14 @@ export function runDenialRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRule
  */
 export function runPricingVsPaidRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
   // average allowed per code (only paid, non-denied lines with a positive allowed)
-  const allowed = new Map<string, { sum: number; n: number }>();
+  const allowed = new Map<string, { sum: number; n: number; units: number }>();
   for (const r of claims) {
-    if (r.denial_code) continue;
+    if (isDenialCode(r.denial_code)) continue;
     const a = r.allowed_amount || 0; if (a <= 0) continue;
     const h = norm(r.hcpcs); if (!h) continue;
-    const e = allowed.get(h) || { sum: 0, n: 0 }; e.sum += a; e.n++; allowed.set(h, e);
+    // The CDM price is per unit; the allowed amount is for the whole line.
+    const units = Number(r.units) > 0 ? Number(r.units) : 1;
+    const e = allowed.get(h) || { sum: 0, n: 0, units: 0 }; e.sum += a / units; e.n++; e.units += units; allowed.set(h, e);
   }
   const out: ConvergeRuleResult[] = [];
   for (const it of cdm) {
@@ -511,10 +545,10 @@ export function runPricingVsPaidRules(cdm: CdmLite[], claims: ClaimRow[]): Conve
       out.push({
         rule_id: "PVP.low", charge_item_id: it.id,
         title: `CDM price below payer-allowed — ${h}`,
-        description: `"${it.charge_description || h}" is priced ${money(price)} but the average payer-allowed amount is ${money(avgAllowed)} across ${a.n} paid claim(s). Charging below allowed caps reimbursement at the charge.`,
+        description: `"${it.charge_description || h}" is priced ${money(price)} per unit but the average payer-allowed amount is ${money(avgAllowed)} per unit across ${a.n} paid claim line(s). Charging below allowed caps reimbursement at the charge.`,
         severity: avgAllowed > price * 1.5 ? "high" : "medium",
         category: "Pricing vs Paid (Claims)",
-        financial_impact: (avgAllowed - price) * a.n,
+        financial_impact: (avgAllowed - price) * a.units,
         recommendation: `Reprice ${h} to at least the allowed amount so contractual reimbursement isn't capped by the charge.`,
       });
     }

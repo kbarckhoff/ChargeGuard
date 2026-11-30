@@ -15,7 +15,7 @@
 // finished sheets; the build route refuses to hand out a file that fails it.
 
 import * as XLSX from "xlsx";
-import { clientText } from "./greg-model";
+import { clientSafeText } from "./greg-model";
 import { money, PHASES, type OppAction } from "./opportunity";
 
 export const ROW_ID = "Row ID";
@@ -29,14 +29,7 @@ const VIOLATION = /(^|[^A-Za-z0-9&])#\s?\d+[A-Za-z]?\b|\b(?:CC|HY)-\d+\b|\bSI\s*
 
 /** Plain client text: rule refs, status indicators and APCs removed. */
 export function clientSafe(s: string | null | undefined): string {
-  let t = clientText(s);
-  t = t.replace(/\s*\(\s*SI\s*=\s*[A-Z0-9]+(?:\s*[,/]\s*[A-Z0-9]+)*\s*\)/gi, "");
-  t = t.replace(/\bSI\s*=\s*[A-Z0-9]+(?:\s*[,/-]\s*[A-Z0-9]+)*/gi, "");
-  t = t.replace(/\bstatus indicators?\b/gi, "payment status");
-  t = t.replace(/\b(?:C-)?APCs?\b\s*\d*/g, "");
-  t = t.replace(/(^|[^A-Za-z0-9&])#\s?\d+[A-Za-z]?\b/g, "$1");
-  t = t.replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/\s+([,.;:])/g, "$1").trim();
-  return t;
+  return clientSafeText(s);
 }
 
 /** Does a string still carry anything a client file must not show? */

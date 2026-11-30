@@ -46,7 +46,7 @@ export const RULE_CATALOG: RuleGroup[] = [
   {
     group: "Missing data & structure",
     items: [
-      { key: "no_rev", name: "No revenue code", desc: "The line has no UB-04 revenue code, so it can't be billed.", ids: ["S.2"] },
+      { key: "no_rev", name: "No revenue code", desc: "The line has no UB-04 revenue code, so it can't be billed.", ids: ["S.2"], facilities: OPPS },
       { key: "missing_hcpcs", name: "Missing CPT/HCPCS", desc: "The revenue code needs a CPT/HCPCS code but none is set.", ids: ["S.4"], facilities: OPPS },
       { key: "vague_desc", name: "Unclear description", desc: "The description is blank or too generic to tell what the service is.", ids: ["S.3"] },
     ],
@@ -71,7 +71,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "markup_band", name: "Underpriced vs Medicare (2.75x–3.25x)", desc: "Priced below 2.75x the MC Fee Schedule, or far above the 3.25x band.", ids: ["U", "MK.high"], facilities: OPPS },
       { key: "si_a", name: "SI=A below fee schedule", desc: "An SI=A code priced below its MPFS/CLFS rate.", ids: ["SIA"], facilities: OPPS },
       { key: "cms_bench", name: "Below/above CMS peer average", desc: "Charge far below or above what peer hospitals charge (CMS data).", ids: ["BM.low", "BM.high"], facilities: OPPS },
-      { key: "peer", name: "Below/above competitor prices", desc: "Charge below or above the competitors' prices for the code.", ids: ["PC.low", "PC.high"], facilities: OPPS },
+      { key: "peer", name: "Below/above competitor prices", desc: "Charge below or above the competitors' prices for the code.", ids: ["PC.low", "PC.high", "PC.packaged"], facilities: OPPS },
       { key: "peer_multiline", name: "Same code, multiple lines (peer)", desc: "One code on several lines at different prices; confirm coding.", ids: ["PC.multiline"], facilities: OPPS },
     ],
   },
@@ -87,10 +87,10 @@ export const RULE_CATALOG: RuleGroup[] = [
     group: "Revenue codes",
     items: [
       { key: "rev_cpt", name: "Revenue code / CPT mismatch", desc: "The CPT falls outside the expected range for its revenue code.", ids: ["1.3"], facilities: OPPS },
-      { key: "dme_rev", name: "DME revenue code (0274)", desc: "A DME item not using revenue code 0274.", ids: ["1.7"] },
-      { key: "blood_rev", name: "Blood product revenue code (038X)", desc: "A blood product not using an 038X revenue code.", ids: ["1.8"] },
-      { key: "implant_rev", name: "Implant revenue code", desc: "An implant not using an implant revenue code.", ids: ["1.9"] },
-      { key: "multi_rev", name: "Same code, multiple revenue codes", desc: "One HCPCS billed under several revenue codes.", ids: ["M"] },
+      { key: "dme_rev", name: "DME revenue code (0274)", desc: "A DME item not using revenue code 0274.", ids: ["1.7"], facilities: OPPS },
+      { key: "blood_rev", name: "Blood product revenue code (038X)", desc: "A blood product not using an 038X revenue code.", ids: ["1.8"], facilities: OPPS },
+      { key: "implant_rev", name: "Implant revenue code", desc: "An implant not using an implant revenue code.", ids: ["1.9"], facilities: OPPS },
+      { key: "multi_rev", name: "Same code, multiple revenue codes", desc: "One HCPCS billed under several revenue codes.", ids: ["M"], facilities: OPPS },
     ],
   },
   {
@@ -120,7 +120,7 @@ export const RULE_CATALOG: RuleGroup[] = [
   {
     group: "Pharmacy",
     items: [
-      { key: "self_admin", name: "Self-administered drug (Rev 637)", desc: "A drug billed under revenue code 637.", ids: ["637"] },
+      { key: "self_admin", name: "Self-administered drug (Rev 637)", desc: "A drug billed under revenue code 637.", ids: ["637"], facilities: OPPS },
       { key: "inactive_form", name: "Inactive drug still billed", desc: "A drug marked inactive in the formulary is still billed.", ids: ["INF"] },
       { key: "ndc", name: "NDC differs from formulary", desc: "The CDM's NDC doesn't match the formulary NDC.", ids: ["NDC"] },
       { key: "uom", name: "Unit-of-measure mismatch", desc: "The pharmacy unit doesn't match the formulary unit.", ids: ["UOM"] },

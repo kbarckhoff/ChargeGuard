@@ -225,7 +225,9 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
           title: `Pass-through drug priced ${(price / asp).toFixed(1)}x ASP - ${procNum}`,
           description: `"${item.charge_description}" (${code}) is priced $${price.toLocaleString()} vs an ASP limit of $${asp.toLocaleString()} (${(price / asp).toFixed(1)}x). Pass-through drugs should price near ASP acquisition cost.`,
           severity: "medium", category: "Pass-Through ASP Markup",
-          financial_impact: price - asp,
+          // Priced ABOVE ASP: a pricing-integrity / transparency risk, not revenue to
+          // gain, so no dollar opportunity (like the overpriced bilateral and MK.high).
+          financial_impact: undefined,
           recommendation: "Review charge against ASP + markup policy; an extreme markup over ASP is a pricing-integrity and transparency risk.",
         });
       }
@@ -680,7 +682,9 @@ export function runInternalPricingRules(items: any[]): RuleResult[] {
   }
   for (const [code, group] of byCode) {
     if (group.length < 2) continue;
+    // Bilateral (modifier 50) lines are priced off the unilateral rate on purpose; the bilateral rule owns them.
     const priced = group
+      .filter((g) => ![g.modifier_1, g.modifier_2, g.modifier_3].some((m) => String(m || "").trim() === "50"))
       .map((g) => ({ item: g, price: num(g.gross_charge) || 0 }))
       .filter((g) => g.price > 0);
     if (priced.length < 2) continue;

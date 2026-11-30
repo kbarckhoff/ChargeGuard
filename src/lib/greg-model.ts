@@ -530,6 +530,22 @@ export function clientText(s: string | null | undefined): string {
   return t;
 }
 
+/**
+ * Client-safe text: clientText plus status indicators and APCs removed. This is
+ * what the scan stores as the default client_issue / client_change, and what
+ * every client file writes (workbook-builder clientSafe).
+ */
+export function clientSafeText(s: string | null | undefined): string {
+  let t = clientText(s);
+  t = t.replace(/\s*\(\s*SI\s*=\s*[A-Z0-9]+(?:\s*[,/]\s*[A-Z0-9]+)*\s*\)/gi, "");
+  t = t.replace(/\bSI\s*=\s*[A-Z0-9]+(?:\s*[,/-]\s*[A-Z0-9]+)*/gi, "");
+  t = t.replace(/\bstatus indicators?\b/gi, "payment status");
+  t = t.replace(/\b(?:C-)?APCs?\b\s*\d*/g, "");
+  t = t.replace(/(^|[^A-Za-z0-9&])#\s?\d+[A-Za-z]?\b/g, "$1");
+  t = t.replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").replace(/\s+([,.;:])/g, "$1").replace(/^[,;:\s-]+/, "").trim();
+  return t;
+}
+
 /** Postgres / PostgREST error for a column that doesn't exist (migration not run). */
 export function isMissingColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;

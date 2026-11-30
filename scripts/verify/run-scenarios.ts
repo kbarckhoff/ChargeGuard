@@ -1,0 +1,329 @@
+/* Golden scenario matrix for the Converge engine.
+ *
+ * Loads the golden files (Converge/golden-test-data) through the SAME parsers and
+ * row mappers the app uses, runs the SAME pure engine the scan route runs
+ * (src/lib/scan-engine.ts runEngine), and asserts against expected.json for
+ *   tiers {rapid, full, remediation} x facility {4 types} x setup answers {none, all}
+ * plus: rapid scope, pro-fee scope, setup gates, client-facing text, net <= gross,
+ * opportunity totals, workbook build -> hospital edits -> import round trip, and
+ * carry-forward across a re-run on the "after fixes" CDM.
+ *
+ * Compile: node node_modules/typescript/bin/tsc -p scripts/verify/tsconfig.json
+ * Run:     cd .verify-dist && node -r ./_alias.js scripts/verify/run-scenarios.js
+ * Freeze expected counts (after reviewing golden-dump output): FREEZE=1 ... run-scenarios.js
+ */
+import * as fs from "fs";
+import * as path from "path";
+import * as XLSX from "xlsx";
+import { runEngine, type EngineFinding } from "@/lib/scan-engine";
+import { DEPARTMENTS, isClaimsRule, NOT_TIED, type Tier } from "@/lib/greg-model";
+import { SETUP_QUESTIONS } from "@/lib/setup-questions";
+import { RULE_CATALOG, FACILITY_TYPES } from "@/lib/rule-catalog";
+import { buildOpportunity, isClientFacing, type OppFinding } from "@/lib/opportunity";
+import { indexPrevious, type CarryRow } from "@/lib/finding-carry";
+import { buildDepartmentWorkbook, parseReturnedWorkbook, lineStatusFrom, hasClientViolation, ROW_ID } from "@/lib/workbook-builder";
+import { GOLDEN, loadInputs, loadCdm, loadGl, fakeDb, cdmMappingFor } from "./golden-load";
+
+// engagement-data imports active-org, which imports next/headers (request-scoped). Stub it for Node.
+const Module = require("module");
+const origLoad = Module._load;
+Module._load = function (req: string, ...rest: any[]) { if (req === "next/headers") return { cookies: () => ({ get: () => undefined }) }; return origLoad.call(this, req, ...rest); };
+const { departmentContents } = require("@/lib/engagement-data");
+
+let pass = 0, fail = 0;
+const failures: string[] = [];
+const check = (name: string, cond: boolean, got?: any) => {
+  if (cond) { pass++; if (process.env.VERBOSE) console.log(`  PASS  ${name}`); }
+  else { fail++; const m = `  FAIL  ${name}${got !== undefined ? "  got=" + JSON.stringify(got).slice(0, 600) : ""}`; failures.push(m); console.log(m); }
+};
+const countBy = (fs: EngineFinding[]) => { const m: Record<string, number> = {}; for (const f of fs) m[f.rule_id] = (m[f.rule_id] || 0) + 1; return m; };
+const diffCounts = (got: Record<string, number>, exp: Record<string, number>) => {
+  const d: string[] = [];
+  for (const k of new Set([...Object.keys(got), ...Object.keys(exp)])) if ((got[k] || 0) !== (exp[k] || 0)) d.push(`${k}: got ${got[k] || 0} expected ${exp[k] || 0}`);
+  return d;
+};
+const REVIEW_DATE = new Date("2026-10-01");
+const ALL_FACTS = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q.options ? q.options[0] : "Answered for the golden test"]));
+const FACILITIES = FACILITY_TYPES.map((f) => f.value);
+const OPPS_ONLY = new Set(RULE_CATALOG.flatMap((g) => g.items).filter((i) => i.facilities && !i.facilities.includes("pro_fee")).flatMap((i) => i.ids));
+const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id || "").replace(/^claims:/, "");
+
+(async () => {
+  const EXP_PATH = path.join(GOLDEN, "expected.json");
+  const full = await loadInputs({ cdm: "01_charge_master.csv" });
+  const rapid = await loadInputs({ cdm: null, claims: "rapid_bundle/04_claims_extract.csv" });
+  const run = (tier: Tier, fac: string, answered: boolean, inputs = tier === "rapid" ? rapid : full, extra: any = {}) =>
+    runEngine(inputs, { tier, facilityType: fac, setupFacts: answered ? ALL_FACTS : {}, reviewDate: REVIEW_DATE, ...extra });
+
+  // ── Freeze (writes counts + per-rule metadata from the reviewed baseline runs) ──
+  if (process.env.FREEZE) {
+    const exp = JSON.parse(fs.readFileSync(EXP_PATH, "utf8"));
+    const meta = (fsx: EngineFinding[]) => {
+      const out: Record<string, any> = {};
+      for (const f of fsx) {
+        const m = out[f.rule_id] || (out[f.rule_id] = { count: 0, owner_dept: f.owner_dept, report_tab: f.report_tab, levels: [] as string[], statuses: [] as string[], line_tied: f.line_tied, codes: [] as string[] });
+        m.count++; m.codes.push(lineCode(f));
+        if (!m.levels.includes(f.level)) m.levels.push(f.level);
+        if (!m.statuses.includes(f.client_status)) m.statuses.push(f.client_status);
+      }
+      for (const k of Object.keys(out)) out[k].codes.sort();
+      return out;
+    };
+    exp.full_baseline = meta(run("full", "short_term_acute", true).findings);
+    exp.rapid_baseline = meta(run("rapid", "short_term_acute", true).findings);
+    const afterIn = await loadInputs({ cdm: "01b_charge_master_after_fixes.csv" });
+    exp.after_fixes.counts = countBy(runEngine(afterIn, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE }).findings);
+    const bf = run("full", "short_term_acute", true).findings;
+    exp.opportunity = { net_recurring: Math.round(buildOpportunity(bf.map((f, i) => ({ id: "F" + i, rule_id: f.rule_id, category: f.result.category, title: f.result.title, client_issue: f.client_issue, client_change: f.client_change, owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null, confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id }))).netRecurring * 100) / 100 };
+    fs.writeFileSync(EXP_PATH, JSON.stringify(exp, null, 1));
+    console.log("expected.json frozen:", Object.keys(exp.full_baseline).length, "full rule ids,", Object.keys(exp.rapid_baseline).length, "rapid rule ids");
+    return;
+  }
+  const EXP = JSON.parse(fs.readFileSync(EXP_PATH, "utf8"));
+  const baseCounts = (b: Record<string, any>) => Object.fromEntries(Object.entries(b).map(([k, v]: any) => [k, v.count]));
+
+  // ── (0) Import layer: every golden file parses the way the app reads it ──
+  console.log("\n(0) Import layer");
+  {
+    const csv = loadCdm("01_charge_master.csv"), xlsx = loadCdm("01_charge_master.xlsx");
+    check("CDM CSV rows", csv.length === EXP.files.cdm_lines, csv.length);
+    check("CDM .xlsx reads the same rows as the CSV", JSON.stringify(xlsx.map((r) => [r.procedure_number, r.hcpcs_cpt_code, r.revenue_code, r.gross_charge, r.modifier_1, r.modifier_3])) === JSON.stringify(csv.map((r) => [r.procedure_number, r.hcpcs_cpt_code, r.revenue_code, r.gross_charge, r.modifier_1, r.modifier_3])));
+    const mapping = cdmMappingFor("01_charge_master.csv");
+    check("CDM auto-mapping finds every spec column (incl. Modifier 3, NDC)", ["procedure_number", "charge_description", "hcpcs_cpt_code", "revenue_code", "gross_charge", "modifier_1", "modifier_2", "modifier_3", "ndc_code", "department"].every((k) => mapping[k]), mapping);
+    check("leading-zero revenue codes kept as text (0450)", csv.find((r) => r.procedure_number === "45000281")?.revenue_code === "0450");
+    check("dropped leading zero kept as given (450)", csv.find((r) => r.procedure_number === "45000282")?.revenue_code === "450");
+    check("Effective Date kept in raw_data", csv.find((r) => r.procedure_number === "63600132")?.raw_data?.["Effective Date"] === "2027-01-01");
+    check("R&U rows", full.usageByCode.size === EXP.files.cdm_lines, full.usageByCode.size);
+    check("formulary rows", full.formularyByCode.size === EXP.files.formulary_rows, full.formularyByCode.size);
+    check("formulary 'Active' column read as status (N -> Inactive)", full.formularyByCode.get("63602250")?.status === "Inactive", full.formularyByCode.get("63602250"));
+    check("claims extract lines", full.claimsExtract.length === EXP.files.claims_lines, full.claimsExtract.length);
+    check("claims extract: >= 1,500 lines, 6 payers", full.claimsExtract.length >= 1500 && new Set(full.claimsExtract.map((r) => r.payer)).size === 6);
+    check("claims extract: CARC + RARC + CAS group parsed", full.claimsExtract.some((r) => r.denial_code === "97" && r.rarc_code === "M15" && r.cas_group === "CO"));
+    check("claims extract: no identifier values transformed (already de-identified)", full.claimsExtract.every((r) => !String(r.claim_id).startsWith("REF-")));
+    check("item master rows (inactive kept, ignored by the rule)", full.itemMaster.length === 6, full.itemMaster.length);
+    check("GL rows", loadGl().length === 12);
+    check("peer rows from two competitor MRFs", new Set(full.peerRows.map((r) => r.competitor)).size === 2 && full.peerRows.length === 18, full.peerRows.length);
+    check("NCCI PTP fixture loaded (deleted edit skipped)", full.ptpMap.get("80053|82947") === "0" && !full.ptpMap.has("93306|93880"));
+  }
+
+  // ── (1) Scenario matrix ──
+  console.log("\n(1) Scenario matrix: tiers x facility x setup answers");
+  const gates: { rule: string; engine_ids: string[]; rapid_asked: boolean }[] = EXP.gates;
+  const table: string[] = [];
+  for (const tier of ["rapid", "full", "remediation"] as Tier[]) {
+    for (const fac of FACILITIES) {
+      for (const answered of [false, true]) {
+        const before = fail;
+        const label = `${tier}/${fac}/${answered ? "answered" : "unanswered"}`;
+        const out = run(tier, fac, answered);
+        const got = countBy(out.findings);
+        // expected: the reviewed baseline for the tier, minus facility-excluded rules, minus gated rules when unanswered
+        const base = baseCounts(tier === "rapid" ? EXP.rapid_baseline : EXP.full_baseline);
+        const exp: Record<string, number> = {};
+        const gatedNow = new Set<string>();
+        if (!answered) for (const g of gates) if (tier !== "rapid" || g.rapid_asked) g.engine_ids.forEach((id) => gatedNow.add(id));
+        for (const [id, n] of Object.entries(base)) {
+          if (fac === "pro_fee" && OPPS_ONLY.has(id)) continue;
+          if (gatedNow.has(id)) continue;
+          exp[id] = n as number;
+        }
+        const d = diffCounts(got, exp);
+        check(`${label}: rule counts match expected.json`, d.length === 0, d);
+        const expBlocked = EXP.blocked[`${tier === "rapid" ? "rapid" : "cdm"}|${fac === "pro_fee" ? "pro_fee" : "hospital"}|${answered ? "answered" : "unanswered"}`];
+        check(`${label}: blocked rules`, JSON.stringify(out.blockedRules.map((b) => b.rule).sort()) === JSON.stringify([...expBlocked].sort()), out.blockedRules.map((b) => b.rule));
+        if (!answered) check(`${label}: gated rules produce no findings`, out.findings.every((f) => !out.blockedRules.some((b) => b.engine_ids.includes(f.rule_id))));
+        if (tier === "rapid") {
+          check(`${label}: rapid has only claims-extract rules`, out.findings.every((f) => isClaimsRule(f.rule_id)), out.findings.filter((f) => !isClaimsRule(f.rule_id)).map((f) => f.rule_id));
+          check(`${label}: rapid findings are not tied to a CDM line (stand-in codes only)`, out.findings.every((f) => !f.line_tied && f.charge_item_id === null && f.report_tab === NOT_TIED && /^From the claims extract, code \S+\./.test(f.basis || "") && String(f.result.charge_item_id).startsWith("claims:")));
+        } else {
+          check(`${label}: CDM tiers tie every finding to a real line or mark it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && f.report_tab === NOT_TIED));
+        }
+        if (fac === "pro_fee") check(`${label}: pro-fee drops every OPPS/UB-04 rule`, out.findings.every((f) => !OPPS_ONLY.has(f.rule_id)), out.findings.filter((f) => OPPS_ONLY.has(f.rule_id)).map((f) => f.rule_id));
+        // client-facing contract
+        const cf = out.findings.filter((f) => isClientFacing(f));
+        check(`${label}: client findings owned by one of the 8 departments`, cf.every((f) => (DEPARTMENTS as readonly string[]).includes(f.owner_dept)));
+        check(`${label}: every finding has a report tab and a level`, out.findings.every((f) => !!f.report_tab && ["$", "gate", "compliance", "none"].includes(f.level)));
+        const badText = cf.filter((f) => !f.client_issue || !f.client_change || hasClientViolation(f.client_issue) || hasClientViolation(f.client_change));
+        check(`${label}: client issue/change are plain language (no rule numbers, status indicators, APC)`, badText.length === 0, badText.slice(0, 3).map((f) => [f.rule_id, f.client_issue, f.client_change]));
+        check(`${label}: level 'none' is never client-facing`, cf.every((f) => f.level !== "none"));
+        check(`${label}: net <= gross on every finding; net only on '$'`, out.findings.every((f) => (f.net_realizable == null || (f.gross_scope != null && f.net_realizable <= f.gross_scope + 1e-9 && f.net_realizable >= 0)) && (f.level === "$" || f.net_realizable == null)));
+        table.push(`${label.padEnd(44)} ${String(out.findings.length).padStart(4)} findings  ${String(out.tally.included).padStart(3)} client  ${String(out.blockedRules.length)} blocked  ${fail === before ? "PASS" : "FAIL"}`);
+      }
+    }
+  }
+  // remediation runs the same set as full (no chart-review rules yet)
+  {
+    const a = countBy(run("full", "short_term_acute", true).findings), b = countBy(run("remediation", "short_term_acute", true).findings);
+    check("remediation == full until chart-review rules exist", diffCounts(a, b).length === 0, diffCounts(a, b));
+  }
+  // Rapid (claims only) and Full find the same claims-rule issues on the same codes
+  {
+    const key = (f: EngineFinding) => `${f.rule_id}|${(f.result.charge_item_id || "").startsWith("claims:") ? f.result.charge_item_id!.slice(7) : full.items.find((i) => i.id === f.result.charge_item_id)?.hcpcs_cpt_code}`;
+    const r = run("rapid", "short_term_acute", true).findings.map(key).sort();
+    const fz = run("full", "short_term_acute", true).findings.filter((f) => isClaimsRule(f.rule_id)).map(key).sort();
+    check("rapid and full agree on every claims-rule finding (rule + code)", JSON.stringify(r) === JSON.stringify(fz), { rapidOnly: r.filter((x) => !fz.includes(x)), fullOnly: fz.filter((x) => !r.includes(x)) });
+  }
+
+  // ── (2) Seeded defects fire where planted; clean lines stay clean ──
+  console.log("\n(2) Seeded defects and clean lines");
+  const base = run("full", "short_term_acute", true);
+  {
+    const at = new Map<string, Set<string>>();
+    for (const f of base.findings) { const c = lineCode(f); (at.get(c) || at.set(c, new Set()).get(c)!).add(f.rule_id); }
+    for (const s of EXP.seeded as { code: string; rules: string[]; what: string }[]) {
+      const have = at.get(s.code) || new Set();
+      check(`seeded ${s.what} fires on ${s.code} (${s.rules.join(", ")})`, s.rules.every((r) => have.has(r)), [...have]);
+    }
+    const judg = new Set((EXP.judgment_firings as { code: string; rule: string }[]).map((j) => `${j.code}|${j.rule}`));
+    for (const c of EXP.clean_lines as string[]) {
+      // CDM-line rules only: claims / cross-file findings anchor on a clean CDM line by design (the defect is in the claims).
+      const cf = base.findings.filter((f) => f.charge_code === c && isClientFacing(f) && !judg.has(`${c}|${f.rule_id}`) && !isClaimsRule(f.rule_id) && !/^(PVP|IM|PC)\./.test(f.rule_id));
+      check(`clean line ${c} has no client-facing finding`, cf.length === 0, cf.map((f) => f.rule_id));
+    }
+    check("not-yet-effective line (2027 build) is suppressed", !base.findings.some((f) => f.charge_code === "63600132"));
+    check("contractual (45 / CO-45) and deductible/coinsurance (PR 1/2) are not denials", !base.findings.some((f) => /^DEN\.(CO-?)?(45|1|2)$/.test(f.rule_id)));
+    check("CDM-wide checks (NC, PT.missing, PT.drg, L2) are not tied to a line", base.findings.filter((f) => ["NC", "PT.missing", "PT.drg", "L2"].includes(f.rule_id)).every((f) => !f.line_tied && f.charge_item_id === null));
+    for (const [id, m] of Object.entries(EXP.full_baseline) as [string, any][]) {
+      const fsx = base.findings.filter((f) => f.rule_id === id);
+      check(`${id}: owner/tab/level/status/line_tied as expected`, fsx.length > 0 && fsx.every((f) => f.owner_dept === m.owner_dept && f.report_tab === m.report_tab && m.levels.includes(f.level) && m.statuses.includes(f.client_status) && f.line_tied === m.line_tied),
+        fsx.slice(0, 1).map((f) => [f.owner_dept, f.report_tab, f.level, f.client_status, f.line_tied]));
+    }
+    // rule-to-source validation: an unvalidated rule stays internal only
+    const v = run("full", "short_term_acute", true, full, { validatedFor: (id: string) => id !== "12" });
+    check("unvalidated rule (retired code) is internal only", v.findings.filter((f) => f.rule_id === "12").every((f) => f.client_status === "internal_only"));
+    // client routing override
+    const ro = run("full", "short_term_acute", true, full, { routing: { pfs_him: "Compliance" } });
+    check("client routing override moves the PFS / HIM family", ro.findings.filter((f) => f.rule_id.startsWith("DEN.")).every((f) => f.owner_dept === "Compliance"));
+    // catalog toggle: DEN off drops every DEN.<carc>
+    const off = run("full", "short_term_acute", true, full, { disabledRules: ["DEN", "12"] });
+    check("rule toggles: DEN and 12 turned off", !off.findings.some((f) => f.rule_id.startsWith("DEN.") || f.rule_id === "12"));
+  }
+
+  // ── (3) Opportunity math ──
+  console.log("\n(3) Opportunity totals");
+  const toOpp = (f: EngineFinding, i: number): OppFinding & Record<string, any> => ({
+    id: `F${i}`, rule_id: f.rule_id, category: f.result.category, title: f.result.title, client_issue: f.client_issue, client_change: f.client_change,
+    owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null,
+    confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id,
+    question: null, question_level: null, suggested_answerer: null, answer: null, hospital_note: null,
+  });
+  const rows = base.findings.map(toOpp);
+  {
+    // add a one-time recovery, an excluded $ finding and an internal-only $ finding to prove the separation rules
+    const dollar = rows.find((r) => r.level === "$")!;
+    rows.push({ ...dollar, id: "ONE", cadence: "one_time", net_realizable: 1000, gross_scope: 2500, rule_id: dollar.rule_id });
+    const oNoHidden = buildOpportunity(rows);
+    rows.push({ ...dollar, id: "EXCL", client_status: "excluded", net_realizable: 77777, gross_scope: 99999 });
+    rows.push({ ...dollar, id: "INT", client_status: "internal_only", net_realizable: 55555, gross_scope: 66666 });
+    const o = buildOpportunity(rows);
+    const cf = rows.filter((r) => isClientFacing(r));
+    const sumNet = (xs: any[]) => xs.reduce((s, r) => s + (r.level === "$" ? Math.max(0, Number(r.net_realizable) || 0) : 0), 0);
+    const rec = sumNet(cf.filter((r) => r.cadence !== "one_time" && r.level !== "compliance")), one = sumNet(cf.filter((r) => r.cadence === "one_time"));
+    check("net recurring = sum of client-facing recurring $ nets", Math.abs(o.netRecurring - rec) < 0.01, [o.netRecurring, rec]);
+    check("net one-time = the one-time finding only (never mixed into recurring)", Math.abs(o.netOneTime - 1000) < 0.01 && Math.abs(o.netOneTime - one) < 0.01, o.netOneTime);
+    check("recurring and one-time never share an action", o.actions.every((a) => a.cadence === "one_time" ? a.key.endsWith("|one_time") : !a.key.endsWith("|one_time")));
+    check("excluded and internal-only never counted", o.netRecurring === oNoHidden.netRecurring && o.netOneTime === oNoHidden.netOneTime && o.grossScope === oNoHidden.grossScope && o.counted === oNoHidden.counted);
+    check("count-only (non-$) findings never summed", o.actions.filter((a) => a.dollarFindings === 0).every((a) => a.net === 0) && o.judgment === cf.filter((r) => r.level !== "compliance" && !(r.level === "$" && Number(r.net_realizable) > 0)).length, o.judgment);
+    const dRec = o.byDept.reduce((s, d) => s + d.recurring, 0), dOne = o.byDept.reduce((s, d) => s + d.oneTime, 0), dEx = o.byDept.reduce((s, d) => s + d.exposure, 0);
+    check("by-department recurring reconciles to the headline", Math.abs(dRec - o.netRecurring) < 0.01, [dRec, o.netRecurring]);
+    check("by-department one-time reconciles to the headline", Math.abs(dOne - o.netOneTime) < 0.01, [dOne, o.netOneTime]);
+    check("by-department exposure reconciles to compliance exposure", Math.abs(dEx - o.exposureTotal) < 0.01);
+    check("phase nets reconcile to net recurring", Math.abs(o.phases.reduce((s, p) => s + p.net, 0) - o.netRecurring) < 0.01);
+    check("low <= net <= high (recurring)", o.lowRecurring <= o.netRecurring + 1e-9 && o.netRecurring <= o.highRecurring + 1e-9);
+    check("by-department rows are the 8 departments only", o.byDept.every((d) => (DEPARTMENTS as readonly string[]).includes(d.dept)));
+    check("net recurring headline matches expected.json", Math.abs(o.netRecurring - EXP.opportunity.net_recurring) < 0.01, o.netRecurring);
+    rows.splice(rows.length - 3, 3);
+  }
+
+  // ── (4) Workbook: build -> hospital edits -> import ──
+  console.log("\n(4) Workbook round trip");
+  {
+    // the analyst asks two questions; one blocked setup question is asked in Pharmacy
+    const q1 = rows.find((r) => r.owner_dept === "Pharmacy" && isClientFacing(r))!; q1.question = "Is the cefazolin NDC on the formulary the one you stock?"; q1.suggested_answerer = "Pharmacy buyer";
+    const items = base.findings.length ? full.items : [];
+    const usage = [...full.usageByCode.values()].map((u) => ({ ...u, audit_id: "A1" }));
+    const admin = fakeDb({ charge_items: items, charge_usage: usage });
+    const ctx = { userId: "u", orgId: "o", isOwner: true, locked: false, settings: {}, audit: { id: "A1", metadata: { setup_facts: {}, blocked_rules: [{ rule: "CC-4", what: "Device companions", question_id: "q29", owner: "Supply chain / RI" }], open_item_asks: { q29: "Pharmacy" } } } };
+    const opp = buildOpportunity(rows);
+    let roundTrips = 0;
+    for (const dept of DEPARTMENTS) {
+      const c = await departmentContents(admin, ctx, rows, dept);
+      if (!c.findings.length) continue;
+      const { buffer, violations } = buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems });
+      check(`${dept}: client-output check passes`, violations.length === 0, violations.slice(0, 3));
+      check(`${dept}: no internal-only or excluded finding in the workbook`, [...c.questions, ...c.lines].every((x: any) => isClientFacing(rows.find((r) => r.id === x.id)!)));
+      // the hospital edits the file: answers every question, marks lines Done / Won't change, answers the open item
+      const wb = XLSX.read(buffer, { type: "buffer" });
+      const all: string[] = [];
+      for (const n of wb.SheetNames) for (const r of XLSX.utils.sheet_to_json<any[]>(wb.Sheets[n], { header: 1, defval: "" })) all.push(...r.map(String));
+      check(`${dept}: no engine rule ids in any cell`, !all.some((v) => /\b(CC\d*\.[a-z_]+|NCCI\.(ptp|mue)|DEN\.\d+|PT\.(missing|drg|unpriced))\b/.test(v) || /(^|\s)#\d+\b/.test(v)), all.filter((v) => /#\d+|CC\d*\./.test(v)).slice(0, 3));
+      const sheet = wb.Sheets[wb.SheetNames[1]];
+      const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
+      let mode = "";
+      const edits: Record<string, string> = {};
+      aoa.forEach((r, i) => {
+        if (r.includes("YOUR ANSWER") && r.includes("Priority")) { mode = "q"; return; }
+        if (r.includes("What to change")) { mode = "l"; return; }
+        const id = String(r[8] || "");
+        if (!id) return;
+        if (mode === "q") { r[6] = `Answer from ${dept}`; edits[id] = "answer"; }
+        if (mode === "l") { const k = Object.keys(edits).length % 3; r[7] = k === 0 ? "Done" : k === 1 ? "Won't change: contract carve-out" : ""; edits[id] = String(r[7]); }
+        aoa[i] = r;
+      });
+      wb.Sheets[wb.SheetNames[1]] = XLSX.utils.aoa_to_sheet(aoa);
+      const oi = XLSX.utils.sheet_to_json<any[]>(wb.Sheets["Open Items"], { header: 1, defval: "" });
+      oi.forEach((r) => { if (/^q\d+$/.test(String(r[3]))) r[2] = "Reported with the device credit modifier"; });
+      wb.Sheets["Open Items"] = XLSX.utils.aoa_to_sheet(oi);
+      const back = parseReturnedWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+      check(`${dept}: marker round-trips`, back.marker === `A1|${dept}`);
+      check(`${dept}: every question row round-trips with its answer`, back.questions.length === c.questions.length && back.questions.every((q) => edits[q.id] === "answer" && q.answer === `Answer from ${dept}`));
+      check(`${dept}: every line row round-trips with its status`, back.lines.length === c.lines.length && back.lines.every((l) => edits[l.id] !== undefined && l.status === edits[l.id]), [back.lines.length, c.lines.length]);
+      check(`${dept}: line statuses interpreted`, back.lines.every((l) => { const s = lineStatusFrom(l.status); return l.status === "Done" ? s.status === "done" : l.status.startsWith("Won't") ? s.status === "wont_change" && s.note === "contract carve-out" : s.status === null; }));
+      check(`${dept}: CDM code column round-trips for line findings`, back.lines.every((l) => { const r = rows.find((x) => x.id === l.id)!; return r.line_tied ? l.cdmCode === full.items.find((i) => i.id === r.charge_item_id)?.procedure_number : l.cdmCode === ""; }));
+      if (dept === "Pharmacy") check("Pharmacy: open item answer round-trips", back.openItems.length === 1 && back.openItems[0].qid === "q29" && back.openItems[0].answer.startsWith("Reported"), back.openItems);
+      roundTrips += back.questions.length + back.lines.length;
+    }
+    check("workbooks carried every client-facing finding exactly once", roundTrips === rows.filter((r) => isClientFacing(r)).length, [roundTrips, rows.filter((r) => isClientFacing(r)).length]);
+  }
+
+  // ── (5) Re-run carry-forward on the "after fixes" CDM ──
+  console.log("\n(5) Carry-forward across a re-run (after-fixes CDM)");
+  {
+    // client work on run 1 (stored rows carry rule_id + charge_code like the findings table)
+    const prev: CarryRow[] = base.findings.map((f) => ({ rule_id: f.rule_id, charge_item_id: f.charge_item_id, charge_code: f.charge_code, basis: f.basis, title: f.result.title, recommendation: f.result.recommendation, client_status: f.client_status, exclude_reason: null, exclude_note: null, question: null, question_level: null, suggested_answerer: null, answer: null, hospital_note: null, client_issue: f.client_issue, client_change: f.client_change }));
+    const find = (rule: string, code: string | null) => prev.find((p) => p.rule_id === rule && (code === null ? !p.charge_code : p.charge_code === code))!;
+    const work: [string, string | null, Partial<CarryRow>][] = [
+      ["DEN.97", "26096375", { client_status: "answered", question: "Why is the add-on push denied?", answer: "Payer bundles it; appeal in progress" }],
+      ["NDC", "63600690", { client_status: "excluded", exclude_reason: "Contract carve-out", exclude_note: "Confirmed with pharmacy" }],
+      ["637", "63700200", { client_status: "wont_change", hospital_note: "Policy keeps this line" }],
+      ["12", "36011100", { client_status: "done" }],          // fixed in the after-fixes CDM
+      ["S.2", "36000000", { client_status: "question_sent", question: "Which revenue code?" }], // fixed
+      ["INF", "63602250", { client_status: "done" }],         // NOT fixed: still fires
+      ["PT.missing", null, { client_status: "excluded", exclude_reason: "Not offered" }],
+    ];
+    for (const [rule, code, w] of work) Object.assign(find(rule, code), w);
+    const ptExcludedTitle = find("PT.missing", null).title;
+    const after = await loadInputs({ cdm: "01b_charge_master_after_fixes.csv" });
+    // re-import replaces charge_items rows: new ids, same charge codes
+    after.items = after.items.map((i: any) => ({ ...i, id: "re_" + i.id }));
+    const r2 = runEngine(after, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, prevByKey: indexPrevious(prev) });
+    const get = (rule: string, code: string) => r2.findings.find((f) => f.rule_id === rule && f.charge_code === code);
+    check("answered question + answer carried", get("DEN.97", "26096375")?.client_status === "answered" && get("DEN.97", "26096375")?.answer === "Payer bundles it; appeal in progress");
+    check("exclusion + reason carried", get("NDC", "63600690")?.client_status === "excluded" && get("NDC", "63600690")?.exclude_reason === "Contract carve-out");
+    check("Won't change + hospital note carried", get("637", "63700200")?.client_status === "wont_change" && get("637", "63700200")?.hospital_note === "Policy keeps this line");
+    check("Done finding on a line still in defect stays Done (current carry rule)", get("INF", "63602250")?.client_status === "done");
+    check("non-line exclusion carried by rule + title", r2.findings.find((f) => f.rule_id === "PT.missing" && f.result.title === ptExcludedTitle)?.client_status === "excluded");
+    for (const fx of EXP.after_fixes.fixed as { code: string; rule: string }[]) check(`fixed line ${fx.code}: ${fx.rule} no longer fires`, !r2.findings.some((f) => f.rule_id === fx.rule && f.charge_code === fx.code));
+    for (const d of EXP.after_fixes.dropped as string[]) check(`retired line ${d} has no findings`, !r2.findings.some((f) => f.charge_code === d));
+    const d = diffCounts(countBy(r2.findings), EXP.after_fixes.counts);
+    check("after-fixes rule counts match expected.json", d.length === 0, d);
+    check("kept-work count", r2.keptWork === EXP.after_fixes.kept_work, r2.findings.filter((f) => f.keptWork).map((f) => `${f.rule_id}@${f.charge_code}:${f.client_status}`));
+    check("carry survives the re-import (new row ids, same charge codes)", r2.findings.filter((f) => f.line_tied).every((f) => f.charge_item_id!.startsWith("re_")));
+  }
+
+  console.log("\nScenario matrix:");
+  for (const t of table) console.log("  " + t);
+  console.log("\n--------------------------------------------------------");
+  console.log(`PASS ${pass}   FAIL ${fail}`);
+  process.exit(fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });

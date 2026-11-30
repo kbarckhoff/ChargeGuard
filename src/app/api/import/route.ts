@@ -4,6 +4,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { isMissingColumnError } from "@/lib/greg-model";
+import { mapCdmRow } from "@/lib/import-mappers";
 
 // Vercel Hobby: API routes get 60s (vs 10s for Server Actions)
 export const maxDuration = 60;
@@ -98,55 +99,15 @@ export async function POST(request: Request) {
       });
     }
 
-    // Real, insertable columns on charge_items. Any mapped target outside this
-    // set is ignored so a bad/stale mapping can never fail the entire import.
-    const KNOWN_CDM_COLUMNS = new Set([
-      "procedure_number", "charge_description", "hcpcs_cpt_code", "revenue_code",
-      "department", "department_gl", "gross_charge", "unit_of_service", "units_billed",
-      "ndc_code", "modifier_1", "modifier_2", "modifier_3", "service_line",
-    ]);
-
-    // Transform rows
+    // Transform rows (mapping in src/lib/import-mappers.ts, shared with the offline harness).
     const baseRow = typeof rowOffset === "number" ? rowOffset : null;
-    const chargeItems = items.map((row: Record<string, string>, idx: number) => {
-      // The original row, header -> value, all as text (codes keep leading zeros).
-      const raw: Record<string, string> = {};
-      for (const [k, v] of Object.entries(row || {})) raw[String(k)] = v == null ? "" : String(v);
-      const mapped: Record<string, unknown> = {
-        audit_id: auditId,
-        org_id: userData.org_id,
-        raw_data: raw,
-        // 1-based position in the source file (record 1 = first data row).
-        ...(baseRow != null ? { source_row: baseRow + idx + 1 } : {}),
-      };
-
-      Object.entries(columnMappings).forEach(([targetCol, sourceCol]) => {
-        // Only map to real charge_items columns. An unknown target (e.g. a stale
-        // saved mapping or a future field) is skipped rather than failing the
-        // whole insert with a "column not in schema cache" error.
-        if (!KNOWN_CDM_COLUMNS.has(targetCol)) return;
-        if (sourceCol && row[sourceCol as string] !== undefined) {
-          const val = String(row[sourceCol as string] || "");
-          if (targetCol === "gross_charge") {
-            // "$1,234.00" and accounting negatives "(1,234.00)" both parse.
-            const t = val.replace(/[,$\s]/g, "");
-            const neg = /^\(.*\)$/.test(t);
-            const n = parseFloat(neg ? t.slice(1, -1) : t);
-            mapped[targetCol] = Number.isFinite(n) && n !== 0 ? (neg ? -n : n) : null;
-          } else if (targetCol === "units_billed") {
-            mapped[targetCol] = parseInt(val.replace(/[,\s]/g, "")) || 1;
-          } else {
-            mapped[targetCol] = val || null;
-          }
-        }
-      });
-
-      if (!mapped.charge_description) {
-        mapped.charge_description = "UNMAPPED";
-      }
-
-      return mapped;
-    });
+    const chargeItems = items.map((row: Record<string, string>, idx: number) => ({
+      audit_id: auditId,
+      org_id: userData.org_id,
+      // 1-based position in the source file (record 1 = first data row).
+      ...(baseRow != null ? { source_row: baseRow + idx + 1 } : {}),
+      ...mapCdmRow(row, columnMappings),
+    }));
 
     // Batch insert — larger batches for speed
     const BATCH_SIZE = 2000;
