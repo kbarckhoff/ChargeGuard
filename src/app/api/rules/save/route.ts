@@ -1,0 +1,45 @@
+import { NextResponse } from "next/server";
+import { fail, ownerRequest } from "@/lib/route-helpers";
+
+export const runtime = "nodejs";
+
+// POST /api/rules/save  (admin only)
+// Body: { rule_id, source, link, version_checked, checked_on (yyyy-mm-dd), notes, validate?: boolean, unvalidate?: boolean }
+// Saving a source on a not-started rule moves it to not_validated. validate
+// marks it validated (needs a source); its findings can then go to clients on
+// the next run.
+export async function POST(request: Request) {
+  const r = await ownerRequest();
+  if (!r.ok) return r.res;
+  const { admin, userId } = r;
+  const b = await request.json().catch(() => ({}));
+  const ruleId = String(b?.rule_id || "");
+  if (!ruleId) return fail("Missing rule");
+
+  const { data: cur, error: e0 } = await admin.from("rule_sources").select("*").eq("rule_id", ruleId).maybeSingle();
+  if (e0) return fail("The rule_sources table is missing. Run supabase-greg-model-migration.sql.", 409);
+  if (!cur) return fail("Rule not found", 404);
+
+  const txt = (v: unknown, n = 2000) => { const s = String(v ?? "").trim(); return s ? s.slice(0, n) : null; };
+  const source = txt(b.source);
+  const link = txt(b.link, 1000);
+  if (link && !/^https?:\/\//i.test(link)) return fail("The link must start with http:// or https://");
+  const checkedOn = txt(b.checked_on, 10);
+  if (checkedOn && !/^\d{4}-\d{2}-\d{2}$/.test(checkedOn)) return fail("Checked on must be a date.");
+
+  let status: string = cur.status;
+  if (b.validate) {
+    if (!source) return fail("Record the public source before marking the rule validated.");
+    status = "validated";
+  } else if (b.unvalidate) status = "not_validated";
+  else if (status === "not_started" && source) status = "not_validated";
+
+  const patch = {
+    source, link, version_checked: txt(b.version_checked, 200), notes: txt(b.notes, 4000),
+    checked_on: checkedOn || (b.validate ? new Date().toISOString().slice(0, 10) : null),
+    status, updated_by: userId, updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await admin.from("rule_sources").update(patch).eq("rule_id", ruleId).select("*").single();
+  if (error) return fail(error.message, 500);
+  return NextResponse.json({ ok: true, rule: data });
+}

@@ -1,0 +1,144 @@
+// Server-only helpers for the Findings page and /api/findings2 routes.
+// Pass a service-role (admin) client everywhere.
+
+import { createClient as createSessionClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveActiveOrg } from "@/lib/active-org";
+import { isMissingColumnError, normalizeTier, type Tier } from "@/lib/greg-model";
+import {
+  LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, reportSections,
+  type LightFinding, type CdmColumn, type ColumnsSource, type RuleSourceInfo, type FindingType,
+} from "./lib";
+export type { RuleSourceInfo, FindingType };
+
+export interface AuditCtx {
+  db: any;
+  userId: string;
+  orgId: string;
+  audit: { id: string; org_id: string; status: string | null; tier: Tier; name: string | null; created_at: string; hospital_name: string | null; total_charge_items: number | null };
+  locked: boolean;
+}
+
+/** Auth + org + audit ownership. Returns an error string and HTTP status on failure. */
+export async function auditContext(auditId: string | null | undefined): Promise<AuditCtx | { error: string; status: number }> {
+  const sc = await createSessionClient();
+  const { data: { user } } = await sc.auth.getUser();
+  if (!user) return { error: "Not authenticated", status: 401 };
+  const db = createAdminClient();
+  const { orgId } = await resolveActiveOrg(db, user.id);
+  if (!orgId) return { error: "No active client", status: 403 };
+  if (!auditId) return { error: "auditId is required", status: 400 };
+  let { data: a, error } = await db.from("audits")
+    .select("id, org_id, status, tier, name, created_at, hospital_name, total_charge_items").eq("id", auditId).maybeSingle();
+  if (error && isMissingColumnError(error)) {
+    ({ data: a } = await db.from("audits").select("id, org_id, status, name, created_at, hospital_name, total_charge_items").eq("id", auditId).maybeSingle());
+  }
+  if (!a || (a as any).org_id !== orgId) return { error: "Engagement not found for this client", status: 404 };
+  const audit = { ...(a as any), tier: normalizeTier((a as any).tier) };
+  return { db, userId: user.id, orgId, audit, locked: audit.status === "completed" };
+}
+
+/** Every finding for an audit (light columns). `missing` = the Greg-model migration hasn't run. */
+export async function loadAllFindings(db: any, auditId: string): Promise<{ rows: LightFinding[]; missing: boolean; error?: string }> {
+  const rows: LightFinding[] = [];
+  for (let off = 0; ; off += 1000) {
+    const { data, error } = await db.from("findings").select(LIGHT_COLS).eq("audit_id", auditId).order("id").range(off, off + 999);
+    if (error) {
+      if (isMissingColumnError(error)) return { rows: [], missing: true };
+      return { rows: [], missing: false, error: error.message };
+    }
+    if (!data || !data.length) break;
+    rows.push(...(data as LightFinding[]));
+    if (data.length < 1000) break;
+  }
+  return { rows, missing: false };
+}
+
+/**
+ * The CDM's columns in file order with the file's header names.
+ *   raw      charge_items.raw_data holds the original row: show every file column.
+ *   mapped   only mapped fields are stored; headers come from the remembered
+ *            import mapping (cdm_import_configs auto:cdm:*), in file order.
+ *   default  nothing known: show the standard mapped fields.
+ */
+export async function resolveColumns(db: any, orgId: string, auditId: string): Promise<{ columns: CdmColumn[]; source: ColumnsSource; fileColumns: number | null }> {
+  const { data: cfgs } = await db.from("cdm_import_configs")
+    .select("name, column_mappings, sample_headers, created_at")
+    .eq("org_id", orgId).like("name", "auto:cdm:%").order("created_at", { ascending: false }).limit(1);
+  const cfg = (cfgs || [])[0] as any;
+  const mapping: Record<string, string> = (cfg?.column_mappings || {}) as Record<string, string>;
+  const headers: string[] = Array.isArray(cfg?.sample_headers) ? cfg.sample_headers.map(String) : [];
+  const fieldForHeader = new Map<string, string>();
+  for (const [target, src] of Object.entries(mapping)) if (src && CDM_FIELD_SET.has(target)) fieldForHeader.set(String(src), target);
+  const kindOf = (field?: string) => CDM_FIELDS.find((f) => f.field === field)?.kind;
+
+  // 1. Raw rows stored?
+  const { data: sample } = await db.from("charge_items").select("raw_data").eq("audit_id", auditId).limit(1);
+  const rawKeys = Object.keys(((sample || [])[0] as any)?.raw_data || {});
+  if (rawKeys.length) {
+    const ordered = [...headers.filter((h) => rawKeys.includes(h)), ...rawKeys.filter((k) => !headers.includes(k))];
+    const columns = ordered.map((h) => {
+      const field = fieldForHeader.get(h);
+      return { key: `r:${h}`, label: h, raw: h, field, kind: kindOf(field) } as CdmColumn;
+    });
+    return { columns, source: "raw", fileColumns: columns.length };
+  }
+
+  // 2. Mapped fields under the file's header names.
+  const mapped: CdmColumn[] = [];
+  const seen = new Set<string>();
+  for (const h of headers) {
+    const field = fieldForHeader.get(h);
+    if (field && !seen.has(field)) { seen.add(field); mapped.push({ key: `f:${field}`, label: h, field, kind: kindOf(field) }); }
+  }
+  for (const [target, src] of Object.entries(mapping)) {
+    if (src && CDM_FIELD_SET.has(target) && !seen.has(target)) { seen.add(target); mapped.push({ key: `f:${target}`, label: String(src), field: target, kind: kindOf(target) }); }
+  }
+  if (mapped.length) {
+    if (!seen.has("procedure_number")) mapped.unshift({ key: "f:procedure_number", label: "Charge code", field: "procedure_number", kind: "code" });
+    return { columns: mapped, source: "mapped", fileColumns: headers.length || null };
+  }
+
+  // 3. Fallback.
+  const def = ["procedure_number", "charge_description", "hcpcs_cpt_code", "modifier_1", "modifier_2", "revenue_code", "gross_charge", "department", "department_gl", "ndc_code"];
+  return {
+    columns: CDM_FIELDS.filter((f) => def.includes(f.field)).map((f) => ({ key: `f:${f.field}`, label: f.label, field: f.field, kind: f.kind })),
+    source: "default", fileColumns: null,
+  };
+}
+
+
+/** Counts and option lists for the filter pane. */
+export function summarize(findings: LightFinding[]) {
+  const tabCounts: Record<string, number> = {};
+  const types = new Map<string, FindingType>();
+  let notTied = 0;
+  for (const f of findings) {
+    const tied = isTied(f);
+    const tab = tabOf(f);
+    if (!tied) { notTied++; tabCounts[NOT_TIED] = (tabCounts[NOT_TIED] || 0) + 1; }
+    if (tab !== NOT_TIED) tabCounts[tab] = (tabCounts[tab] || 0) + 1;
+    const key = typeKeyOf(f);
+    const t = types.get(key);
+    if (t) { t.count++; if (!tied) t.tied = false; }
+    else types.set(key, { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied });
+  }
+  const findingTypes = [...types.values()].sort((a, b) => a.tab.localeCompare(b.tab) || b.count - a.count);
+  return { tabCounts, notTied, findingTypes, sections: reportSections(tabCounts) };
+}
+
+export async function loadRuleSources(db: any): Promise<Record<string, RuleSourceInfo>> {
+  const { data, error } = await db.from("rule_sources").select("rule_id, name, status, source, link, version_checked, checked_on");
+  if (error || !data) return {};
+  const out: Record<string, RuleSourceInfo> = {};
+  for (const r of data as any[]) out[String(r.rule_id)] = r as RuleSourceInfo;
+  return out;
+}
+
+/** Fire-and-forget event insert (the table may not exist before the migration). */
+export async function logEvents(db: any, rows: { audit_id: string; org_id: string; actor: string; action: string; detail: string }[]) {
+  if (!rows.length) return;
+  for (let i = 0; i < rows.length; i += 500) {
+    await db.from("engagement_events").insert(rows.slice(i, i + 500)).then(() => {}, () => {});
+  }
+}

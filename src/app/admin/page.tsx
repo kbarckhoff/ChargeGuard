@@ -1,39 +1,48 @@
-import { createClient } from "@/lib/supabase/server";
-import { createClient as createAdmin } from "@supabase/supabase-js";
-import { resolveActiveOrg } from "@/lib/active-org";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { PRODUCT } from "@/lib/product";
-import { AdminClients } from "@/components/admin/AdminClients";
-import { AdminTabs } from "@/components/admin/AdminTabs";
+import { AdminAnalysts, type AnalystRow } from "@/components/engagement/AdminAnalysts";
 
+// Admin: the people who can work in Converge (CDM analysts). Hospitals never
+// get logins; clients are added and managed on Portfolio. Owner-only (layout).
+// The old Hospitals tab is gone from the UI; /admin/[id] stays in the repo.
 export default async function AdminPage() {
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  const db = createAdmin(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, {
-    auth: { autoRefreshToken: false, persistSession: false },
-  });
+  const db = createAdminClient();
+  const { data: orgs } = await db.from("organizations").select("id, name").eq("product", PRODUCT).order("name");
+  const orgIds = (orgs || []).map((o: any) => o.id as string);
+  const orgName = new Map<string, string>((orgs || []).map((o: any) => [o.id, o.name]));
 
-  const { orgId: activeOrgId } = await resolveActiveOrg(db, user!.id);
-  const { data: orgs } = await db
-    .from("organizations")
-    .select("id, name, created_at")
-    .eq("product", PRODUCT)
-    .order("created_at", { ascending: false });
+  const { data: users } = await db.from("users").select("id, full_name, email, app_role, is_platform_owner, is_active, org_id").order("full_name");
+  const { data: members } = orgIds.length ? await db.from("org_members").select("user_id, org_id").in("org_id", orgIds) : { data: [] as any[] };
+  const access = new Map<string, Set<string>>();
+  for (const m of members || []) {
+    const s = access.get(m.user_id) || new Set<string>();
+    s.add(m.org_id); access.set(m.user_id, s);
+  }
 
-  // Member count per org (for the list).
-  const { data: members } = await db.from("users").select("org_id");
-  const counts: Record<string, number> = {};
-  (members || []).forEach((m: any) => { if (m.org_id) counts[m.org_id] = (counts[m.org_id] || 0) + 1; });
+  const lastLogin: Record<string, string> = {};
+  try {
+    for (let page = 1; page <= 25; page += 1) {
+      const { data: al } = await db.auth.admin.listUsers({ page, perPage: 200 });
+      const list = al?.users || [];
+      for (const au of list) if (au.last_sign_in_at) lastLogin[au.id] = au.last_sign_in_at;
+      if (list.length < 200) break;
+    }
+  } catch { /* best effort: column shows "Never signed in" */ }
 
-  const rows = (orgs || []).map((o: any) => ({ id: o.id, name: o.name, members: counts[o.id] || 0 }));
+  const rows: AnalystRow[] = [];
+  for (const u of (users || []) as any[]) {
+    const clients = new Set<string>(access.get(u.id) || []);
+    if (u.org_id && orgName.has(u.org_id)) clients.add(u.org_id);
+    if (!u.is_platform_owner && clients.size === 0) continue; // not part of this product
+    rows.push({
+      id: u.id, name: u.full_name || "", email: u.email || "",
+      role: u.is_platform_owner || u.app_role === "super_user" ? "Admin" : "CDM analyst",
+      owner: !!u.is_platform_owner, active: u.is_active !== false,
+      clientIds: [...clients].filter((id) => orgName.has(id)),
+      homeOrg: u.org_id || null,
+      lastSignIn: lastLogin[u.id] || null,
+    });
+  }
 
-  return (
-    <div className="flex-1 overflow-auto">
-      <div className="max-w-4xl mx-auto px-8 py-8">
-        <h1 className="text-xl font-semibold text-[#0f172a] mb-4">Admin</h1>
-        <AdminTabs />
-        <p className="text-sm text-[#64748b] mb-6">Create a hospital client, assign its administrator, and switch which hospital you're working in.</p>
-        <AdminClients rows={rows} activeOrgId={activeOrgId} />
-      </div>
-    </div>
-  );
+  return <AdminAnalysts rows={rows} clients={(orgs || []).map((o: any) => ({ id: o.id, name: o.name }))} />;
 }

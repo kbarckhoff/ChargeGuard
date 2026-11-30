@@ -1,0 +1,56 @@
+import { NextResponse } from "next/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveActiveOrg } from "@/lib/active-org";
+import { DEPARTMENTS, ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS } from "@/lib/greg-model";
+import { fail, sessionUser } from "@/lib/route-helpers";
+
+export const runtime = "nodejs";
+
+// POST /api/client-settings { routing, realization_rates, confidence_weights }
+// Per-client settings for the active client, in organizations.settings:
+//   routing             { [RuleFamily]: Department }  (only overrides are kept)
+//   realization_rates   { [RealizationKey]: 0..1 }
+//   confidence_weights  { High, Expected, Low: 0..1 }
+// They apply on the next run (routing, rates) and immediately on Summary (weights).
+export async function POST(request: Request) {
+  const user = await sessionUser();
+  if (!user) return fail("Not authenticated", 401);
+  const admin = createAdminClient();
+  const { orgId } = await resolveActiveOrg(admin, user.id);
+  if (!orgId) return fail("No client selected", 404);
+  const body = await request.json().catch(() => ({}));
+
+  const routing: Record<string, string> = {};
+  for (const f of ROUTING_FAMILIES) {
+    const v = body?.routing?.[f.key];
+    if (typeof v === "string" && (DEPARTMENTS as readonly string[]).includes(v) && v !== f.dept) routing[f.key] = v;
+  }
+  const rate = (v: unknown) => { const n = Number(v); return Number.isFinite(n) && n >= 0 && n <= 1 ? Math.round(n * 1000) / 1000 : null; };
+  const rates: Record<string, number> = {};
+  for (const k of Object.keys(DEFAULT_REALIZATION_RATES)) {
+    const n = rate(body?.realization_rates?.[k]);
+    if (n == null) return fail("Realization rates must be between 0% and 100%.");
+    rates[k] = n;
+  }
+  const weights: Record<string, number> = {};
+  for (const k of Object.keys(DEFAULT_CONFIDENCE_WEIGHTS)) {
+    const n = rate(body?.confidence_weights?.[k]);
+    if (n == null) return fail("Confidence weights must be between 0 and 1.");
+    weights[k] = n;
+  }
+
+  const { data: org } = await admin.from("organizations").select("settings").eq("id", orgId).single();
+  const settings = { ...((org?.settings || {}) as Record<string, unknown>), routing, realization_rates: rates, confidence_weights: weights };
+  const { error } = await admin.from("organizations").update({ settings }).eq("id", orgId);
+  if (error) return fail(error.message, 500);
+
+  // History on the client's newest open engagement, if any.
+  const { data: a } = await admin.from("audits").select("id").eq("org_id", orgId).neq("status", "archived").order("created_at", { ascending: false }).limit(1).maybeSingle();
+  if (a?.id) {
+    try {
+      await admin.from("engagement_events").insert({ audit_id: a.id, org_id: orgId, actor: user.id, action: "Changed client settings",
+        detail: `${Object.keys(routing).length} routing override${Object.keys(routing).length === 1 ? "" : "s"}; realization rates and confidence weights saved` });
+    } catch { /* best effort */ }
+  }
+  return NextResponse.json({ ok: true });
+}

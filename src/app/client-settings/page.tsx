@@ -1,5 +1,32 @@
-import { ComingSoon } from "@/components/layout/PageHead";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveActiveOrg } from "@/lib/active-org";
+import { PageHead } from "@/components/layout/PageHead";
+import { ClientSettingsView } from "@/components/engagement/ClientSettingsView";
+import { DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES } from "@/lib/greg-model";
 
-export default function Page() {
-  return <ComingSoon title="Client settings" sub="Department routing, realization rates and confidence weights." />;
+// Client settings (per client, organizations.settings): department routing
+// overrides, realization rates and confidence weights.
+export default async function ClientSettingsPage() {
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  const admin = createAdminClient();
+  const { orgId } = await resolveActiveOrg(admin, user!.id);
+  const { data: org } = orgId ? await admin.from("organizations").select("name, settings").eq("id", orgId).maybeSingle() : { data: null };
+  if (!org) {
+    return (
+      <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
+        <PageHead title="Client settings" sub="No client selected" />
+      </div>
+    );
+  }
+  const s = ((org as any).settings || {}) as Record<string, any>;
+  return (
+    <ClientSettingsView
+      clientName={(org as any).name}
+      routing={(s.routing || {}) as Record<string, string>}
+      rates={{ ...DEFAULT_REALIZATION_RATES, ...(s.realization_rates || {}) }}
+      weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(s.confidence_weights || {}) }}
+    />
+  );
 }

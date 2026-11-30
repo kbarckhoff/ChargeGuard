@@ -1,5 +1,44 @@
-import { ComingSoon } from "@/components/layout/PageHead";
+import { PageHead } from "@/components/layout/PageHead";
+import { NoEngagement } from "@/components/engagement/common";
+import { SummaryView } from "@/components/engagement/SummaryView";
+import { pageEngagement } from "@/lib/page-engagement";
+import { grossReviewed, loadFindings, openItemsFor, opportunityFor } from "@/lib/engagement-data";
+import { TIERS, normalizeTier, periodLabel } from "@/lib/greg-model";
 
-export default function Page() {
-  return <ComingSoon title="Summary" sub="Net opportunity, the ranked action list and phases for this engagement." />;
+// Summary (opportunity): net recurring / one-time with bands, cost of inaction,
+// open items, waterfall by phase, phases and SOWs, the ranked action list,
+// compliance exposure and the by-department roll-up. /summary?auditId=
+export default async function SummaryPage({ searchParams }: { searchParams: Promise<{ auditId?: string }> }) {
+  const { auditId } = await searchParams;
+  const { admin, ctx, orgName } = await pageEngagement(auditId);
+  if (!ctx) {
+    return (
+      <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
+        <PageHead title="Summary" sub={orgName} />
+        <NoEngagement what="Summary" />
+      </div>
+    );
+  }
+  const a = ctx.audit;
+  const { rows, migrationMissing } = await loadFindings(admin, a.id);
+  const opp = opportunityFor(ctx, rows);
+  const gross = migrationMissing || !rows.length ? 0 : await grossReviewed(admin, a.id);
+  const { data: wbs, error: wbErr } = await admin.from("workbooks").select("department, status").eq("audit_id", a.id);
+  const tier = normalizeTier(a.tier);
+
+  return (
+    <SummaryView
+      auditId={a.id}
+      clientName={a.hospital_name || orgName}
+      sub={`${a.hospital_name || orgName} · ${TIERS[tier].name} · ${periodLabel(a.data_period_start, a.data_period_end)}${a.data_period_start ? ", annualized" : ""}`}
+      rapid={tier === "rapid"}
+      locked={ctx.locked}
+      migrationMissing={migrationMissing}
+      totalFindings={rows.length}
+      opp={opp}
+      openItems={openItemsFor(a).length}
+      grossReviewed={gross}
+      workbooksNotBack={wbErr ? 0 : (wbs || []).filter((w: any) => w.status === "sent").length}
+    />
+  );
 }
