@@ -20,7 +20,7 @@
 import { createReadStream, existsSync, mkdirSync, writeFileSync, copyFileSync, readdirSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-// NOTE: xlsx is imported lazily in the .xlsx branch so CSV runs have no deps.
+// NOTE: the spreadsheet reader (exceljs) is imported lazily in the .xlsx branch so CSV runs have no deps.
 
 const ROOT = process.cwd();
 const OUT = join(ROOT, "src", "lib", "pricing-benchmark-data.json");
@@ -204,9 +204,8 @@ function finalize() {
 
 // ── XLSX path (small files) ──
 if (/\.xlsx$/i.test(input)) {
-  const XLSX = await import("xlsx");
-  const wb = XLSX.read(readFileSync(input), { type: "buffer" });
-  const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, raw: true, defval: "" });
+  const { readSheets } = await import("../lib/sheet.mjs");
+  const rows = (await readSheets(readFileSync(input)))[0]?.rows ?? [];
   const headerIdx = rows.findIndex((r) => r.some((c) => String(c).toLowerCase().includes("hcpcs")));
   const headers = rows[headerIdx] || [];
   COLS = resolveColumns(headers);

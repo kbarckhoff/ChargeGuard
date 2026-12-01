@@ -14,7 +14,7 @@
 //   PTP → ncci_ptp table (code pairs). MUE → cms_reference.mue / .mue_mai.
 import { createClient } from "@supabase/supabase-js";
 import AdmZip from "adm-zip";
-import * as XLSX from "xlsx";
+import { readSheets } from "./lib/sheet.mjs";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -78,14 +78,12 @@ async function fetchZip(url) {
   if (!(buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b)) throw new Error(`not a zip (status=${resp.status} bytes=${buf.length})`);
   return buf;
 }
-function readTable(buf) {
+async function readTable(buf) {
   const zip = new AdmZip(buf);
   const entries = zip.getEntries().filter((e) => /\.(xlsx|xls|csv|txt)$/i.test(e.entryName) && !CHANGE.test(e.entryName));
   if (!entries.length) throw new Error("no data file inside the zip");
   const entry = entries.sort((a, b) => b.getData().length - a.getData().length)[0];
-  const wb = XLSX.read(entry.getData(), { type: "buffer", raw: false });
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const grid = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
+  const grid = (await readSheets(entry.getData()))[0]?.rows ?? [];
   const HDR = /^(hcpcs|cpt|hcpcs\/?cpt|column\s*1|column\s*2|modifier|effective|deletion|mue|adjudication|rationale|units)/i;
   const headerish = (c) => { const s = String(c ?? "").trim(); return s.length > 0 && s.length < 40 && HDR.test(s); };
   let hi = grid.findIndex((r) => r.filter(headerish).length >= 2);
@@ -100,7 +98,7 @@ async function refreshPtp() {
   const zipUrl = await resolveZipUrl(PTP_LANDING);
   console.log(`  PTP url: ${zipUrl}`);
   const buf = await fetchZip(zipUrl);
-  const { headers, grid, entry } = readTable(buf);
+  const { headers, grid, entry } = await readTable(buf);
   const find = (re) => headers.findIndex((h) => re.test(h));
   let i1 = find(/column\s*1/i), i2 = find(/column\s*2/i);
   let im = find(/modifier/i), ie = find(/effective/i), id = find(/deletion/i);
@@ -156,7 +154,7 @@ async function refreshMue() {
   const zipUrl = await resolveZipUrl(MUE_LANDING);
   console.log(`  MUE url: ${zipUrl}`);
   const buf = await fetchZip(zipUrl);
-  const { headers, grid, entry } = readTable(buf);
+  const { headers, grid, entry } = await readTable(buf);
   const col = (needle) => headers.findIndex((h) => h.toLowerCase().includes(needle));
   const ic = col("hcpcs") >= 0 ? col("hcpcs") : col("cpt");
   const iv = headers.findIndex((h) => /mue value|mue values|units/i.test(h));

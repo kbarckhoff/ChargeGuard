@@ -3,21 +3,29 @@
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Upload, Loader2 } from "lucide-react";
-import { parseClaimsExtract, parseItemMaster, parseGlDepartments } from "@/lib/converge-inputs-parser";
+import {
+  csvTable, claimsExtractMapper, itemMasterMapper, glDepartmentsMapper, type CellMapper,
+} from "@/lib/converge-inputs-parser";
+import { buildControls, keyHeaders, type IngestKind } from "@/lib/ingest-controls";
+import { controlledUpload, readAndFingerprint, type UploadOutcome } from "./ingest-upload";
+import { IngestReport } from "./IngestReport";
 
 type Kind = "claims-extract" | "item-master" | "gl";
 
-const CONFIG: Record<Kind, { label: string; endpoint: string; parse: (t: string) => { rows: any[]; meta: { rows: number; phi?: { removedColumns: string[]; transformedValues: number } } }; title: string }> = {
+const CONFIG: Record<Kind, { label: string; endpoint: string; kind: IngestKind; mapper: (headers: string[]) => CellMapper<any>; skip: string; title: string }> = {
   "claims-extract": {
-    label: "Import Claims Extract", endpoint: "/api/import-claims-extract", parse: parseClaimsExtract,
+    label: "Import Claims Extract", endpoint: "/api/import-claims-extract", kind: "claims_extract", mapper: claimsExtractMapper,
+    skip: "Row has no claim number and no HCPCS",
     title: "De-identified claims extract (claim number, HCPCS, billed/allowed/paid, denial/CARC, RARC, payer)",
   },
   "item-master": {
-    label: "Import Item Master", endpoint: "/api/import-item-master", parse: parseItemMaster,
+    label: "Import Item Master", endpoint: "/api/import-item-master", kind: "item_master", mapper: itemMasterMapper,
+    skip: "Row has no item number, HCPCS or description",
     title: "Hospital item master (item #, description, HCPCS, rev code, C-code, device flag, charge code)",
   },
   "gl": {
-    label: "Import GL / Departments", endpoint: "/api/import-gl", parse: parseGlDepartments,
+    label: "Import GL / Departments", endpoint: "/api/import-gl", kind: "gl", mapper: glDepartmentsMapper,
+    skip: "Row has no GL number and no department",
     title: "Finance GL / department list (GL number, department name, charge-code prefix)",
   },
 };
@@ -27,41 +35,52 @@ export function ConvergeInputImport({ auditId, kind, label }: { auditId: string;
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [phiNote, setPhiNote] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setBusy(true); setMsg("Reading file…"); setPhiNote(null);
+    setBusy(true); setMsg("Reading file..."); setPhiNote(null); setOutcome(null);
     try {
-      const text = await file.text();
-      const { rows, meta } = cfg.parse(text);
+      const { text, fp } = await readAndFingerprint(file);
+      const t = csvTable(text());
+      const mapper = cfg.mapper(t.headers);
+      const { controls, keep } = buildControls<string[]>({
+        kind: cfg.kind, headers: t.headers, rows: t.rows, map: mapper.map,
+        skipReason: (rec) => (mapper.keep(rec) ? null : cfg.skip),
+        lineOf: (i) => t.lineNos[i],
+        keys: keyHeaders(cfg.kind, t.headers).map((h) => String(t.headers.indexOf(h))),
+      });
       // PHI guardrail report: identifier columns never leave the browser.
-      const phi = meta.phi;
+      const phi = mapper.phi?.();
       if (phi && (phi.removedColumns.length || phi.transformedValues)) {
         const parts: string[] = [];
-        if (phi.removedColumns.length) parts.push(`${phi.removedColumns.length} patient-identifier column${phi.removedColumns.length === 1 ? "" : "s"} left out and not uploaded (${phi.removedColumns.slice(0, 6).join(", ")}${phi.removedColumns.length > 6 ? ", …" : ""})`);
+        if (phi.removedColumns.length) parts.push(`${phi.removedColumns.length} patient-identifier column${phi.removedColumns.length === 1 ? "" : "s"} left out and not uploaded (${phi.removedColumns.slice(0, 6).join(", ")}${phi.removedColumns.length > 6 ? ", ..." : ""})`);
         if (phi.transformedValues) parts.push(`${phi.transformedValues.toLocaleString()} claim reference value${phi.transformedValues === 1 ? "" : "s"} that looked like an SSN or Medicare ID replaced with a surrogate`);
         setPhiNote(`PHI guardrail: ${parts.join("; ")}.`);
       }
-      if (rows.length === 0) { setMsg("No usable rows found. Expecting a CSV export."); setBusy(false); return; }
-      const CHUNK = 1000;
-      let inserted = 0;
-      for (let i = 0; i < rows.length; i += CHUNK) {
-        const r = await fetch(cfg.endpoint, {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ auditId, rows: rows.slice(i, i + CHUNK), replace: i === 0 }),
-        });
-        const j = await r.json();
-        if (!r.ok) { setMsg("Failed: " + (j.error || r.status)); setBusy(false); return; }
-        inserted += j.inserted || 0;
-        setMsg(`Importing… ${inserted.toLocaleString()} rows`);
-      }
-      setMsg(`Imported ${inserted.toLocaleString()} of ${meta.rows.toLocaleString()} rows.`);
-      router.refresh();
+      const records = keep.map((k) => k.record);
+      const out = await controlledUpload({
+        auditId, kind: cfg.kind, fp, controls, endpoint: cfg.endpoint, chunkSize: 1000,
+        body: (s, e2) => ({ rows: records.slice(s, e2) }),
+        legacy: async () => {
+          let inserted = 0;
+          for (let i = 0; i < records.length; i += 1000) {
+            const r = await fetch(cfg.endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId, rows: records.slice(i, i + 1000), replace: i === 0 }) });
+            const j = await r.json();
+            if (!r.ok) throw new Error(j.error || String(r.status));
+            inserted += j.inserted || 0;
+          }
+          return inserted;
+        },
+        onProgress: setMsg,
+      });
+      setOutcome(out); setMsg(null);
+      if (out.status !== "failed") router.refresh();
     } catch (err: any) {
-      setMsg("Failed: " + err.message);
+      setMsg("Failed: " + (err?.message || err));
     } finally {
       setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
@@ -78,6 +97,7 @@ export function ConvergeInputImport({ auditId, kind, label }: { auditId: string;
       </button>
       {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
       {phiNote && <p className="text-xs text-[#8a5a1a] bg-[#fff8ec] border border-[#f5d99a] rounded-md px-2 py-1.5 mt-1.5">{phiNote}</p>}
+      <IngestReport outcome={outcome} />
     </div>
   );
 }

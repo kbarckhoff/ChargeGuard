@@ -1,13 +1,16 @@
 import { DEPARTMENTS } from "@/lib/greg-model";
-import { departmentContents, loadFindings, logEvent, opportunityFor } from "@/lib/engagement-data";
-import { buildDepartmentWorkbook, sheetName } from "@/lib/workbook-builder";
-import { clientExportGate, engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
+import { loadFindings, logEvent } from "@/lib/engagement-data";
+import { buildDeptFile, storeDeliverable } from "@/lib/decide/deliver";
+import { clientExportGate, engagementRequest, fail, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
 // GET /api/workbooks/build?auditId=&department=
-// Builds the department workbook (Start Here, <Department>, Open Items) and
-// downloads it. Creates the workbooks row as a draft the first time.
+// Builds one department's workbook (Start Here, <Department>, Open Items) for
+// sending to that department alone, stores a copy (deliverables) and downloads
+// it. Creates the workbooks row as a draft the first time. The single client
+// workbook with every department is /api/workbooks/client.
 export async function GET(request: Request) {
   const sp = new URL(request.url).searchParams;
   const r = await engagementRequest(sp.get("auditId"));
@@ -20,23 +23,18 @@ export async function GET(request: Request) {
 
   const { rows, migrationMissing } = await loadFindings(admin, ctx.audit.id);
   if (migrationMissing) return fail("The database update for workbooks hasn't been run yet (supabase-greg-model-migration.sql).", 409);
-  const c = await departmentContents(admin, ctx, rows, dept);
-  if (!c.findings.length) return fail("This department has no findings it can act on, so it gets no workbook.", 404);
 
   const { data: wbRow, error: wbErr } = await admin.from("workbooks").select("id, version").eq("audit_id", ctx.audit.id).eq("department", dept).maybeSingle();
   if (wbErr) return fail("The workbooks table is missing. Run supabase-greg-model-migration.sql.", 409);
-  if (!wbRow && !ctx.locked) await admin.from("workbooks").insert({ audit_id: ctx.audit.id, org_id: ctx.orgId, department: dept, status: "draft" });
   const version = wbRow?.version || 1;
 
-  const opp = opportunityFor(ctx, rows);
-  const clientName = ctx.audit.hospital_name || "Client";
-  const { buffer, violations } = buildDepartmentWorkbook({
-    clientName, department: dept, version, marker: `${ctx.audit.id}|${dept}`,
-    actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems,
-  });
-  if (violations.length) {
-    return fail(`Client-output check failed: ${violations.length} cell${violations.length === 1 ? "" : "s"} still mention a rule number or internal term (for example "${violations[0].slice(0, 80)}"). Edit the finding text and try again.`, 422);
+  const built = await buildDeptFile(admin, ctx, rows, dept, version);
+  if (!built.contents.findings.length) return fail("This department has no findings it can act on, so it gets no workbook.", 404);
+  if (built.violations.length) {
+    return fail(`Client-output check failed: ${built.violations.length} cell${built.violations.length === 1 ? "" : "s"} still mention a rule number or internal term (for example "${built.violations[0].slice(0, 80)}"). Edit the finding text and try again.`, 422);
   }
-  await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Built workbook", dept, detail: `Version ${version}: ${c.questions.length} questions, ${c.lines.length} lines` });
-  return xlsxResponse(buffer, `${fileSafe(sheetName(dept))}_Workbook_${fileSafe(clientName)}_v${version}_${today()}.xlsx`, { "X-Client-Check": "passed" });
+  if (!wbRow && !ctx.locked) await admin.from("workbooks").insert({ audit_id: ctx.audit.id, org_id: ctx.orgId, department: dept, status: "draft" });
+  const st = await storeDeliverable(admin, ctx, { kind: "dept_workbook", department: dept, fileName: built.fileName, buffer: built.buffer, version });
+  await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Built workbook", dept, detail: `Version ${version}: ${built.contents.questions.length} questions, ${built.contents.lines.length} lines` });
+  return xlsxResponse(built.buffer, built.fileName, { "X-Client-Check": "passed", "X-Stored": st.stored ? "yes" : "no", "X-SHA256": st.sha256 });
 }

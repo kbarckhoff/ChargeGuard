@@ -23,5 +23,5 @@ export async function GET(request: Request) {
     const s = splitEventDetail(e.detail);
     aoa.push([new Date(e.created_at).toLocaleString("en-US", { timeZone: "UTC" }) + " UTC", e.action, s.dept, s.detail, names.get(e.actor) || ""]);
   }
-  return xlsxResponse(aoaWorkbook("History", aoa, [24, 30, 26, 70, 22]), `History_${fileSafe(ctx.audit.hospital_name || "Client")}_${today()}.xlsx`);
+  return xlsxResponse(await aoaWorkbook("History", aoa, [24, 30, 26, 70, 22]), `History_${fileSafe(ctx.audit.hospital_name || "Client")}_${today()}.xlsx`);
 }

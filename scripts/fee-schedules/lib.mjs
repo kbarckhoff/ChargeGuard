@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import https from "node:https";
-import * as XLSX from "xlsx";
+import { readSheets } from "../lib/sheet.mjs";
 import AdmZip from "adm-zip";
 
 export const ROOT = process.cwd();
@@ -105,24 +105,20 @@ export function extractFileHref(html, baseUrl, exts = [".zip", ".xlsx", ".xls", 
 
 // ── Turn a downloaded buffer (zip or spreadsheet) into rows (array of arrays) ──
 // Returns { entries: [{name, rows}] } so a parser can pick the right sheet/file.
-export function bufferToTables(buf, filename = "") {
+export async function bufferToTables(buf, filename = "") {
   const lower = filename.toLowerCase();
   const tables = [];
   if (lower.endsWith(".zip") || (buf[0] === 0x50 && buf[1] === 0x4b && !lower.match(/\.xlsx?$/))) {
     const zip = new AdmZip(buf);
     for (const e of zip.getEntries()) {
       if (e.isDirectory) continue;
-      const sub = bufferToTables(e.getData(), e.entryName);
+      const sub = await bufferToTables(e.getData(), e.entryName);
       sub.forEach((t) => tables.push({ name: e.entryName + (t.name ? `:${t.name}` : ""), rows: t.rows }));
     }
     return tables;
   }
   if (lower.endsWith(".xlsx") || lower.endsWith(".xls") || (buf[0] === 0x50 && buf[1] === 0x4b)) {
-    const wb = XLSX.read(buf, { type: "buffer" });
-    for (const sheet of wb.SheetNames) {
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, raw: true, defval: "" });
-      tables.push({ name: sheet, rows });
-    }
+    for (const sh of await readSheets(buf)) tables.push({ name: sh.name, rows: sh.rows });
     return tables;
   }
   // csv / txt — split lines, comma or pipe or tab delimited (best-effort)

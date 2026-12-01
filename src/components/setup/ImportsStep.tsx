@@ -8,6 +8,7 @@ import { CDMImport } from "@/components/cdm/CDMImport";
 import { RUImport } from "@/components/cdm/RUImport";
 import { FormularyImport } from "@/components/cdm/FormularyImport";
 import { ConvergeInputImport } from "@/components/cdm/ConvergeInputImport";
+import { currentOf, controlLine, diagnosticHref, failReason, fingerprint, trailerLine, useImportBatches, type BatchInfo } from "@/components/cdm/ingest-batches-client";
 import type { FileCounts, StepProps } from "./types";
 import { StepFooter, StepPage } from "./shared";
 import { BTN_P, BTN_SM, Chip, Tag, Callout, LINK } from "./ui";
@@ -48,6 +49,31 @@ function Importer({ f, auditId, loaded }: { f: IntakeFile; auditId: string; load
     case "gl": return <ConvergeInputImport auditId={auditId} kind="gl" label={label} />;
     default: return null;
   }
+}
+
+/** Control totals and fingerprint of the file that is loaded now, and the last failed attempt if newer. */
+function ControlStatus({ auditId, live, newest, loaded, available }: { auditId: string; live: BatchInfo | null; newest: BatchInfo | null; loaded: boolean; available: boolean }) {
+  const failedAfter = newest && newest.status === "failed" && (!live || newest.created_at > live.created_at) ? newest : null;
+  return (
+    <div className="flex flex-col gap-1 text-[11px] leading-snug">
+      {live && (
+        <div className="text-[#334155]">
+          <div>{controlLine(live)}</div>
+          <div className="text-[#64748b]">{trailerLine(live)}. Fingerprint <span className="font-mono">{fingerprint(live)}</span>{live.file_name ? ` · ${live.file_name}` : ""}</div>
+        </div>
+      )}
+      {!live && loaded && (
+        <div className="text-[#64748b]">{available ? "Loaded before import controls: no fingerprint or control totals. Upload it again to record them." : "Import controls are not set up in the database yet."}</div>
+      )}
+      {failedAfter && (
+        <div className="text-[#7f1d1d] bg-[#fef2f2] border border-[#fbd5d5] rounded-md px-2 py-1.5">
+          Last upload not loaded{failedAfter.file_name ? ` (${failedAfter.file_name})` : ""}: {failReason(failedAfter)}{" "}
+          <a className="text-[#197ff9] hover:underline" href={diagnosticHref(auditId, failedAfter)}>Row report</a>
+          {live ? <div className="text-[#64748b]">The previous file is still in place.</div> : null}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function ChartSamplesTile({ data }: { data: StepProps["data"] }) {
@@ -100,6 +126,7 @@ function ChartSamplesTile({ data }: { data: StepProps["data"] }) {
 
 export function ImportsStep({ data, go }: StepProps) {
   const files = filesForTier(data.tier);
+  const hist = useImportBatches(data.auditId, JSON.stringify(data.counts));
   const req = files.filter((f) => f.req);
   const remediation = data.tier === "remediation";
   const doneReq = req.filter((f) => countFor(data.counts, f.key) > 0).length + (remediation && data.chartSamples.length ? 1 : 0);
@@ -121,6 +148,8 @@ export function ImportsStep({ data, go }: StepProps) {
                 {f.req ? <Tag>Required for {TIERS[data.tier].short}</Tag> : <span className="text-[12px] text-[#64748b]">Optional</span>}
               </div>
               <div>{loaded ? <Chip tone="done">Loaded · {n.toLocaleString()} rows</Chip> : <Chip tone={f.req ? "att" : "open"}>Not uploaded</Chip>}</div>
+              {(() => { const c = currentOf(hist.batches, f.key); return (loaded || c.newest) && !hist.loading
+                ? <ControlStatus auditId={data.auditId} live={c.live} newest={c.newest} loaded={loaded} available={hist.available} /> : null; })()}
               <div className="text-[12px] text-[#64748b]">Unlocks: {UNLOCKS[f.key] || f.desc}</div>
               <div className="text-[11px] text-[#94a3b8]">Accepts: {f.accepts}</div>
               <div className="mt-auto flex flex-wrap items-center gap-3">

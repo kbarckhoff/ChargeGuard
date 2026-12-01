@@ -4,48 +4,55 @@ import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Papa from "papaparse";
 import { Upload, Loader2 } from "lucide-react";
+import { mapRuRow } from "@/lib/import-mappers";
+import { buildControls } from "@/lib/ingest-controls";
+import { controlledUpload, readAndFingerprint, type UploadOutcome } from "./ingest-upload";
+import { IngestReport } from "./IngestReport";
 
 export function RUImport({ auditId, label = "Import R&U" }: { auditId: string; label?: string }) {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
-  const onFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setBusy(true);
-    setMsg(null);
-    Papa.parse(file, {
-      header: true,
-      skipEmptyLines: true,
-      complete: async (res) => {
-        try {
-          const all = (res.data as any[]).filter((r) => r && Object.keys(r).length);
-          const CHUNK = 500;
+    setBusy(true); setMsg("Reading file..."); setOutcome(null);
+    try {
+      const { text, fp } = await readAndFingerprint(file);
+      // Codes stay text: Papa without dynamicTyping never turns 0450 into 450.
+      const res = Papa.parse(text(), { header: true, skipEmptyLines: true });
+      const rows = (res.data as Record<string, string>[]).filter((r) => r && Object.keys(r).length);
+      const headers = (res.meta.fields || Object.keys(rows[0] || {})).map(String);
+      const { controls, keep } = buildControls({
+        kind: "ru", headers, rows, map: mapRuRow,
+        skipReason: (rec) => (rec.charge_code ? null : "Row has no charge code"),
+      });
+      const out = await controlledUpload({
+        auditId, kind: "ru", fp, controls, endpoint: "/api/import-ru", chunkSize: 500,
+        body: (s, e2) => ({ rows: keep.slice(s, e2).map((k) => k.row) }),
+        legacy: async () => {
           let inserted = 0;
-          for (let i = 0; i < all.length; i += CHUNK) {
-            const chunk = all.slice(i, i + CHUNK);
-            const r = await fetch("/api/import-ru", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ auditId, rows: chunk, replace: i === 0 }),
-            });
+          for (let i = 0; i < keep.length; i += 500) {
+            const r = await fetch("/api/import-ru", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId, rows: keep.slice(i, i + 500).map((k) => k.row), replace: i === 0 }) });
             const j = await r.json();
-            if (!r.ok) { setMsg("Failed: " + (j.error || r.status)); setBusy(false); return; }
+            if (!r.ok) throw new Error(j.error || String(r.status));
             inserted += j.inserted || 0;
-            setMsg(`Importing… ${inserted.toLocaleString()} rows`);
           }
-          setMsg(`Imported R&U for ${inserted.toLocaleString()} charge codes.`);
-          router.refresh();
-        } catch (err: any) {
-          setMsg("Failed: " + err.message);
-        } finally {
-          setBusy(false);
-          if (fileRef.current) fileRef.current.value = "";
-        }
-      },
-    });
+          return inserted;
+        },
+        onProgress: setMsg,
+      });
+      setOutcome(out); setMsg(null);
+      if (out.status !== "failed") router.refresh();
+    } catch (err: any) {
+      setMsg("Failed: " + (err?.message || err));
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
   };
 
   return (
@@ -60,6 +67,7 @@ export function RUImport({ auditId, label = "Import R&U" }: { auditId: string; l
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {label}
       </button>
       {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
+      <IngestReport outcome={outcome} />
     </div>
   );
 }

@@ -9,7 +9,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import * as XLSX from "xlsx";
+import { writeWorkbook } from "@/lib/sheet";
 import { getReference, refNum } from "@/lib/cms-reference";
 
 const OUT = process.env.GOLDEN_DIR || "/sessions/hopeful-wonderful-mayer/mnt/Converge/golden-test-data";
@@ -225,10 +225,9 @@ writeCsv("01_charge_master.csv", CDM_HEADER, L.map(cdmRow));
 // Same CDM as .xlsx with every cell as text (leading zeros kept the way Excel shows them).
 {
   const aoa = [CDM_HEADER, ...L.map(cdmRow)];
-  const ws = XLSX.utils.aoa_to_sheet(aoa.map((r) => r.map((v) => String(v))));
-  for (const k of Object.keys(ws)) if (!k.startsWith("!")) (ws as any)[k].t = "s";
-  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "CDM");
-  XLSX.writeFile(wb, path.join(OUT, "01_charge_master.xlsx"));
+  // Every cell written as a string (exceljs keeps strings as text cells).
+  void writeWorkbook([{ name: "CDM", rows: aoa.map((r) => r.map((v) => String(v))) }])
+    .then((bytes) => fs.writeFileSync(path.join(OUT, "01_charge_master.xlsx"), bytes));
 }
 
 // "After fixes" CDM: 9 defects corrected, 6 lines retired (dropped), everything else unchanged.

@@ -3,6 +3,7 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
+import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 import { mapFormularyRow } from "@/lib/import-mappers";
 
 export const maxDuration = 60;
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
     const userData = { org_id: __org };
     if (!userData) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
-    const { auditId, rows, replace = true } = await request.json();
+    const { auditId, rows, replace = true, batchId, rowOffset } = await request.json();
     if (auditId && await isAuditLocked(db, auditId)) {
       return NextResponse.json({ error: "This quarter is completed (locked)." }, { status: 409 });
     }
@@ -29,6 +30,15 @@ export async function POST(request: Request) {
 
     if (records.length === 0) return NextResponse.json({ error: "No usable formulary rows (need a Charge Code column)" }, { status: 400 });
 
+    // Controlled upload: stage on the batch; the live table changes only at
+    // POST /api/import-batches/<id>/commit (all or nothing).
+    if (typeof batchId === "string" && batchId) {
+      const b = await stagingBatch(db, batchId, auditId, "formulary", userData.org_id);
+      if (!b.ok) return b.res;
+      const st = await stageRecords(db, batchId, records, typeof rowOffset === "number" ? rowOffset : 0);
+      if (st.error) return NextResponse.json({ error: `Rows were not accepted: ${st.error}`, staged: st.staged }, { status: 500 });
+      return NextResponse.json({ success: true, staged: st.staged });
+    }
     if (replace) await db.from("charge_formulary").delete().eq("audit_id", auditId);
     let inserted = 0;
     for (let i = 0; i < records.length; i += 1000) {

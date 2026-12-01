@@ -96,15 +96,14 @@ async function resolveAspZipUrl(landing: string): Promise<string> {
 /** Parse an ASP pricing workbook buffer into reference rows. */
 async function parseAspWorkbook(buf: ArrayBuffer): Promise<ParsedRow[]> {
   const AdmZip: any = (await import("adm-zip" as any)).default;
-  const XLSX = await import("xlsx");
+  const { readWorkbook, sheetRows } = await import("./sheet");
   const zip = new AdmZip(Buffer.from(buf));
   const entry = zip.getEntries().find((e: any) => /\.(xlsx|xls|csv)$/i.test(e.entryName) && !/crosswalk|ndc/i.test(e.entryName))
     || zip.getEntries().find((e: any) => /\.(xlsx|xls|csv)$/i.test(e.entryName));
   if (!entry) throw new Error("no xlsx/csv inside the ASP zip");
-  const wb = XLSX.read(entry.getData(), { type: "buffer" });
-  const ws = wb.Sheets[wb.SheetNames[0]];
+  const wb = await readWorkbook(entry.getData());
   // Header row varies; scan the first ~12 rows for one containing "HCPCS".
-  const grid: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
+  const grid: any[][] = sheetRows(wb.sheets[wb.sheetNames[0]], { raw: true, blankRows: false }).map((r) => r.map((c) => (c == null ? "" : c)));
   let hi = grid.findIndex((r) => r.some((c) => String(c).toLowerCase().includes("hcpcs")));
   if (hi < 0) hi = 0;
   const rows: ParsedRow[] = [];
@@ -155,15 +154,14 @@ async function resolveNcciZipUrl(landing: string, mustMatch: RegExp): Promise<st
 // names a code column), not the long copyright paragraph.
 async function readFirstTable(buf: ArrayBuffer): Promise<{ headers: string[]; grid: any[][] }> {
   const AdmZip: any = (await import("adm-zip" as any)).default;
-  const XLSX = await import("xlsx");
+  const { readWorkbook, sheetRows } = await import("./sheet");
   const zip = new AdmZip(Buffer.from(buf));
   const dataFiles = zip.getEntries().filter((e: any) => /\.(xlsx|xls|csv|txt)$/i.test(e.entryName) && !NCCI_CHANGE.test(e.entryName));
   if (!dataFiles.length) throw new Error("no data file inside the NCCI zip");
   // Prefer the largest file (full tables dwarf any readme).
   const entry = dataFiles.sort((a: any, b: any) => b.getData().length - a.getData().length)[0];
-  const wb = XLSX.read(entry.getData(), { type: "buffer", raw: false });
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  const grid: any[][] = XLSX.utils.sheet_to_json(ws, { header: 1, blankrows: false });
+  const wb = await readWorkbook(entry.getData());
+  const grid: any[][] = sheetRows(wb.sheets[wb.sheetNames[0]], { raw: true, blankRows: false }).map((r) => r.map((c) => (c == null ? "" : c)));
   // Header row = first row with ≥2 SHORT cells that each name a known column.
   // The ≥2 requirement skips the license disclaimer and single-cell title rows
   // (e.g. "Column1/Column2 Edits") that sit above the real header.

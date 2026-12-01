@@ -15,7 +15,7 @@
 // /files/zip/*.zip href (also unwrapping CMS "?file=" license links).
 import { createClient } from "@supabase/supabase-js";
 import AdmZip from "adm-zip";
-import * as XLSX from "xlsx";
+import { readSheets } from "./lib/sheet.mjs";
 
 const URL = process.env.SUPABASE_URL;
 const KEY = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -131,24 +131,23 @@ function labelFromUrl(url) {
 
 // ── Spreadsheet extraction ──
 // All tables (every xlsx/csv/txt entry × every sheet) from a zip buffer.
-function tablesFromZip(buf, excludeEntry = "crosswalk|ndc|readme|layout") {
+async function tablesFromZip(buf, excludeEntry = "crosswalk|ndc|readme|layout") {
   const zip = new AdmZip(buf);
   const tables = [];
   for (const e of zip.getEntries()) {
     if (!/\.(xlsx|xls|csv|txt)$/i.test(e.entryName)) continue;
     if (new RegExp(excludeEntry, "i").test(e.entryName)) continue;
-    let wb; try { wb = XLSX.read(e.getData(), { type: "buffer" }); } catch { continue; }
-    for (const sheet of wb.SheetNames) {
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, blankrows: false });
-      if (rows.length) tables.push({ name: `${e.entryName}:${sheet}`, rows });
+    let sheets; try { sheets = await readSheets(e.getData()); } catch { continue; }
+    for (const sh of sheets) {
+      if (sh.rows.length) tables.push({ name: `${e.entryName}:${sh.name}`, rows: sh.rows });
     }
   }
   return tables;
 }
 // Header-keyed rows from the table that yields the MOST rows (avoids picking a
 // cover/notes sheet that merely mentions "HCPCS").
-function rowsFromZip(buf, hint = "hcpcs") {
-  const tables = tablesFromZip(buf);
+async function rowsFromZip(buf, hint = "hcpcs") {
+  const tables = await tablesFromZip(buf);
   let best = [];
   for (const t of tables) {
     const hi = t.rows.findIndex((r) => r.some((c) => String(c).toLowerCase().includes(hint)));
@@ -194,7 +193,7 @@ const SOURCES = {
         `${c.m}-${c.y}-asp-pricing-file.zip`,
       ]);
       const { buf } = await resolveZip({ slugs, pages: ["https://www.cms.gov/medicare/payment/part-b-drugs/asp-pricing-files"], include: ["payment-limit|asp"], exclude: ["crosswalk", "ndc"] });
-      return rowsFromZip(buf).map((r) => ({ hcpcs: norm(pick(r, "hcpcs code", "hcpcs")), asp: str(pick(r, "payment limit", "limit")), dosage: str(pick(r, "dosage")) })).filter((r) => r.hcpcs);
+      return (await rowsFromZip(buf)).map((r) => ({ hcpcs: norm(pick(r, "hcpcs code", "hcpcs")), asp: str(pick(r, "payment limit", "limit")), dosage: str(pick(r, "dosage")) })).filter((r) => r.hcpcs);
     },
   },
   clfs: {
@@ -236,13 +235,13 @@ const SOURCES = {
         }
         return out;
       };
-      const parseClfs = (buf) => {
+      const parseClfs = async (buf) => {
         // 1) raw CSV / TXT text
         const text = rawTextFromZip(buf, /\.csv$/i) || rawTextFromZip(buf, /\.txt$/i);
         let out = text ? rowsFromLines(text.split(/\r?\n/)) : [];
         if (out.length) return out;
         // 2) any xlsx/csv/txt sheet in the zip, turned into CSV-ish lines
-        for (const t of tablesFromZip(buf)) {
+        for (const t of await tablesFromZip(buf)) {
           const lines = t.rows.map((r) => r.map((c) => String(c ?? "").replace(/,/g, " ")).join(","));
           out = rowsFromLines(lines);
           if (out.length) return out;
@@ -258,14 +257,14 @@ const SOURCES = {
       for (const url of candidates) {
         let buf = null; try { buf = await fetchBuf(url); } catch { buf = null; }
         if (!buf) continue;
-        const out = parseClfs(buf);
+        const out = await parseClfs(buf);
         console.log(`    clfs: ${out.length} rows from ${url}`);
         if (out.length >= 100) { lastResolvedUrl = url; return { rows: out, url }; }
         if (out.length === 0) console.log(`    clfs: ${url} not parseable (likely PDF-only) — trying older quarter`);
       }
       // Last resort: scrape the CLFS files page for any clab zip.
       const { buf, url } = await resolveZip({ slugs: [], pages: ["https://www.cms.gov/medicare/payment/fee-schedules/clinical-laboratory-fee-schedule-clfs/files"], include: ["clab"] });
-      const out = parseClfs(buf);
+      const out = await parseClfs(buf);
       console.log(`    clfs: ${out.length} rows from scraped ${url}`);
       return { rows: out, url };
     },
@@ -282,7 +281,7 @@ const SOURCES = {
         pages: ["https://www.cms.gov/medicare/payment/prospective-payment-systems/hospital-outpatient-pps/quarterly-addenda-updates"],
         include: ["addendum.?b"], exclude: [],
       });
-      return rowsFromZip(buf).map((r) => ({
+      return (await rowsFromZip(buf)).map((r) => ({
         hcpcs: norm(pick(r, "hcpcs")),
         si: str(pick(r, "status indicator", "si")),
         short_desc: str(pick(r, "short desc", "descriptor")),
@@ -302,7 +301,7 @@ const SOURCES = {
       const pages = q.map((c) => `https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files/rvu${String(c.y).slice(2)}${c.letter.toLowerCase()}`);
       pages.push("https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files");
       const { buf } = await resolveZip({ slugs, pages, include: ["rvu"], exclude: ["gpci", "oppscap"] });
-      const tables = tablesFromZip(buf, "gpci|oppscap|anes|readme|layout|ndc|crosswalk");
+      const tables = await tablesFromZip(buf, "gpci|oppscap|anes|readme|layout|ndc|crosswalk");
       const t = pickTable(tables, { prefer: [/pprrvu.*nonqpp.*\.xlsx/i, /pprrvu.*\.xlsx/i, /pprrvu/i], avoid: [/gpci|oppscap|[^n]qpp/i], hints: ["hcpcs"] });
       if (!t) return [];
       const hi = t.rows.findIndex((r) => String(r[0]).trim().toUpperCase() === "HCPCS");
@@ -332,7 +331,7 @@ const SOURCES = {
       const q = quarterCandidates();
       const slugs = q.flatMap((c) => [`${c.m}-${c.y}-alpha-numeric-hcpcs-file.zip`, `${c.m}-${c.y}-alpha-numeric-hcpcs-files.zip`]);
       const { buf } = await resolveZip({ slugs, pages: ["https://www.cms.gov/medicare/coding-billing/healthcare-common-procedure-system/quarterly-update"], include: ["hcpcs"], exclude: ["record", "layout"] });
-      const rows = rowsFromZip(buf, "hcpc");
+      const rows = await rowsFromZip(buf, "hcpc");
       const now = Date.now();
       const isPast = (v) => { if (!v) return false; const t = Date.parse(String(v)); return !isNaN(t) && t < now; };
       return rows.map((r) => {

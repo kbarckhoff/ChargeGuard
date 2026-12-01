@@ -2,51 +2,63 @@ import { NextResponse } from "next/server";
 import { DEPARTMENTS } from "@/lib/greg-model";
 import { QUESTION_BY_ID, isAnswered } from "@/lib/setup-questions";
 import { logEvent } from "@/lib/engagement-data";
-import { lineStatusFrom, parseReturnedWorkbook, resolveWorkbookRows } from "@/lib/workbook-builder";
+import { ALL_DEPTS, lineStatusFrom, parseMarker, parseReturnedWorkbook, resolveWorkbookRows, type ParsedLine, type ParsedQuestion } from "@/lib/workbook-builder";
 import { engagementRequest, fail } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
+export const maxDuration = 60;
 
-// POST /api/workbooks/import  (multipart: file, auditId, department, apply?)
-// Reads a returned department workbook (the same xlsx we built) by its hidden
-// Row ID columns. A row whose id no longer exists (the analysis was re-run after
-// the workbook was built, so the findings got new ids) is matched by its hidden
-// Row Key (rule + charge code) against this engagement + department's current
-// findings. Without apply=1 it returns a preview; with apply=1 it writes:
+// POST /api/workbooks/import  (multipart: file, auditId, department?, apply?)
+// Reads a returned workbook: either one department's workbook (department must
+// match its marker) or the single client workbook (one tab per department;
+// department may be blank or "*"). Rows are matched by their hidden Row ID; a
+// row whose id no longer exists (the analysis was re-run after the workbook
+// was built) is matched by its hidden Row Key (rule + charge code) against this
+// engagement + department's current findings. Without apply=1 it returns a
+// preview; with apply=1 it writes:
 //   questions with an answer      -> client_status 'answered' + answer
 //   lines marked Done             -> client_status 'done'
 //   lines marked Won't change     -> client_status 'wont_change' + hospital_note
 //   Open Items answers            -> merged into audits.metadata.setup_facts
-// then sets the workbook to 'imported' and writes history events.
+// then sets each department's workbook to 'imported' and writes history events.
 export async function POST(request: Request) {
   const form = await request.formData().catch(() => null);
   if (!form) return fail("Upload the returned workbook file.");
   const auditId = String(form.get("auditId") || "");
-  const dept = String(form.get("department") || "");
+  const deptIn = String(form.get("department") || "");
   const apply = String(form.get("apply") || "") === "1";
   const file = form.get("file");
   const r = await engagementRequest(auditId, { write: apply });
   if (!r.ok) return r.res;
   const { admin, ctx } = r;
-  if (!(DEPARTMENTS as readonly string[]).includes(dept)) return fail("Unknown department");
+  if (deptIn && deptIn !== ALL_DEPTS && !(DEPARTMENTS as readonly string[]).includes(deptIn)) return fail("Unknown department");
   if (!file || typeof file === "string") return fail("Upload the returned workbook file.");
 
   let parsed;
-  try { parsed = parseReturnedWorkbook(Buffer.from(await (file as File).arrayBuffer())); }
-  catch { return fail("That file couldn't be read as an Excel workbook."); }
+  try { parsed = await parseReturnedWorkbook(new Uint8Array(await (file as File).arrayBuffer())); }
+  catch (e: any) { return fail(/xls file/i.test(e?.message || "") ? e.message : "That file couldn't be read as an Excel workbook (.xlsx)."); }
 
-  if (parsed.marker && parsed.marker.includes("|")) {
-    const [aid, d] = parsed.marker.split("|");
-    if (aid !== ctx.audit.id) return fail("This workbook was built for a different engagement.");
-    if (d !== dept) return fail(`This is the ${d} workbook, not ${dept}.`);
+  const mk = parseMarker(parsed.marker);
+  if (mk && mk.auditId !== ctx.audit.id) return fail("This workbook was built for a different engagement.");
+  const combined = mk ? mk.dept === ALL_DEPTS : !deptIn || deptIn === ALL_DEPTS;
+  if (!combined) {
+    const want = deptIn || mk?.dept || "";
+    if (mk && deptIn && mk.dept !== deptIn) return fail(mk.dept === ALL_DEPTS ? "This is the client workbook with every department. Use Import client workbook." : `This is the ${mk.dept} workbook, not ${deptIn}.`);
+    if (!(DEPARTMENTS as readonly string[]).includes(want)) return fail("Pick the department this workbook belongs to.");
+  } else if (deptIn && deptIn !== ALL_DEPTS) {
+    return fail("This is the client workbook with every department. Use Import client workbook.");
   }
   if (!parsed.questions.length && !parsed.lines.length && !parsed.openItems.length) {
-    return fail("No questions, lines or open items were found. Use the workbook Converge built for this department (the hidden Row ID column must stay in place).");
+    return fail("No questions, lines or open items were found. Use the workbook Converge built (the hidden Row ID column must stay in place).");
   }
 
-  // Only findings of this engagement and department, and never internal ones.
-  // Load the department's current findings, then match each returned row by
-  // Row ID first and by its stable Row Key second (see resolveWorkbookRows).
+  // Department of each returned row: its sheet (client workbook) or the workbook's department.
+  const single = combined ? null : (deptIn || mk!.dept);
+  const deptOf = (x: ParsedQuestion | ParsedLine) => single || x.dept || "";
+  const depts = [...new Set([...parsed.questions, ...parsed.lines].map(deptOf).filter(Boolean))];
+  if (combined && [...parsed.questions, ...parsed.lines].some((x) => !x.dept)) return fail("A department tab was renamed, so its rows can't be matched. Keep the tab names Converge wrote.");
+
+  // Current findings of this engagement (never internal ones; resolveWorkbookRows filters).
   const current: any[] = [];
   for (let off = 0; ; off += 1000) {
     const { data, error } = await admin.from("findings")
@@ -57,18 +69,19 @@ export async function POST(request: Request) {
     current.push(...data);
     if (data.length < 1000) break;
   }
-  const resolved = resolveWorkbookRows([...parsed.questions, ...parsed.lines], current, dept);
-  // Rewrite each returned row to the current finding id; drop unmatched rows.
+
   const seen = new Set<string>();
-  const remap = <T extends { id: string }>(xs: T[]): T[] => xs.flatMap((x) => {
-    const f = resolved.byRowId.get(x.id);
-    if (!f || seen.has(f.id)) return [];
-    seen.add(f.id);
-    return [{ ...x, id: f.id }];
-  });
-  const qRows = remap(parsed.questions);
-  const lRows = remap(parsed.lines);
-  const known = new Map<string, any>([...resolved.byRowId.values()].map((f) => [f.id, f]));
+  const qRows: ParsedQuestion[] = [], lRows: ParsedLine[] = [];
+  const known = new Map<string, any>();
+  let unknown = 0, matchedByKey = 0;
+  for (const d of depts) {
+    const qs = parsed.questions.filter((x) => deptOf(x) === d), ls = parsed.lines.filter((x) => deptOf(x) === d);
+    const resolved = resolveWorkbookRows([...qs, ...ls], current, d);
+    unknown += resolved.unknown.length; matchedByKey += resolved.byKey;
+    for (const f of resolved.byRowId.values()) known.set(f.id, f);
+    const remap = <T extends { id: string }>(xs: T[], out: T[]) => { for (const x of xs) { const f = resolved.byRowId.get(x.id); if (!f || seen.has(f.id)) continue; seen.add(f.id); out.push({ ...x, id: f.id }); } };
+    remap(qs, qRows); remap(ls, lRows);
+  }
 
   const answers = qRows.filter((q) => q.answer && q.answer !== (known.get(q.id).answer || ""));
   const blankQs = qRows.filter((q) => !q.answer);
@@ -82,13 +95,14 @@ export async function POST(request: Request) {
   }
   const facts = (ctx.audit.metadata?.setup_facts || {}) as Record<string, string>;
   const factAnswers = parsed.openItems.filter((o) => QUESTION_BY_ID[o.qid] && isAnswered(o.answer) && facts[o.qid] !== o.answer);
-  const unknown = resolved.unknown.length;
 
   const preview = {
     file: (file as File).name,
+    combined,
+    departments: depts,
     questions: { total: qRows.length, answered: answers.length, blank: blankQs.length },
     lines: { total: lRows.length, done: done.length, wontChange: wont.length },
-    matchedByKey: resolved.byKey,
+    matchedByKey,
     items: [
       ...answers.slice(0, 50).map((q) => ({ item: q.question, answer: q.answer, effect: "Finding moves to Answered for your review." })),
       ...blankQs.slice(0, 20).map((q) => ({ item: q.question, answer: "", effect: "Stays open; carried to the next version." })),
@@ -122,20 +136,23 @@ export async function POST(request: Request) {
     await admin.from("audits").update({ metadata: { ...meta, setup_facts: next } }).eq("id", ctx.audit.id);
   }
   const now = new Date().toISOString();
-  const { data: wbRow } = await admin.from("workbooks").select("id").eq("audit_id", ctx.audit.id).eq("department", dept).maybeSingle();
   const patch = { status: "imported", returned_at: now, imported_at: now, updated_at: now };
-  if (wbRow) await admin.from("workbooks").update(patch).eq("id", wbRow.id);
-  else await admin.from("workbooks").insert({ audit_id: ctx.audit.id, org_id: ctx.orgId, department: dept, ...patch });
+  for (const d of depts.length ? depts : single ? [single] : []) {
+    const { data: wbRow } = await admin.from("workbooks").select("id").eq("audit_id", ctx.audit.id).eq("department", d).maybeSingle();
+    if (wbRow) await admin.from("workbooks").update(patch).eq("id", wbRow.id);
+    else await admin.from("workbooks").insert({ audit_id: ctx.audit.id, org_id: ctx.orgId, department: d, ...patch });
+  }
 
   const detail = [
+    combined ? "Client workbook" : "",
     `${answers.length} answer${answers.length === 1 ? "" : "s"}`,
     `${done.length} line${done.length === 1 ? "" : "s"} Done`,
     `${wont.length} Won't change`,
     factAnswers.length ? `${factAnswers.length} setup answer${factAnswers.length === 1 ? "" : "s"}` : "",
   ].filter(Boolean).join(", ");
-  await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Imported workbook", dept, detail });
+  await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Imported workbook", dept: single, detail });
   if (factAnswers.length) {
-    await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Updated setup answers", dept,
+    await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Updated setup answers", dept: single,
       detail: `From the returned workbook: ${factAnswers.map((o) => `question ${QUESTION_BY_ID[o.qid].n}`).join(", ")}` });
   }
   return NextResponse.json({ ok: true, preview, applied: true });

@@ -3,17 +3,14 @@
 // Usage:  node scripts/build-device-crosswalk.mjs [path-to-workbook.xlsx]
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import * as XLSX from "xlsx";
+import { readSheets } from "./lib/sheet.mjs";
 
 const ROOT = process.cwd();
 const WB = process.argv[2] || join(ROOT, "data", "reference-workbooks", "CMS_Device_Procedure_Crosswalk_Reference.xlsx");
 const OUT = join(ROOT, "src", "lib", "device-crosswalk-data.json");
 
-const wb = XLSX.read(readFileSync(WB), { type: "buffer" });
-const sheet = (name) => {
-  const key = wb.SheetNames.find((s) => s.toLowerCase().includes(name));
-  return key ? XLSX.utils.sheet_to_json(wb.Sheets[key], { header: 1, raw: true, defval: "" }) : [];
-};
+const sheets = await readSheets(readFileSync(WB));
+const sheet = (name) => sheets.find((s) => s.name.toLowerCase().includes(name))?.rows ?? [];
 const cell = (r, i) => (r[i] == null ? "" : String(r[i]).trim());
 
 // Sheet "1. Proc→Device"

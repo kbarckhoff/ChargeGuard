@@ -1,31 +1,47 @@
-// ─── Client workbooks (xlsx) ────────────────────────────────
-// Builds and parses the department workbook Greg sends to the hospital
-// (Output Tabs, Part D) plus the Start Here, SOW draft and scoping sheets.
+// ─── Client workbooks (xlsx, exceljs) ────────────────────────
+// Builds and parses the workbook sent to the hospital (Output Tabs Part D,
+// Build Guide 6.1) plus the Start Here, SOW draft and scoping sheets.
 //
-// Department workbook sheets:
-//   Start Here    ranked actions (rank, action, owner, phase, net, confidence)
-//   <Department>  Questions block, then Lines to correct (fixed columns)
+// Client workbook (the default "Download client workbook"):
+//   Start Here    ranked actions (rank, action, owner, phase, net realizable $,
+//                 confidence); each owner cell links to that department's tab
+//   <Department>  one tab per owning department with at least one qualifying
+//                 finding: Questions block, then Lines to correct (fixed columns)
 //   Open Items    setup questions that block rules, with YOUR ANSWER
+// Department workbook: the same three kinds of sheet for one department, for
+// sending to that department alone. The importer accepts both.
+//
 // Every row a hospital edits carries a hidden "Row ID" column so answers and
 // line statuses round-trip to the exact finding (or setup question), plus a
 // hidden "Row Key" column with the finding's stable carry key (finding-carry's
 // carryKey: rule + charge code). A re-run deletes and re-inserts findings, so
 // the Row ID can go stale; the importer then matches the row by its key.
 //
+// Sheets are protected without a password (Review > Unprotect Sheet opens them).
+// Only YOUR ANSWER and Status cells are unlocked and shaded; Status is a
+// dropdown (Open / Done / Won't change / Question) that also accepts a reason
+// after Won't change ("Won't change: contract carve-out").
+//
 // Client files never carry rule numbers, status indicators, APCs, internal
 // fields (effort, days to cash, dependencies) or internal-only findings. Every
-// text cell we write goes through clientSafe(), and clientCheck() re-scans the
-// finished sheets; the build route refuses to hand out a file that fails it.
+// text cell we write goes through clientSafe(), and the violations list re-scans
+// what we wrote; the build route refuses to hand out a file that fails it.
 
-import * as XLSX from "xlsx";
-import { clientSafeText } from "./greg-model";
+import { clientSafeText, DEPARTMENTS } from "./greg-model";
 import { carryKey } from "./finding-carry";
 import { money, PHASES, type OppAction } from "./opportunity";
+import { ExcelJS, applyProps, readWorkbook, toBytes, type CellValue } from "./sheet";
 
 export const ROW_ID = "Row ID";
 export const ROW_KEY = "Row Key";
 export const Q_HEADERS = ["Priority", "Level", "Question", "Topic", "Why / what it unlocks", "Suggested answerer", "YOUR ANSWER", "Status", ROW_ID, ROW_KEY];
 export const L_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "What to change", "Gross $", "MC+MA $", "Status", ROW_ID, ROW_KEY];
+export const O_HEADERS = ["Question", "Why it matters", "YOUR ANSWER", ROW_ID];
+export const O_HEADERS_ALL = ["Question", "Why it matters", "For", "YOUR ANSWER", ROW_ID];
+export const START_HEADERS = ["Rank", "Action", "Owner", "Phase", "Net realizable $", "Recurring or one-time", "Confidence"];
+export const STATUS_CHOICES = ["Open", "Done", "Won't change", "Question"];
+/** Marker department for the single client workbook (all departments). */
+export const ALL_DEPTS = "*";
 
 // ── Stable row key ──────────────────────────────────────────
 // The carry key holds the internal rule id, which a client file must never show
@@ -43,8 +59,6 @@ export function decodeRowKey(cellValue: string | null | undefined): string | nul
 export function rowKeyFor(f: { rule_id?: string | null; charge_item_id?: string | null; charge_code?: string | null; basis?: string | null; title?: string | null }): string {
   return encodeRowKey(carryKey(f));
 }
-export const O_HEADERS = ["Question", "Why it matters", "YOUR ANSWER", ROW_ID];
-export const START_HEADERS = ["Rank", "Action", "Owner", "Phase", "Net per year", "Confidence"];
 
 // ── Client-safe text ────────────────────────────────────────
 const VIOLATION = /(^|[^A-Za-z0-9&])#\s?\d+[A-Za-z]?\b|\b(?:CC|HY)-\d+\b|\bSI\s*=|\bstatus indicator|\bAPCs?\b|\bC-APC\b|\brule\s+\d/i;
@@ -52,6 +66,17 @@ const VIOLATION = /(^|[^A-Za-z0-9&])#\s?\d+[A-Za-z]?\b|\b(?:CC|HY)-\d+\b|\bSI\s*
 /** Plain client text: rule refs, status indicators and APCs removed. */
 export function clientSafe(s: string | null | undefined): string {
   return clientSafeText(s);
+}
+
+/**
+ * "Why it matters" for an open item, client-safe. Some setup questions explain
+ * themselves only by rule reference ("Needed for CC-1 and CC-6."), which leaves
+ * nothing once the references are removed; those get a plain sentence.
+ */
+export function openItemWhy(why: string | null | undefined): string {
+  const t = clientSafe(why).replace(/[\s,;:]+(and|or|for|of)?[\s.]*$/i, "").trim();
+  if (t.length < 25 || /^needed for\b/i.test(t)) return "Some checks can't run until this is answered. Without it they are left out rather than guessed.";
+  return /[.!?]$/.test(t) ? t : `${t}.`;
 }
 
 /** Does a string still carry anything a client file must not show? */
@@ -63,10 +88,9 @@ export function hasClientViolation(s: unknown): boolean {
 export function sheetName(dept: string): string {
   return dept.replace(/[\\/?*[\]:]/g, "-").replace(/\s+-\s+|-/g, " - ").replace(/\s{2,}/g, " ").slice(0, 31).trim();
 }
-
-function widths(ws: XLSX.WorkSheet, cols: number[], hiddenIdx?: number | number[]) {
-  const hidden = new Set(Array.isArray(hiddenIdx) ? hiddenIdx : hiddenIdx == null ? [] : [hiddenIdx]);
-  ws["!cols"] = cols.map((wch, i) => (hidden.has(i) ? { wch: 2, hidden: true } : { wch }));
+/** Department for a sheet name written by sheetName(), or null. */
+export function deptForSheet(name: string): string | null {
+  return (DEPARTMENTS as readonly string[]).find((d) => sheetName(d) === name) || null;
 }
 
 // ── Inputs ──────────────────────────────────────────────────
@@ -94,7 +118,15 @@ export interface WbLine {
   status: string;        // "" | Done | Won't change: note
   key?: string;          // encoded stable key (rowKeyFor)
 }
-export interface WbOpenItem { qid: string; question: string; why: string; answer: string }
+export interface WbOpenItem { qid: string; question: string; why: string; answer: string; dept?: string }
+
+/** Title block shown at the top of every client sheet. */
+export interface WbMeta {
+  clientName: string;
+  engagement?: string;   // e.g. "Phase 0 · Full Diagnostic"
+  preparedOn?: string;   // YYYY-MM-DD (defaults to today)
+  dataPeriod?: string;   // e.g. "Jan 2025 to Dec 2025"
+}
 
 export function levelLabel(level: string | null | undefined): string {
   if (level === "gate") return "GATE";
@@ -111,25 +143,243 @@ export function priorityFor(level: string | null | undefined, net: number): "Hig
   return "Low";
 }
 
-function startHereSheet(actions: OppAction[], intro: string): XLSX.WorkSheet {
-  const aoa: (string | number)[][] = [
-    ["Start Here"],
-    [intro],
-    [],
-    START_HEADERS,
-    ...actions.map((a, i) => [
-      i + 1, clientSafe(a.text), a.owner, `Phase ${a.phase}`,
-      a.net > 0 ? Math.round(a.net) : "", a.confidence,
-    ]),
+// ── Styling ─────────────────────────────────────────────────
+const NAVY = "FF1F3864";
+const INK = "FF0F172A";
+const MUTED = "FF64748B";
+const RULE = "FFD5DBE5";
+const HEAD_FILL = "FFE9EEF5";
+const INPUT_FILL = "FFFFF4D6";
+const BAND_FILL = "FFF7F9FC";
+export const MONEY_FMT = '"$"#,##0';
+const thin = { style: "thin" as const, color: { argb: RULE } };
+const BORDER = { top: thin, bottom: thin, left: thin, right: thin };
+
+type WS = ExcelJS.Worksheet;
+
+function setWidths(ws: WS, widths: number[], hidden: number[] = []) {
+  widths.forEach((w, i) => {
+    const col = ws.getColumn(i + 1);
+    col.width = w;
+    if (hidden.includes(i)) col.hidden = true;
+  });
+}
+
+/** Title block: title, then Client / Engagement / Prepared / Data period. Returns the next free row. */
+function titleBlock(ws: WS, title: string, meta: WbMeta, span: number): number {
+  const t = ws.getCell(1, 1);
+  t.value = title;
+  t.font = { bold: true, size: 16, color: { argb: NAVY } };
+  ws.getRow(1).height = 24;
+  const rows: [string, string][] = [
+    ["Client", meta.clientName || ""],
+    ["Engagement", meta.engagement || ""],
+    ["Prepared", meta.preparedOn || new Date().toISOString().slice(0, 10)],
+    ["Data period", meta.dataPeriod || "Not set"],
   ];
-  if (!actions.length) aoa.push(["", "No actions yet."]);
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  widths(ws, [6, 70, 26, 10, 14, 12]);
+  rows.forEach(([k, v], i) => {
+    const r = 2 + i;
+    const a = ws.getCell(r, 1), b = ws.getCell(r, 2);
+    a.value = k; a.font = { size: 10, color: { argb: MUTED } };
+    b.value = clientSafe(v); b.font = { size: 10, color: { argb: INK } };
+    if (span > 2) ws.mergeCells(r, 2, r, Math.min(span, 4));
+  });
+  return 2 + rows.length + 1; // one blank row
+}
+
+function note(ws: WS, r: number, text: string, span: number, height = 30) {
+  const c = ws.getCell(r, 1);
+  c.value = text;
+  c.font = { size: 10, color: { argb: INK } };
+  c.alignment = { wrapText: true, vertical: "top" };
+  ws.mergeCells(r, 1, r, span);
+  ws.getRow(r).height = height;
+}
+
+function sectionLabel(ws: WS, r: number, text: string) {
+  const c = ws.getCell(r, 1);
+  c.value = text;
+  c.font = { bold: true, size: 12, color: { argb: NAVY } };
+}
+
+function headerRow(ws: WS, r: number, headers: string[]) {
+  const row = ws.getRow(r);
+  headers.forEach((h, i) => {
+    const c = row.getCell(i + 1);
+    c.value = h;
+    c.font = { bold: true, color: { argb: NAVY }, size: 10 };
+    c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEAD_FILL } };
+    c.border = BORDER;
+    c.alignment = { vertical: "middle", wrapText: true };
+  });
+  row.height = 20;
+}
+
+function bodyCell(c: ExcelJS.Cell, opts: { money?: boolean; wrap?: boolean; band?: boolean } = {}) {
+  c.border = BORDER;
+  c.font = { size: 10, color: { argb: INK } };
+  c.alignment = { vertical: "top", wrapText: opts.wrap !== false };
+  if (opts.money) c.numFmt = MONEY_FMT;
+  if (opts.band) c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: BAND_FILL } };
+}
+
+/** YOUR ANSWER / Status: unlocked, shaded. */
+function inputCell(c: ExcelJS.Cell) {
+  c.protection = { locked: false };
+  c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: INPUT_FILL } };
+  c.border = BORDER;
+  c.font = { size: 10, color: { argb: INK } };
+  c.alignment = { vertical: "top", wrapText: true };
+}
+
+function statusDropdown(c: ExcelJS.Cell) {
+  c.dataValidation = {
+    type: "list",
+    allowBlank: true,
+    formulae: [`"${STATUS_CHOICES.join(",")}"`],
+    showInputMessage: true,
+    promptTitle: "Status",
+    prompt: "Pick a status. For Won't change, add the reason after a colon.",
+    showErrorMessage: true,
+    errorStyle: "information",
+    errorTitle: "Status",
+    error: "Use Open, Done, Won't change or Question. A reason after Won't change is fine, for example: Won't change: contract carve-out.",
+  };
+}
+
+async function protect(ws: WS) {
+  // Print: landscape, one page wide.
+  ws.pageSetup = { ...ws.pageSetup, orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 } };
+  // No password: the hospital can unprotect if it must. Selecting, resizing
+  // and filtering stay allowed; structure and locked cells don't change.
+  await ws.protect("", { selectLockedCells: true, selectUnlockedCells: true, formatColumns: false, formatRows: true, autoFilter: true, sort: false });
+}
+
+// ── Start Here ──────────────────────────────────────────────
+const startText = (a: OppAction) => clientSafe(a.text);
+
+function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], intro: string, linkTo: Map<string, string>) {
+  const ws = wb.addWorksheet("Start Here", { properties: { tabColor: { argb: NAVY } } });
+  setWidths(ws, [12, 70, 28, 12, 18, 16, 13]);
+  let r = titleBlock(ws, "Start Here", meta, START_HEADERS.length);
+  const rec = actions.filter((a) => a.cadence !== "one_time"), one = actions.filter((a) => a.cadence === "one_time");
+  const sum = (xs: OppAction[], k: "net" | "low" | "high") => xs.reduce((s, a) => s + a[k], 0);
+  note(ws, r, intro, START_HEADERS.length, 32); r++;
+  // Headline: recurring and one-time are never added together.
+  const kpis: [string, number, string][] = [
+    ["Net recurring per year (expected)", sum(rec, "net"), `Range ${money(sum(rec, "low"))} to ${money(sum(rec, "high"))}`],
+    ["Net one-time", sum(one, "net"), one.length ? `Range ${money(sum(one, "low"))} to ${money(sum(one, "high"))}` : ""],
+  ];
+  for (const [k, v, band] of kpis) {
+    const a = ws.getCell(r, 2), b = ws.getCell(r, 5), c = ws.getCell(r, 3);
+    a.value = k; a.font = { bold: true, size: 10, color: { argb: INK } };
+    b.value = Math.round(v); b.numFmt = MONEY_FMT; b.font = { bold: true, size: 11, color: { argb: NAVY } };
+    c.value = band; c.font = { size: 10, color: { argb: MUTED } };
+    r++;
+  }
+  r++;
+  const hdr = r;
+  headerRow(ws, hdr, START_HEADERS);
+  r++;
+  actions.forEach((a, i) => {
+    const row = ws.getRow(r);
+    const tab = linkTo.get(a.owner);
+    const vals: CellValue[] = [i + 1, startText(a), a.owner, `Phase ${a.phase}`, a.net > 0 ? Math.round(a.net) : null, a.cadence === "one_time" ? "One-time" : "Recurring", a.confidence];
+    vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { money: j === 4, band: i % 2 === 1 }); });
+    if (tab) {
+      const c = row.getCell(3);
+      c.value = { formula: `HYPERLINK("#'${tab.replace(/'/g, "''")}'!A1","${a.owner.replace(/"/g, '""')}")`, result: a.owner } as any;
+      c.font = { size: 10, color: { argb: "FF197FF9" }, underline: true };
+    }
+    r++;
+  });
+  if (!actions.length) { ws.getCell(r, 2).value = "No actions yet."; r++; }
+  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
+  return ws;
+}
+
+// ── Department tab ──────────────────────────────────────────
+interface Written { questions: number; lines: number }
+
+function addDepartmentSheet(wb: ExcelJS.Workbook, meta: WbMeta, department: string, questions: WbQuestion[], lines: WbLine[], violations: string[]): Written {
+  const ws = wb.addWorksheet(sheetName(department));
+  setWidths(ws, [13, 13, 52, 24, 44, 22, 36, 20, 4, 4], [8, 9]);
+  const span = 8;
+  let r = titleBlock(ws, department, meta, span);
+  note(ws, r, "Please answer the questions in the YOUR ANSWER column, set each line's Status, and send this file back. For a line you won't change, pick Won't change and add the reason after a colon, for example: Won't change: contract carve-out. Only the shaded cells can be edited.", span, 44);
+  r += 2;
+
+  const firstHeader = r + 1;
+  sectionLabel(ws, r, "Questions"); r++;
+  headerRow(ws, r, Q_HEADERS); r++;
+  questions.forEach((q, i) => {
+    const row = ws.getRow(r);
+    const text = [q.priority, q.level, clientSafe(q.question), clientSafe(q.topic), clientSafe(q.why), clientSafe(q.answerer)];
+    text.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v; bodyCell(c, { band: i % 2 === 1 }); if (hasClientViolation(v)) violations.push(v); });
+    const ans = row.getCell(7); ans.value = q.answer || null; inputCell(ans);
+    const st = row.getCell(8); st.value = q.status === "Answered" ? "Done" : (q.status || "Open"); inputCell(st); statusDropdown(st);
+    row.getCell(9).value = q.id; row.getCell(10).value = q.key || "";
+    r++;
+  });
+  if (!questions.length) { ws.getCell(r, 3).value = "No questions for this department."; ws.getCell(r, 3).font = { italic: true, size: 10, color: { argb: MUTED } }; r++; }
+  r++; // blank row ends the block
+
+  const linesHeader = r + 1;
+  sectionLabel(ws, r, "Lines to correct"); r++;
+  headerRow(ws, r, L_HEADERS); r++;
+  lines.forEach((l, i) => {
+    const row = ws.getRow(r);
+    // CDM code, HCPCS and description are the hospital's own data: written as text, not scanned.
+    const vals: CellValue[] = [l.cdmCode, l.hcpcs, l.description, clientSafe(l.issue), clientSafe(l.change), l.gross ?? null, l.mcma ?? null];
+    vals.forEach((v, j) => {
+      const c = row.getCell(j + 1); c.value = v as any;
+      bodyCell(c, { money: j === 5 || j === 6, band: i % 2 === 1 });
+      if (j <= 1) c.numFmt = "@";
+      if (j >= 3 && j <= 4 && hasClientViolation(v)) violations.push(String(v));
+    });
+    const st = row.getCell(8); st.value = l.status || "Open"; inputCell(st); statusDropdown(st);
+    row.getCell(9).value = l.id; row.getCell(10).value = l.key || "";
+    r++;
+  });
+  if (!lines.length) { ws.getCell(r, 3).value = "No lines to correct for this department."; ws.getCell(r, 3).font = { italic: true, size: 10, color: { argb: MUTED } }; r++; }
+
+  // Freeze the column header when only one block has rows; with both, keep the title in view.
+  const split = !lines.length ? firstHeader : !questions.length ? linesHeader : 1;
+  ws.views = [{ state: "frozen", ySplit: split, xSplit: 0 }];
+  return { questions: questions.length, lines: lines.length };
+}
+
+// ── Open Items ──────────────────────────────────────────────
+function addOpenItems(wb: ExcelJS.Workbook, meta: WbMeta, items: WbOpenItem[], withDept: boolean, violations: string[]) {
+  const ws = wb.addWorksheet("Open Items");
+  const headers = withDept ? O_HEADERS_ALL : O_HEADERS;
+  setWidths(ws, withDept ? [60, 60, 26, 40, 4] : [60, 60, 40, 4], [headers.length - 1]);
+  let r = titleBlock(ws, "Open Items", meta, headers.length - 1);
+  note(ws, r, "Checks we couldn't finish until these are answered. An unanswered question is shown here, never as a silent wrong number. Please answer in the shaded column.", headers.length - 1, 30);
+  r += 2;
+  const hdr = r;
+  headerRow(ws, r, headers); r++;
+  items.forEach((x, i) => {
+    const row = ws.getRow(r);
+    const vals = withDept ? [clientSafe(x.question), openItemWhy(x.why), x.dept || ""] : [clientSafe(x.question), openItemWhy(x.why)];
+    vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v; bodyCell(c, { band: i % 2 === 1 }); if (hasClientViolation(v)) violations.push(v); });
+    const ans = row.getCell(vals.length + 1); ans.value = x.answer || null; inputCell(ans);
+    row.getCell(vals.length + 2).value = x.qid;
+    r++;
+  });
+  if (!items.length) { ws.getCell(r, 1).value = withDept ? "No open items." : "No open items for this department."; ws.getCell(r, 1).font = { italic: true, size: 10, color: { argb: MUTED } }; }
+  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
   return ws;
 }
 
 // ── Builders ────────────────────────────────────────────────
-export function buildDepartmentWorkbook(args: {
+function metaOf(args: { clientName: string; meta?: Partial<WbMeta> }): WbMeta {
+  return { clientName: args.clientName, ...(args.meta || {}) } as WbMeta;
+}
+
+export interface BuiltFile { buffer: Buffer; violations: string[] }
+
+export async function buildDepartmentWorkbook(args: {
   clientName: string;
   department: string;
   version: number;
@@ -138,131 +388,134 @@ export function buildDepartmentWorkbook(args: {
   questions: WbQuestion[];
   lines: WbLine[];
   openItems: WbOpenItem[];
-}): { buffer: Buffer; violations: string[] } {
-  const wb = XLSX.utils.book_new();
-  wb.Props = { Title: `${args.department} workbook`, Subject: args.marker, Company: args.clientName, Comments: `Version ${args.version}` };
-
-  XLSX.utils.book_append_sheet(wb, startHereSheet(args.actions,
-    `What to fix first, who owns it and what it is worth. Your department's questions and lines are on the ${sheetName(args.department)} tab.`), "Start Here");
-
-  const d: (string | number)[][] = [
-    [args.department],
-    ["Please answer the questions in the YOUR ANSWER column, mark each line's status, and send this file back. For a line you won't change, write Won't change and the reason in Status, for example: Won't change: contract carve-out."],
-    [],
-    ["Questions"],
-    Q_HEADERS,
-  ];
-  for (const q of args.questions) d.push([q.priority, q.level, clientSafe(q.question), clientSafe(q.topic), clientSafe(q.why), q.answerer, q.answer, q.status, q.id, q.key || ""]);
-  if (!args.questions.length) d.push(["", "", "No questions for this department."]);
-  d.push([], ["Lines to correct"], L_HEADERS);
-  for (const l of args.lines) d.push([l.cdmCode, l.hcpcs, l.description, clientSafe(l.issue), clientSafe(l.change), l.gross ?? "", l.mcma ?? "", l.status, l.id, l.key || ""]);
-  if (!args.lines.length) d.push(["", "", "No lines to correct for this department."]);
-  const ws = XLSX.utils.aoa_to_sheet(d);
-  widths(ws, [12, 12, 52, 22, 44, 22, 36, 18, 0, 0], [8, 9]);
-  XLSX.utils.book_append_sheet(wb, ws, sheetName(args.department));
-
-  const o: string[][] = [
-    ["Open Items"],
-    ["Checks we couldn't finish until these are answered. An unanswered question is shown here, never as a silent wrong number."],
-    [],
-    O_HEADERS,
-    ...args.openItems.map((x) => [clientSafe(x.question), clientSafe(x.why), x.answer, x.qid]),
-  ];
-  if (!args.openItems.length) o.push(["No open items for this department."]);
-  const wo = XLSX.utils.aoa_to_sheet(o);
-  widths(wo, [60, 60, 36, 0], 3);
-  XLSX.utils.book_append_sheet(wb, wo, "Open Items");
-
-  // Client-output check on every text cell we wrote (the hospital's own CDM
-  // description and codes are their data, so those columns are skipped).
+  meta?: Partial<WbMeta>;
+}): Promise<BuiltFile> {
+  const meta = metaOf(args);
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: `${args.department} workbook`, subject: args.marker, company: args.clientName, comments: `Version ${args.version}` });
   const violations: string[] = [];
-  const scan = (rows: (string | number)[][], skipCols: number[] = []) => {
-    for (const r of rows) r.forEach((v, i) => { if (!skipCols.includes(i) && hasClientViolation(v)) violations.push(String(v)); });
-  };
-  // Department sheet: in the lines block skip CDM code, HCPCS and description.
-  let inLines = false;
-  for (const r of d) {
-    if (r[0] === "Lines to correct") { inLines = true; continue; }
-    if (r === Q_HEADERS || r === L_HEADERS) continue;
-    r.forEach((v, i) => {
-      if (i === 8 || i === 9) return;
-      if (inLines && i <= 2) return;
-      if (hasClientViolation(v)) violations.push(String(v));
-    });
-  }
-  scan(o.slice(4), [3]);
-  for (const a of args.actions) if (hasClientViolation(clientSafe(a.text))) violations.push(a.text);
-
-  const buffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
-  return { buffer, violations };
+  const tab = sheetName(args.department);
+  const sh = addStartHere(wb, meta, args.actions,
+    `What to fix first, who owns it and what it is worth. Your department's questions and lines are on the ${tab} tab.`, new Map([[args.department, tab]]));
+  addDepartmentSheet(wb, meta, args.department, args.questions, args.lines, violations);
+  addOpenItems(wb, meta, args.openItems, false, violations);
+  for (const a of args.actions) if (hasClientViolation(startText(a))) violations.push(a.text);
+  for (const ws of wb.worksheets) await protect(ws);
+  void sh;
+  return { buffer: Buffer.from(await toBytes(wb)), violations };
 }
 
-export function buildStartHereWorkbook(clientName: string, actions: OppAction[]): { buffer: Buffer; violations: string[] } {
-  const wb = XLSX.utils.book_new();
-  wb.Props = { Title: "Start Here", Company: clientName };
-  XLSX.utils.book_append_sheet(wb, startHereSheet(actions, `${clientName}: what to fix first, who owns it and what it is worth.`), "Start Here");
-  const violations = actions.map((a) => clientSafe(a.text)).filter(hasClientViolation);
-  return { buffer: XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer, violations };
+/**
+ * The single client workbook: Start Here + one tab per department that has at
+ * least one qualifying finding + Open Items. Marker "auditId|*".
+ */
+export async function buildClientWorkbook(args: {
+  clientName: string;
+  marker: string;           // "auditId|*"
+  version?: number;
+  actions: OppAction[];
+  departments: { department: string; questions: WbQuestion[]; lines: WbLine[] }[];
+  openItems: WbOpenItem[];  // each with dept
+  meta?: Partial<WbMeta>;
+}): Promise<BuiltFile & { tabs: string[] }> {
+  const meta = metaOf(args);
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: "Client workbook", subject: args.marker, company: args.clientName, comments: `Version ${args.version || 1}` });
+  const violations: string[] = [];
+  const depts = args.departments.filter((d) => d.questions.length || d.lines.length);
+  const links = new Map(depts.map((d) => [d.department, sheetName(d.department)]));
+  addStartHere(wb, meta, args.actions,
+    `${args.clientName}: what to fix first, who owns it and what it is worth. Click an owner to go to that department's tab, where its questions and correction lines sit.`, links);
+  for (const d of depts) addDepartmentSheet(wb, meta, d.department, d.questions, d.lines, violations);
+  addOpenItems(wb, meta, args.openItems, true, violations);
+  for (const a of args.actions) if (hasClientViolation(startText(a))) violations.push(a.text);
+  for (const ws of wb.worksheets) await protect(ws);
+  return { buffer: Buffer.from(await toBytes(wb)), violations, tabs: wb.worksheets.map((w) => w.name) };
+}
+
+export async function buildStartHereWorkbook(clientName: string, actions: OppAction[], meta?: Partial<WbMeta>): Promise<BuiltFile> {
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: "Start Here", company: clientName });
+  addStartHere(wb, { clientName, ...(meta || {}) } as WbMeta, actions, `${clientName}: what to fix first, who owns it and what it is worth.`, new Map());
+  await protect(wb.worksheets[0]);
+  const violations = actions.map(startText).filter(hasClientViolation);
+  return { buffer: Buffer.from(await toBytes(wb)), violations };
+}
+
+function simpleSheet(wb: ExcelJS.Workbook, name: string, title: string, subtitle: string, headers: string[], rows: CellValue[][], widths: number[], moneyCols: number[] = []) {
+  const ws = wb.addWorksheet(name.slice(0, 31));
+  setWidths(ws, widths);
+  const t = ws.getCell(1, 1); t.value = title; t.font = { bold: true, size: 14, color: { argb: NAVY } };
+  const s = ws.getCell(2, 1); s.value = subtitle; s.font = { size: 10, color: { argb: MUTED } };
+  return { ws, next: 4, headers, rows, moneyCols };
+}
+
+function table(ws: WS, r: number, headers: string[], rows: CellValue[][], moneyCols: number[] = []): number {
+  headerRow(ws, r, headers);
+  const hdr = r;
+  r++;
+  rows.forEach((vals, i) => {
+    const row = ws.getRow(r);
+    vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { money: moneyCols.includes(j), band: i % 2 === 1 }); });
+    r++;
+  });
+  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
+  return r;
 }
 
 /** SOW draft for one phase: client-safe (no effort or dependencies). */
-export function buildSowWorkbook(clientName: string, phase: number, actions: OppAction[]): Buffer {
+export async function buildSowWorkbook(clientName: string, phase: number, actions: OppAction[], meta?: Partial<WbMeta>): Promise<Buffer> {
   const p = PHASES.find((x) => x.p === phase) || PHASES[0];
   const net = actions.filter((a) => a.cadence === "recurring").reduce((s, a) => s + a.net, 0);
   const one = actions.filter((a) => a.cadence === "one_time").reduce((s, a) => s + a.net, 0);
-  const aoa: (string | number)[][] = [
-    [`Statement of work (draft): Phase ${p.p}, ${p.name}`],
-    [clientName],
-    [],
-    ["Scope", p.desc],
-    ["Timeline", p.when],
-    ["Net recurring per year (expected case)", Math.round(net)],
-    ["Net one-time", Math.round(one)],
-    ["Actions", actions.length],
-    [],
-    ["Action", "Owner", "Cadence", "Net", "Confidence"],
-    ...actions.map((a) => [clientSafe(a.text), a.owner, a.cadence === "one_time" ? "One-time" : "Recurring", a.net > 0 ? Math.round(a.net) : "", a.confidence]),
-  ];
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{ wch: 70 }, { wch: 26 }, { wch: 12 }, { wch: 14 }, { wch: 12 }];
-  XLSX.utils.book_append_sheet(wb, ws, `Phase ${p.p} SOW`);
-  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: `Phase ${p.p} statement of work (draft)`, company: clientName });
+  const ws = wb.addWorksheet(`Phase ${p.p} SOW`);
+  setWidths(ws, [70, 28, 14, 16, 13]);
+  let r = titleBlock(ws, `Statement of work (draft): Phase ${p.p}, ${p.name}`, { clientName, ...(meta || {}) } as WbMeta, 5);
+  const facts: [string, CellValue][] = [["Scope", p.desc], ["Timeline", p.when], ["Net recurring per year (expected case)", Math.round(net)], ["Net one-time", Math.round(one)], ["Actions", actions.length]];
+  for (const [k, v] of facts) {
+    const a = ws.getCell(r, 1), b = ws.getCell(r, 2);
+    a.value = k; a.font = { bold: true, size: 10 };
+    b.value = v as any; if (typeof v === "number" && k.startsWith("Net")) b.numFmt = MONEY_FMT;
+    r++;
+  }
+  r++;
+  table(ws, r, ["Action", "Owner", "Cadence", "Net", "Confidence"],
+    actions.map((a) => [clientSafe(a.text), a.owner, a.cadence === "one_time" ? "One-time" : "Recurring", a.net > 0 ? Math.round(a.net) : null, a.confidence]), [3]);
+  return Buffer.from(await toBytes(wb));
 }
 
 /** Internal scoping sheet: adds effort, days to cash and dependencies. Never sent to the client. */
-export function buildScopingWorkbook(clientName: string, phase: number, actions: OppAction[]): Buffer {
+export async function buildScopingWorkbook(clientName: string, phase: number, actions: OppAction[]): Promise<Buffer> {
   const p = PHASES.find((x) => x.p === phase) || PHASES[0];
-  const aoa: (string | number)[][] = [
-    [`Internal scoping sheet: Phase ${p.p}, ${p.name}`],
-    [`${clientName}. Internal only: never send this file to the client.`],
-    [],
-    ["Action", "Owner", "Cadence", "Net", "Confidence", "Findings", "Effort", "Days to cash", "Dependencies"],
-    ...actions.map((a) => [a.text, a.owner, a.cadence === "one_time" ? "One-time" : "Recurring", a.net > 0 ? Math.round(a.net) : "", a.confidence, a.findings,
-      a.override.effort || "", a.override.days || "", a.override.deps || ""]),
-  ];
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [{ wch: 70 }, { wch: 26 }, { wch: 12 }, { wch: 12 }, { wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 50 }];
-  XLSX.utils.book_append_sheet(wb, ws, `Phase ${p.p} scoping`);
-  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: `Phase ${p.p} scoping (internal)`, company: clientName });
+  const { ws } = simpleSheet(wb, `Phase ${p.p} scoping`, `Internal scoping sheet: Phase ${p.p}, ${p.name}`, `${clientName}. Internal only: never send this file to the client.`, [], [], [70, 26, 12, 12, 12, 10, 10, 12, 50]);
+  table(ws, 4, ["Action", "Owner", "Cadence", "Net", "Confidence", "Findings", "Effort", "Days to cash", "Dependencies"],
+    actions.map((a) => [a.text, a.owner, a.cadence === "one_time" ? "One-time" : "Recurring", a.net > 0 ? Math.round(a.net) : null, a.confidence, a.findings,
+      a.override.effort || "", a.override.days || "", a.override.deps || ""]), [3]);
+  return Buffer.from(await toBytes(wb));
 }
 
-export function aoaWorkbook(sheet: string, aoa: (string | number | null)[][], cols?: number[]): Buffer {
-  const wb = XLSX.utils.book_new();
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  if (cols) ws["!cols"] = cols.map((wch) => ({ wch }));
-  XLSX.utils.book_append_sheet(wb, ws, sheet.slice(0, 31));
-  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) as Buffer;
+/** One plain sheet with a styled, frozen header row. */
+export async function aoaWorkbook(sheet: string, aoa: (string | number | null)[][], cols?: number[]): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  applyProps(wb, { title: sheet });
+  const ws = wb.addWorksheet(sheet.slice(0, 31));
+  if (cols) setWidths(ws, cols);
+  if (aoa.length) table(ws, 1, aoa[0].map((v) => String(v ?? "")), aoa.slice(1));
+  return Buffer.from(await toBytes(wb));
 }
 
 // ── Parse a returned workbook ───────────────────────────────
-export interface ParsedQuestion { id: string; key: string | null; question: string; answer: string; status: string }
-export interface ParsedLine { id: string; key: string | null; cdmCode: string; description: string; status: string }
+export interface ParsedQuestion { id: string; key: string | null; question: string; answer: string; status: string; sheet: string; dept: string | null }
+export interface ParsedLine { id: string; key: string | null; cdmCode: string; description: string; status: string; sheet: string; dept: string | null }
 export interface ParsedOpenItem { qid: string; question: string; answer: string }
 export interface ParsedWorkbook {
   marker: string | null;
-  sheet: string | null;
+  sheet: string | null;           // first department sheet found
+  sheets: string[];               // every department sheet found
   questions: ParsedQuestion[];
   lines: ParsedLine[];
   openItems: ParsedOpenItem[];
@@ -283,32 +536,36 @@ function block(rows: unknown[][], headerAt: number): { header: string[]; rows: u
   return { header, rows: out };
 }
 
-export function parseReturnedWorkbook(buf: ArrayBuffer | Buffer): ParsedWorkbook {
-  const wb = XLSX.read(buf, { type: "buffer" });
-  const res: ParsedWorkbook = { marker: (wb.Props?.Subject as string) || null, sheet: null, questions: [], lines: [], openItems: [] };
-  for (const name of wb.SheetNames) {
-    const rows = XLSX.utils.sheet_to_json<unknown[]>(wb.Sheets[name], { header: 1, defval: "", raw: false });
+/** Read a returned client or department workbook (async: exceljs). */
+export async function parseReturnedWorkbook(buf: ArrayBuffer | Uint8Array): Promise<ParsedWorkbook> {
+  const wb = await readWorkbook(buf);
+  const res: ParsedWorkbook = { marker: wb.props.subject || null, sheet: null, sheets: [], questions: [], lines: [], openItems: [] };
+  const mark = (name: string) => { if (!res.sheets.includes(name)) res.sheets.push(name); res.sheet = res.sheet || name; };
+  for (const name of wb.sheetNames) {
+    const rows = wb.sheets[name].text as unknown[][];
+    // A department sheet's title cell (A1) holds the department name.
+    const dept = deptForSheet(name) || ((DEPARTMENTS as readonly string[]).includes(cell(rows[0]?.[0])) ? cell(rows[0][0]) : null);
     for (let i = 0; i < rows.length; i++) {
       const h = (rows[i] || []).map(norm);
       const idCol = h.indexOf(ROW_ID.toLowerCase());
       if (idCol < 0) continue;
       if (h.includes("priority") && h.includes("your answer")) {
-        res.sheet = name;
+        mark(name);
         const b = block(rows, i);
         const c = (k: string) => b.header.indexOf(k);
         for (const r of b.rows) {
           const id = cell(r[idCol]);
           if (!id) continue;
-          res.questions.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), question: cell(r[c("question")]), answer: cell(r[c("your answer")]), status: cell(r[c("status")]) });
+          res.questions.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), question: cell(r[c("question")]), answer: cell(r[c("your answer")]), status: cell(r[c("status")]), sheet: name, dept });
         }
       } else if (h.includes("what to change")) {
-        res.sheet = res.sheet || name;
+        mark(name);
         const b = block(rows, i);
         const c = (k: string) => b.header.indexOf(k);
         for (const r of b.rows) {
           const id = cell(r[idCol]);
           if (!id) continue;
-          res.lines.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]) });
+          res.lines.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]), sheet: name, dept });
         }
       } else if (h.includes("why it matters") && h.includes("your answer")) {
         const b = block(rows, i);
@@ -322,6 +579,13 @@ export function parseReturnedWorkbook(buf: ArrayBuffer | Buffer): ParsedWorkbook
     }
   }
   return res;
+}
+
+/** Marker "auditId|department" (department workbook) or "auditId|*" (client workbook). */
+export function parseMarker(marker: string | null): { auditId: string; dept: string } | null {
+  if (!marker || !marker.includes("|")) return null;
+  const i = marker.indexOf("|");
+  return { auditId: marker.slice(0, i), dept: marker.slice(i + 1) };
 }
 
 // ── Resolve returned rows to the current findings ───────────
@@ -366,7 +630,7 @@ export function resolveWorkbookRows<T extends ResolvableFinding>(
   return { byRowId: out, byKey: viaKey, unknown };
 }
 
-/** Interpret a line Status cell: Done, Won't change (with the reason after it), or nothing. */
+/** Interpret a line Status cell: Done, Won't change (with the reason after it), or nothing (Open, Question, blank). */
 export function lineStatusFrom(s: string): { status: "done" | "wont_change" | null; note: string } {
   const t = s.trim();
   if (/^done\b/i.test(t)) return { status: "done", note: "" };

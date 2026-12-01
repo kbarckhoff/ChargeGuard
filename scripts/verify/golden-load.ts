@@ -3,8 +3,8 @@
 import * as fs from "fs";
 import * as path from "path";
 import Papa from "papaparse";
-import * as XLSX from "xlsx";
-import { autoMapCdm, mapCdmRow, mapRuRow, mapFormularyRow, cdmSheetAsText } from "@/lib/import-mappers";
+import { autoMapCdm, mapCdmRow, mapRuRow, mapFormularyRow } from "@/lib/import-mappers";
+import { readWorkbook, sheetToObjects } from "@/lib/sheet";
 import { parseClaimsExtract, parseItemMaster, parseGlDepartments } from "@/lib/converge-inputs-parser";
 import { parseMrf } from "@/lib/mrf-parser";
 import { makeScrubber } from "@/lib/phi-guard";
@@ -37,12 +37,14 @@ export function fakeDb(tables: Record<string, any[]>) {
 /** Papa header:true parse, the way the R&U / formulary / CDM-CSV upload components read files. */
 export const papaRows = (text: string) => (Papa.parse(text, { header: true, skipEmptyLines: true }).data as any[]).filter((r) => r && Object.keys(r).length);
 
-/** CDM file -> charge_items rows (ids assigned like the database would). */
-export function loadCdm(file: string, idPrefix = "cdm"): any[] {
+/** CDM file -> charge_items rows (ids assigned like the database would).
+ * .xlsx is read through src/lib/sheet.ts (exceljs) as shown text, which is what
+ * import-mappers' cdmSheetAsText returns once it is switched to the adapter. */
+export async function loadCdm(file: string, idPrefix = "cdm"): Promise<any[]> {
   let rows: Record<string, any>[];
   if (file.toLowerCase().endsWith(".xlsx")) {
-    const wb = XLSX.read(fs.readFileSync(path.join(GOLDEN, file)), { type: "buffer" });
-    rows = cdmSheetAsText(wb.Sheets[wb.SheetNames[0]]);
+    const wb = await readWorkbook(fs.readFileSync(path.join(GOLDEN, file)));
+    rows = sheetToObjects(wb.sheets[wb.sheetNames[0]], { raw: false });
   } else rows = papaRows(read(file));
   const headers = Object.keys(rows[0] || {});
   const mapping = autoMapCdm(headers);
@@ -117,7 +119,7 @@ export async function loadInputs(o: { cdm?: string | null; claims?: string; with
   const ptpMap = await loadReferenceFixtures(claimsExtract);
   const withOpt = o.withOptional !== false;
   return {
-    items: o.cdm === null ? [] : loadCdm(o.cdm || "01_charge_master.csv"),
+    items: o.cdm === null ? [] : await loadCdm(o.cdm || "01_charge_master.csv"),
     usageByCode: o.cdm === null ? new Map() : loadRu(),
     formularyByCode: o.cdm === null || !withOpt ? new Map() : loadFormulary(),
     claimLines: [],

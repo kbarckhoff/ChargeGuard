@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { TIERS } from "@/lib/greg-model";
@@ -9,20 +9,31 @@ import { QUESTION_BY_ID } from "@/lib/setup-questions";
 import { REFERENCE_SOURCES } from "@/lib/reference-sources";
 import type { StepProps } from "./types";
 import { filesForTier, countFor } from "./ImportsStep";
-import { BTN_P, BTN_S, Card, Chip, Kpi, Callout, LINK, TH, TD } from "./ui";
+import { BTN_P, BTN_S, Card, Chip, Kpi, Callout, LINK, TH, TD, Progress } from "./ui";
 import { ValidationOffBanner } from "@/components/engagement/common";
 
 // Which loaded file each "needs" word refers to.
 const NEED_FILE: Record<string, string> = { "Claims extract": "claims_extract", claims: "claims_extract", CDM: "cdm", "R&U": "ru", formulary: "formulary", "Chart samples": "chart" };
 const REF_LABEL: Record<string, string> = Object.fromEntries(REFERENCE_SOURCES.map((r) => [r.key, r.abbr]));
 
-interface RunResult { findingsGenerated?: number; included?: number; internal_only?: number; excluded?: number; blocked?: number; tier?: string; legacyInsert?: boolean }
+interface RunResult {
+  findingsGenerated?: number; included?: number | null; internal_only?: number | null; excluded?: number | null; blocked?: number; tier?: string | null;
+  diff?: { new: number; resolved: number; changed: number; first_run?: boolean } | null;
+}
+interface JobView { id: string; status: string; stage: string; stage_label: string; pct: number; rows_processed: number; rows_total: number; progress: any; error: string | null; started_at: string }
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function RunStep({ data, go }: StepProps) {
   const router = useRouter();
-  const [running, setRunning] = useState(false);
+  const [job, setJob] = useState<JobView | null>(null);
   const [result, setResult] = useState<RunResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const driving = useRef<string | null>(null);   // the job id this tab is driving
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const running = starting || (!!job && (job.status === "running" || job.status === "queued"));
 
   const view = useMemo(() => setupRuleView({ tier: data.tier, facilityType: data.facilityType, disabled: data.disabledRules, facts: data.facts, ruleSources: data.ruleSources }),
     [data.tier, data.facilityType, data.disabledRules, data.facts, data.ruleSources]);
@@ -36,15 +47,59 @@ export function RunStep({ data, go }: StepProps) {
   const hasFile = (k: string) => (k === "chart" ? data.chartSamples.length > 0 : countFor(data.counts, k) > 0);
   const needsMissing = (needs: string) => needs.split(",").map((s) => s.trim()).map((w) => NEED_FILE[w]).filter((k) => k && !hasFile(k));
 
-  const run = async () => {
-    setRunning(true); setErr(null); setResult(null);
+  // Call the step endpoint until the job is done or failed. Survives a reload: the
+  // page picks the unfinished job up again on mount and carries on from its cursor.
+  const drive = useCallback(async (jobId: string) => {
+    if (driving.current === jobId) return;
+    driving.current = jobId;
+    let failures = 0;
     try {
-      const res = await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId: data.auditId }) });
+      while (alive.current && driving.current === jobId) {
+        let j: any = {};
+        try {
+          const res = await fetch(`/api/scan-jobs/${jobId}/step`, { method: "POST" });
+          j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(j.error || `The run could not continue (${res.status})`);
+          failures = 0;
+        } catch (e: any) {
+          // A dropped request (timeout, network) is retried; the job keeps its place.
+          if (++failures >= 5) { setErr(`${e?.message || "The run could not continue"}. Reload the page to pick it up again.`); return; }
+          await sleep(2000 * failures);
+          continue;
+        }
+        if (j.job) setJob(j.job);
+        if (j.failed) { setErr(j.job?.error || "The run failed."); return; }
+        if (j.done) { setResult(j.result || {}); router.refresh(); return; }
+        if (j.busy) await sleep(3000);   // another tab or request holds this step
+      }
+    } finally { if (driving.current === jobId) driving.current = null; }
+  }, [router]);
+
+  // On load: resume an unfinished run for this engagement.
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      try {
+        const res = await fetch(`/api/scan-jobs?auditId=${encodeURIComponent(data.auditId)}`);
+        const j = await res.json().catch(() => ({}));
+        if (off || !res.ok || !j.job) return;
+        if (j.active) { setJob(j.job); drive(j.job.id); }
+        else if (j.job.status === "failed" && !data.lastRun?.at) setErr(j.job.error);
+      } catch { /* the Run button still works */ }
+    })();
+    return () => { off = true; };
+  }, [data.auditId, data.lastRun?.at, drive]);
+
+  const run = async () => {
+    setStarting(true); setErr(null); setResult(null);
+    try {
+      const res = await fetch("/api/scan-jobs", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId: data.auditId }) });
       const j = await res.json().catch(() => ({}));
-      if (!res.ok) setErr(j.error ? `${j.error}${j.detail ? ` (${j.detail})` : ""}` : `The run failed (${res.status})`);
-      else { setResult(j); router.refresh(); }
+      if (res.status === 409 && j.job) { setJob(j.job); drive(j.job.id); }      // already running: follow it
+      else if (!res.ok || !j.job) setErr(j.error || `The run failed to start (${res.status})`);
+      else { setJob(j.job); drive(j.job.id); }
     } catch (e: any) { setErr(e?.message || "The run failed to start"); }
-    setRunning(false);
+    setStarting(false);
   };
 
   const refs = data.references.filter((r) => r.vintage);
@@ -117,14 +172,30 @@ export function RunStep({ data, go }: StepProps) {
           </Callout>
 
           {missing.length > 0 && <Callout tone="att">Load {missing.map((f) => f.title).join(", ")} before the run. {TIERS[data.tier].name} needs {missing.length === 1 ? "it" : "them"}. <button className={LINK} onClick={() => go("imports")}>Go to Imports</button></Callout>}
-          {running && <Card><div className="p-4 text-[13px] text-[#475569]">Running the rules against the loaded files. This can take up to a minute.</div></Card>}
+          {running && (
+            <Card>
+              <div className="p-4 flex flex-col gap-2">
+                <div className="flex items-baseline gap-3 text-[13px]">
+                  <span className="font-semibold text-[#0f172a]">{job ? job.stage_label : "Starting the run"}</span>
+                  <span className="tabular-nums text-[#475569]">{job ? `${job.pct}%` : ""}</span>
+                  <span className="flex-1" />
+                  {job && job.rows_total > 0 && <span className="tabular-nums text-[12px] text-[#64748b]">{Math.min(job.rows_processed, job.rows_total).toLocaleString("en-US")} of {job.rows_total.toLocaleString("en-US")} rows loaded</span>}
+                </div>
+                <Progress pct={job?.pct ?? 0} />
+                <div className="text-[12px] text-[#64748b]">
+                  {job?.progress?.findings?.total ? `${(job.progress.findings.written || 0).toLocaleString("en-US")} of ${job.progress.findings.total.toLocaleString("en-US")} findings saved. ` : ""}
+                  The run continues in steps. You can leave this page and come back; it picks up where it stopped. The previous findings stay in place until the new ones are saved.
+                </div>
+              </div>
+            </Card>
+          )}
           {err && <Callout tone="err">{err}</Callout>}
           {result && (
             <Callout tone="ok">
               Analysis complete. {(result.findingsGenerated ?? 0).toLocaleString()} findings
               {result.included != null ? ` (${result.included.toLocaleString()} for the client, ${(result.internal_only ?? 0).toLocaleString()} internal only${result.excluded ? `, ${result.excluded.toLocaleString()} excluded from a prior engagement` : ""})` : ""}.
               {" "}{result.blocked ? `${result.blocked} rule${result.blocked === 1 ? "" : "s"} blocked, waiting on setup answers.` : "No rules blocked."}
-              {result.legacyInsert && " The client fields weren't saved because supabase-greg-model-migration.sql hasn't been run yet."}
+              {result.diff && !result.diff.first_run && ` Compared with the previous run: ${result.diff.new.toLocaleString()} new, ${result.diff.resolved.toLocaleString()} resolved, ${result.diff.changed.toLocaleString()} changed.`}
             </Callout>
           )}
           {!result && !running && last?.at && (

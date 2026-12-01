@@ -86,7 +86,7 @@ for (const source of sources) {
     }
     console.log(`  downloading: ${fileUrl}`);
     const buf = await httpGet(fileUrl);
-    const tables = bufferToTables(buf, fileUrl.split("?")[0]);
+    const tables = await bufferToTables(buf, fileUrl.split("?")[0]);
 
     const parser = PARSERS[source.parser];
     if (inspect) {

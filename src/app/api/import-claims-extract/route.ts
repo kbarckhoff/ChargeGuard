@@ -3,6 +3,7 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
+import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 import { makeScrubber } from "@/lib/phi-guard";
 
 export const maxDuration = 60;
@@ -17,7 +18,7 @@ export async function POST(request: Request) {
     if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     const { orgId } = await resolveActiveOrg(db, user.id);
 
-    const { auditId, rows, replace = true } = await request.json();
+    const { auditId, rows, replace = true, batchId, rowOffset } = await request.json();
     if (auditId && await isAuditLocked(db, auditId)) return NextResponse.json({ error: "This quarter is completed (locked)." }, { status: 409 });
     if (!auditId || !Array.isArray(rows)) return NextResponse.json({ error: "Missing auditId or rows" }, { status: 400 });
 
@@ -36,6 +37,15 @@ export async function POST(request: Request) {
     })).filter((r: any) => r.hcpcs || r.claim_id);
 
     if (records.length === 0) return NextResponse.json({ error: "No usable claim rows (need a HCPCS or claim id)" }, { status: 400 });
+    // Controlled upload: stage on the batch; the live table changes only at
+    // POST /api/import-batches/<id>/commit (all or nothing).
+    if (typeof batchId === "string" && batchId) {
+      const b = await stagingBatch(db, batchId, auditId, "claims_extract", orgId);
+      if (!b.ok) return b.res;
+      const st = await stageRecords(db, batchId, records, typeof rowOffset === "number" ? rowOffset : 0);
+      if (st.error) return NextResponse.json({ error: `Rows were not accepted: ${st.error}`, staged: st.staged }, { status: 500 });
+      return NextResponse.json({ success: true, staged: st.staged });
+    }
     if (replace) await db.from("claims_extract").delete().eq("audit_id", auditId);
 
     let inserted = 0;

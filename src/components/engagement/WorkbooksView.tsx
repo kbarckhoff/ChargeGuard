@@ -9,6 +9,7 @@ import { Modal } from "@/components/portfolio/ui";
 import { LockedNote, MigrationNote, Toast, ValidationExportGate, download, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, type ValidationAck } from "@/lib/greg-model";
 import { money } from "@/lib/opportunity";
+import { SentVersions } from "@/components/engagement/ReportsView";
 
 export interface DeptWorkbook {
   dept: string;
@@ -47,6 +48,8 @@ function netLabel(d: DeptWorkbook): string {
 
 interface Preview {
   file: string;
+  combined?: boolean;
+  departments?: string[];
   questions: { total: number; answered: number; blank: number };
   lines: { total: number; done: number; wontChange: number };
   items: { item: string; answer: string; effect: string }[];
@@ -68,7 +71,9 @@ export function WorkbooksView(p: {
   const [busy, setBusy] = useState<string | null>(null);
   const [editContact, setEditContact] = useState(false);
   const [contact, setContact] = useState("");
-  const [imp, setImp] = useState<{ file: File; preview: Preview } | null>(null);
+  const [imp, setImp] = useState<{ file: File; preview: Preview; all: boolean } | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const allRef = useRef<HTMLInputElement>(null);
   const [rerun, setRerun] = useState(false);
   const [addTo, setAddTo] = useState<Record<string, string>>({});
   const fileRef = useRef<HTMLInputElement>(null);
@@ -82,7 +87,8 @@ export function WorkbooksView(p: {
     const r = await postJson("/api/workbooks/update", { auditId: p.auditId, department: w.dept, action, ...extra });
     setBusy(null);
     if (!r.ok) { say(r.error || "Not saved"); return false; }
-    router.refresh();
+    if (r.data?.storageNote) say(r.data.storageNote);
+    router.refresh(); setRefresh((n) => n + 1);
     return true;
   };
   const build = async (dept: string) => {
@@ -90,13 +96,30 @@ export function WorkbooksView(p: {
     const err = await download(`/api/workbooks/build?${q}&department=${encodeURIComponent(dept)}`);
     setBusy(null);
     say(err || `${dept} workbook built and downloaded. Client-output check passed.`);
-    if (!err) router.refresh();
+    if (!err) { router.refresh(); setRefresh((n) => n + 1); }
     return !err;
   };
-  const upload = async (file: File, apply: boolean) => {
-    if (!w) return;
+  const buildAll = async () => {
+    setBusy("all");
+    const err = await download(`/api/workbooks/client?${q}`);
+    setBusy(null);
+    say(err || "Client workbook built and downloaded. Client-output check passed.");
+    if (!err) { router.refresh(); setRefresh((n) => n + 1); }
+    return !err;
+  };
+  const actAll = async (action: "sent" | "new_version") => {
+    setBusy(`all-${action}`);
+    const r = await postJson("/api/workbooks/client", { auditId: p.auditId, action });
+    setBusy(null);
+    if (!r.ok) { say(r.error || "Not saved"); return false; }
+    say(r.data?.storageMissing ? "Marked as sent. The sent copy isn't kept until supabase-deliverables-migration.sql is run." : `Client workbook marked as sent (version ${r.data?.version}). Every department in it shows as Sent.`);
+    router.refresh(); setRefresh((n) => n + 1);
+    return true;
+  };
+  const upload = async (file: File, apply: boolean, all = false) => {
+    if (!all && !w) return;
     const fd = new FormData();
-    fd.set("file", file); fd.set("auditId", p.auditId); fd.set("department", w.dept);
+    fd.set("file", file); fd.set("auditId", p.auditId); fd.set("department", all ? "*" : w!.dept);
     if (apply) fd.set("apply", "1");
     setBusy(apply ? "apply" : "preview");
     const res = await fetch("/api/workbooks/import", { method: "POST", body: fd });
@@ -104,7 +127,7 @@ export function WorkbooksView(p: {
     setBusy(null);
     if (!res.ok) { say(j?.error || "Import failed"); return; }
     if (apply) { setImp(null); say(`Answers imported.${j.preview?.openItems ? ` ${j.preview.openItems} setup answer${j.preview.openItems === 1 ? "" : "s"} saved; re-run to unblock rules.` : ""}`); router.refresh(); }
-    else setImp({ file, preview: j.preview });
+    else setImp({ file, preview: j.preview, all });
   };
   const rerunAnswered = async () => {
     setRerun(true);
@@ -124,12 +147,29 @@ export function WorkbooksView(p: {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Workbooks" sub="Everything that goes to the hospital and comes back: one workbook per owning department, plus the open setup questions." />
+      <PageHead title="Workbooks" sub="Everything that goes to the hospital and comes back: one client workbook with a tab per owning department (or one file per department), plus the open setup questions." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         <ValidationExportGate auditId={p.auditId} validationOff={p.validationOff} ack={p.validationAck} />
         {p.locked && <LockedNote />}
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && !p.hasFindings && <Callout>No findings yet, so there are no workbooks. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}
+
+        {p.depts.length > 0 && (
+          <Card title="Client workbook" cap="One file for the hospital: Start Here with the ranked actions (each owner links to its tab), one tab per department below, and Open Items. This is the default file to send."
+            right={<div className="flex gap-2 flex-wrap justify-end">
+              <button className={BTN_P} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={buildAll}>{busy === "all" ? "Building…" : "Download client workbook"}</button>
+              {!p.locked && <>
+                <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => actAll("sent")}>{busy === "all-sent" ? "Saving…" : "Mark as sent"}</button>
+                <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={async () => { if (await actAll("new_version")) await buildAll(); }}>Send updated version</button>
+                <button className={BTN_S} disabled={!!busy} onClick={() => allRef.current?.click()}>{busy === "preview" ? "Reading…" : "Import client workbook"}</button>
+              </>}
+            </div>}>
+            <div className="px-4 py-3 text-[13px] text-[#334155]">
+              {p.depts.length} department tab{p.depts.length === 1 ? "" : "s"}: {p.depts.map((d) => d.dept).join(", ")}. To send one department its own file, pick it below and use Download for this department. A returned file of either kind can be imported.
+            </div>
+            <input ref={allRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f, false, true); }} />
+          </Card>
+        )}
 
         {p.depts.length > 0 && (
           <div className="flex gap-4 items-start">
@@ -182,7 +222,7 @@ export function WorkbooksView(p: {
                   {!p.locked && (
                     <div className="flex gap-2 flex-wrap">
                       {w.status === "draft" && <>
-                        <button className={BTN_P} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>{busy === "build" ? "Building…" : "Build and download"}</button>
+                        <button className={BTN_P} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>{busy === "build" ? "Building…" : "Download for this department"}</button>
                         <button className={BTN_S} disabled={!!busy} onClick={async () => { if (await act("sent")) say("Marked as sent"); }}>Mark as sent</button>
                       </>}
                       {w.status !== "draft" && <>
@@ -191,7 +231,7 @@ export function WorkbooksView(p: {
                       </>}
                     </div>
                   )}
-                  {(p.locked || w.status !== "draft") && <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>Download current workbook</button>}
+                  {(p.locked || w.status !== "draft") && <button className={BTN_S} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={() => build(w.dept)}>Download this department&apos;s workbook</button>}
                   <input ref={fileRef} type="file" accept=".xlsx" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) upload(f, false); }} />
                   <div className="text-[12px] text-[#64748b]">Plain language only. Rule numbers, status indicators, APCs, internal fields (effort, days to cash, dependencies) and internal-only findings are left out automatically, and the file is checked before it downloads.</div>
                 </div>
@@ -238,18 +278,19 @@ export function WorkbooksView(p: {
           </table>
           <div className="px-4 py-2.5 text-[12px] text-[#64748b]">An item added to a department goes on the Open Items tab of that department&apos;s workbook. Answers in the returned workbook are saved as setup answers.</div>
         </Card>
+        <SentVersions auditId={p.auditId} title="Sent versions" kinds={["client_workbook", "dept_workbook"]} refreshKey={refresh} />
       </div>
 
-      {imp && w && (
-        <Modal width={760} title="Import returned workbook" sub={`${imp.file.name} · ${w.dept}`} onClose={() => busy !== "apply" && setImp(null)}
-          footer={<><div className="flex-1" /><button className={BTN_S} disabled={busy === "apply"} onClick={() => setImp(null)}>Cancel</button><button className={BTN_P} disabled={busy === "apply"} onClick={() => upload(imp.file, true)}>{busy === "apply" ? "Importing…" : "Import answers"}</button></>}>
+      {imp && (imp.all || w) && (
+        <Modal width={760} title={imp.all ? "Import returned client workbook" : "Import returned workbook"} sub={`${imp.file.name} · ${imp.all ? (imp.preview.departments || []).join(", ") || "All departments" : w!.dept}`} onClose={() => busy !== "apply" && setImp(null)}
+          footer={<><div className="flex-1" /><button className={BTN_S} disabled={busy === "apply"} onClick={() => setImp(null)}>Cancel</button><button className={BTN_P} disabled={busy === "apply"} onClick={() => upload(imp.file, true, imp.all)}>{busy === "apply" ? "Importing…" : "Import answers"}</button></>}>
           <div className="flex flex-col gap-3.5">
             <div className="grid grid-cols-3 gap-3">
               <Kpi label="Questions answered" value={`${imp.preview.questions.answered} of ${imp.preview.questions.total}`} />
               <Kpi label="Lines marked Done" value={`${imp.preview.lines.done} of ${imp.preview.lines.total}`} />
               <Kpi label={"Marked \"Won't change\""} value={imp.preview.lines.wontChange} />
             </div>
-            {imp.preview.unknown > 0 && <Callout tone="att">{imp.preview.unknown} row{imp.preview.unknown === 1 ? "" : "s"} didn&apos;t match a current finding for this department (excluded since, or from an older run). They are skipped.</Callout>}
+            {imp.preview.unknown > 0 && <Callout tone="att">{imp.preview.unknown} row{imp.preview.unknown === 1 ? "" : "s"} didn&apos;t match a current finding for {imp.all ? "its department" : "this department"} (excluded since, or from an older run). They are skipped.</Callout>}
             <div className="border border-[#e5e9f0] rounded-lg overflow-hidden max-h-[340px] overflow-y-auto">
               <table className="w-full">
                 <thead><tr><th className={TH}>Item</th><th className={TH}>Their answer</th><th className={TH}>What happens</th></tr></thead>

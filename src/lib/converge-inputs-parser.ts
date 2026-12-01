@@ -20,7 +20,7 @@ const boolOf = (v: any): boolean | null => {
   return null;
 };
 
-function splitCsvLine(line: string): string[] {
+export function splitCsvLine(line: string): string[] {
   const out: string[] = [];
   let cur = "", q = false;
   for (let i = 0; i < line.length; i++) {
@@ -31,13 +31,30 @@ function splitCsvLine(line: string): string[] {
   out.push(cur);
   return out;
 }
+const csvQuote = (h: string) => (/[",]/.test(h) ? `"${h.replace(/"/g, '""')}"` : h);
 // `skip` = column indexes that must never be mapped (PHI columns, see phi-guard.ts).
 function headerIndexer(headerLine: string, skip?: Set<number>) {
   const headers = splitCsvLine(headerLine).map((h) => h.toLowerCase().replace(/[\s_\-./]/g, ""));
   return (...hints: string[]) => { for (const h of hints) { const i = headers.findIndex((c, j) => !skip?.has(j) && c.includes(h)); if (i >= 0) return i; } return -1; };
 }
 
-export interface ParseMeta { rows: number; format: "csv"; note?: string; phi?: PhiReport }
+export interface ParseMeta { rows: number; format: "csv"; note?: string; phi?: PhiReport; skipped?: number }
+
+/** A CSV file as cells: header + data rows (blank lines dropped), each with its 1-based line number. */
+export function csvTable(text: string): { headers: string[]; rows: string[][]; lineNos: number[] } {
+  const all = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  const rows: string[][] = []; const lineNos: number[] = [];
+  let headers: string[] | null = null;
+  all.forEach((l, i) => {
+    if (!l.trim()) return;
+    if (!headers) { headers = splitCsvLine(l); return; }
+    rows.push(splitCsvLine(l)); lineNos.push(i + 1);
+  });
+  return { headers: headers || [], rows, lineNos };
+}
+
+/** A per-file row mapper: cells of one data row -> the record the import route stores. */
+export interface CellMapper<R> { map: (cells: string[]) => R; keep: (r: R) => boolean; phi?: () => PhiReport }
 
 export interface ClaimsExtractRow {
   claim_id: string | null; line_control: string | null; service_date: string | null; hcpcs: string | null;
@@ -47,15 +64,14 @@ export interface ClaimsExtractRow {
   contractual_adj: number | null; patient_resp: number | null;
   denial_code: string | null; rarc_code: string | null; cas_group: string | null; payer: string | null;
 }
-export function parseClaimsExtract(text: string): { rows: ClaimsExtractRow[]; meta: ParseMeta } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
+/** Row mapper for a claims extract with these headers (PHI columns never mapped, reference values scrubbed). */
+export function claimsExtractMapper(headerCells: string[]): CellMapper<ClaimsExtractRow> {
   // PHI guardrail: identifier columns are excluded from mapping before any field
   // is read, so e.g. a "Date of Birth" column can never be picked up as the
   // service date, and the user is told which columns were left out.
-  const { phi: removedColumns, phiIndexes } = classifyHeaders(splitCsvLine(lines[0]));
+  const { phi: removedColumns, phiIndexes } = classifyHeaders(headerCells);
   const scrubber = makeScrubber("REF");
-  const idx = headerIndexer(lines[0], phiIndexes);
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","), phiIndexes);
   const ix = {
     claim: idx("claimid", "claimnumber", "claimcontrol", "claim", "clm", "patientcontrol", "referencenumber", "refnumber"),
     line: idx("linecontrol", "linenumber", "lineid", "linenum", "svcline"),
@@ -79,22 +95,30 @@ export function parseClaimsExtract(text: string): { rows: ClaimsExtractRow[]; me
     group: idx("casgroup", "group", "adjustmentgroup"),
     payer: idx("payer", "payor", "insurance", "plan"),
   };
-  const rows: ClaimsExtractRow[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const c = splitCsvLine(lines[i]);
-    const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
-    const n = (j: number) => numOrNull(j >= 0 ? c[j] : null);
-    if (!g(ix.claim) && !g(ix.hcpcs)) continue;
-    rows.push({
-      claim_id: scrubber.scrub(g(ix.claim)), line_control: scrubber.scrub(g(ix.line)), service_date: g(ix.date), hcpcs: g(ix.hcpcs),
-      mod1: g(ix.mod1), mod2: g(ix.mod2), mod3: g(ix.mod3), mod4: g(ix.mod4),
-      rev_code: g(ix.rev), units: n(ix.units), dx_code: g(ix.dx), place_of_service: g(ix.pos),
-      billed_amount: n(ix.billed), allowed_amount: n(ix.allowed), paid_amount: n(ix.paid),
-      contractual_adj: n(ix.contractual), patient_resp: n(ix.patresp),
-      denial_code: g(ix.carc), rarc_code: g(ix.rarc), cas_group: g(ix.group), payer: g(ix.payer),
-    });
-  }
-  return { rows, meta: { rows: rows.length, format: "csv", phi: { removedColumns, transformedValues: scrubber.count } } };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      const n = (j: number) => numOrNull(j >= 0 ? c[j] : null);
+      return {
+        claim_id: scrubber.scrub(g(ix.claim)), line_control: scrubber.scrub(g(ix.line)), service_date: g(ix.date), hcpcs: g(ix.hcpcs),
+        mod1: g(ix.mod1), mod2: g(ix.mod2), mod3: g(ix.mod3), mod4: g(ix.mod4),
+        rev_code: g(ix.rev), units: n(ix.units), dx_code: g(ix.dx), place_of_service: g(ix.pos),
+        billed_amount: n(ix.billed), allowed_amount: n(ix.allowed), paid_amount: n(ix.paid),
+        contractual_adj: n(ix.contractual), patient_resp: n(ix.patresp),
+        denial_code: g(ix.carc), rarc_code: g(ix.rarc), cas_group: g(ix.group), payer: g(ix.payer),
+      };
+    },
+    keep: (r) => !!(r.claim_id || r.hcpcs),
+    phi: () => ({ removedColumns, transformedValues: scrubber.count }),
+  };
+}
+export function parseClaimsExtract(text: string): { rows: ClaimsExtractRow[]; meta: ParseMeta } {
+  const t = csvTable(text);
+  if (!t.rows.length) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
+  const m = claimsExtractMapper(t.headers);
+  const all = t.rows.map(m.map);
+  const rows = all.filter(m.keep);
+  return { rows, meta: { rows: rows.length, format: "csv", phi: m.phi!(), skipped: all.length - rows.length } };
 }
 
 export interface ItemMasterRow {
@@ -102,10 +126,8 @@ export interface ItemMasterRow {
   c_code: string | null; is_device: boolean | null; charge_code: string | null;
   cost_center: string | null; uom: string | null; is_active: boolean | null;
 }
-export function parseItemMaster(text: string): { rows: ItemMasterRow[]; meta: ParseMeta } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
-  const idx = headerIndexer(lines[0]);
+export function itemMasterMapper(headerCells: string[]): CellMapper<ItemMasterRow> {
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","));
   const ix = {
     item: idx("itemnumber", "itemid", "itemno", "item", "materialnumber", "sku"),
     desc: idx("description", "itemdescription", "desc", "name"),
@@ -118,39 +140,51 @@ export function parseItemMaster(text: string): { rows: ItemMasterRow[]; meta: Pa
     uom: idx("uom", "unitofmeasure", "billingunit", "packageunit"),
     active: idx("active", "status", "isactive"),
   };
-  const rows: ItemMasterRow[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const c = splitCsvLine(lines[i]);
-    const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
-    if (!g(ix.item) && !g(ix.hcpcs) && !g(ix.desc)) continue;
-    const ccode = g(ix.ccode);
-    rows.push({
-      item_number: g(ix.item), description: g(ix.desc), hcpcs: g(ix.hcpcs), rev_code: g(ix.rev),
-      c_code: ccode, is_device: ix.device >= 0 ? boolOf(c[ix.device]) : (ccode ? true : null),
-      charge_code: g(ix.charge), cost_center: g(ix.cc), uom: g(ix.uom),
-      is_active: ix.active >= 0 ? boolOf(c[ix.active]) : null,
-    });
-  }
-  return { rows, meta: { rows: rows.length, format: "csv" } };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      const ccode = g(ix.ccode);
+      return {
+        item_number: g(ix.item), description: g(ix.desc), hcpcs: g(ix.hcpcs), rev_code: g(ix.rev),
+        c_code: ccode, is_device: ix.device >= 0 ? boolOf(c[ix.device]) : (ccode ? true : null),
+        charge_code: g(ix.charge), cost_center: g(ix.cc), uom: g(ix.uom),
+        is_active: ix.active >= 0 ? boolOf(c[ix.active]) : null,
+      };
+    },
+    keep: (r) => !!(r.item_number || r.hcpcs || r.description),
+  };
+}
+export function parseItemMaster(text: string): { rows: ItemMasterRow[]; meta: ParseMeta } {
+  const t = csvTable(text);
+  if (!t.rows.length) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
+  const m = itemMasterMapper(t.headers);
+  const all = t.rows.map(m.map);
+  const rows = all.filter(m.keep);
+  return { rows, meta: { rows: rows.length, format: "csv", skipped: all.length - rows.length } };
 }
 
 export interface GlDeptRow { gl_number: string | null; department_name: string | null; charge_prefix: string | null; cost_center: string | null }
-export function parseGlDepartments(text: string): { rows: GlDeptRow[]; meta: ParseMeta } {
-  const lines = text.split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
-  const idx = headerIndexer(lines[0]);
+export function glDepartmentsMapper(headerCells: string[]): CellMapper<GlDeptRow> {
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","));
   const ix = {
     gl: idx("glnumber", "glcode", "glaccount", "gl", "accountnumber", "account"),
     dept: idx("departmentname", "department", "deptname", "dept"),
     prefix: idx("chargeprefix", "prefix", "chargecodeprefix", "chargenumberprefix"),
     cc: idx("costcenter", "cc"),
   };
-  const rows: GlDeptRow[] = [];
-  for (let i = 1; i < lines.length; i++) {
-    const c = splitCsvLine(lines[i]);
-    const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
-    if (!g(ix.gl) && !g(ix.dept)) continue;
-    rows.push({ gl_number: g(ix.gl), department_name: g(ix.dept), charge_prefix: g(ix.prefix), cost_center: g(ix.cc) });
-  }
-  return { rows, meta: { rows: rows.length, format: "csv" } };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      return { gl_number: g(ix.gl), department_name: g(ix.dept), charge_prefix: g(ix.prefix), cost_center: g(ix.cc) };
+    },
+    keep: (r) => !!(r.gl_number || r.department_name),
+  };
+}
+export function parseGlDepartments(text: string): { rows: GlDeptRow[]; meta: ParseMeta } {
+  const t = csvTable(text);
+  if (!t.rows.length) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
+  const m = glDepartmentsMapper(t.headers);
+  const all = t.rows.map(m.map);
+  const rows = all.filter(m.keep);
+  return { rows, meta: { rows: rows.length, format: "csv", skipped: all.length - rows.length } };
 }

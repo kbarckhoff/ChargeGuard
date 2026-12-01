@@ -16,7 +16,7 @@
  */
 import * as fs from "fs";
 import * as path from "path";
-import * as XLSX from "xlsx";
+import { ExcelJS, readWorkbook } from "@/lib/sheet";
 import { runEngine, type EngineFinding } from "@/lib/scan-engine";
 import { DEPARTMENTS, isClaimsRule, NOT_TIED, type Tier } from "@/lib/greg-model";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
@@ -26,6 +26,15 @@ import { indexPrevious, type CarryRow } from "@/lib/finding-carry";
 import { buildDepartmentWorkbook, parseReturnedWorkbook, lineStatusFrom, hasClientViolation, resolveWorkbookRows, decodeRowKey, ROW_ID } from "@/lib/workbook-builder";
 import { runDenialRules } from "@/lib/converge-rules";
 import { GOLDEN, loadInputs, loadCdm, loadGl, fakeDb, cdmMappingFor } from "./golden-load";
+
+/** The hospital edits a returned workbook in Excel: load, change cells, save (exceljs). */
+async function editWorkbook(buf: Buffer, fn: (wb: ExcelJS.Workbook) => void): Promise<Buffer> {
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(buf as any);
+  fn(wb);
+  return Buffer.from((await wb.xlsx.writeBuffer()) as ArrayBuffer);
+}
+const cellStr = (c: ExcelJS.Cell) => { const v: any = c.value; return v == null ? "" : typeof v === "object" && "result" in v ? String(v.result ?? "") : String(v); };
 
 // engagement-data imports active-org, which imports next/headers (request-scoped). Stub it for Node.
 const Module = require("module");
@@ -88,7 +97,7 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
   // ── (0) Import layer: every golden file parses the way the app reads it ──
   console.log("\n(0) Import layer");
   {
-    const csv = loadCdm("01_charge_master.csv"), xlsx = loadCdm("01_charge_master.xlsx");
+    const csv = await loadCdm("01_charge_master.csv"), xlsx = await loadCdm("01_charge_master.xlsx");
     check("CDM CSV rows", csv.length === EXP.files.cdm_lines, csv.length);
     check("CDM .xlsx reads the same rows as the CSV", JSON.stringify(xlsx.map((r) => [r.procedure_number, r.hcpcs_cpt_code, r.revenue_code, r.gross_charge, r.modifier_1, r.modifier_3])) === JSON.stringify(csv.map((r) => [r.procedure_number, r.hcpcs_cpt_code, r.revenue_code, r.gross_charge, r.modifier_1, r.modifier_3])));
     const mapping = cdmMappingFor("01_charge_master.csv");
@@ -253,32 +262,29 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     for (const dept of DEPARTMENTS) {
       const c = await departmentContents(admin, ctx, rows, dept);
       if (!c.findings.length) continue;
-      const { buffer, violations } = buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems });
+      const { buffer, violations } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems });
       check(`${dept}: client-output check passes`, violations.length === 0, violations.slice(0, 3));
       check(`${dept}: no internal-only or excluded finding in the workbook`, [...c.questions, ...c.lines].every((x: any) => isClientFacing(rows.find((r) => r.id === x.id)!)));
       // the hospital edits the file: answers every question, marks lines Done / Won't change, answers the open item
-      const wb = XLSX.read(buffer, { type: "buffer" });
+      const book = await readWorkbook(buffer);
       const all: string[] = [];
-      for (const n of wb.SheetNames) for (const r of XLSX.utils.sheet_to_json<any[]>(wb.Sheets[n], { header: 1, defval: "" })) all.push(...r.map(String));
+      for (const n of book.sheetNames) for (const r of book.sheets[n].text) all.push(...r);
       check(`${dept}: no engine rule ids in any cell`, !all.some((v) => /\b(CC\d*\.[a-z_]+|NCCI\.(ptp|mue)|DEN\.\d+|PT\.(missing|drg|unpriced))\b/.test(v) || /(^|\s)#\d+\b/.test(v)), all.filter((v) => /#\d+|CC\d*\./.test(v)).slice(0, 3));
-      const sheet = wb.Sheets[wb.SheetNames[1]];
-      const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-      let mode = "";
       const edits: Record<string, string> = {};
-      aoa.forEach((r, i) => {
-        if (r.includes("YOUR ANSWER") && r.includes("Priority")) { mode = "q"; return; }
-        if (r.includes("What to change")) { mode = "l"; return; }
-        const id = String(r[8] || "");
-        if (!id) return;
-        if (mode === "q") { r[6] = `Answer from ${dept}`; edits[id] = "answer"; }
-        if (mode === "l") { const k = Object.keys(edits).length % 3; r[7] = k === 0 ? "Done" : k === 1 ? "Won't change: contract carve-out" : ""; edits[id] = String(r[7]); }
-        aoa[i] = r;
+      const edited = await editWorkbook(buffer, (wb) => {
+        let mode = "";
+        wb.worksheets[1].eachRow((row) => {
+          const vals = (row.values as any[]).map((v) => (v == null ? "" : String(typeof v === "object" && "result" in v ? v.result : v)));
+          if (vals.includes("YOUR ANSWER") && vals.includes("Priority")) { mode = "q"; return; }
+          if (vals.includes("What to change")) { mode = "l"; return; }
+          const id = cellStr(row.getCell(9));
+          if (!id) return;
+          if (mode === "q") { row.getCell(7).value = `Answer from ${dept}`; edits[id] = "answer"; }
+          if (mode === "l") { const k = Object.keys(edits).length % 3; const st = k === 0 ? "Done" : k === 1 ? "Won't change: contract carve-out" : ""; row.getCell(8).value = st; edits[id] = st; }
+        });
+        wb.getWorksheet("Open Items")!.eachRow((row) => { if (/^q\d+$/.test(cellStr(row.getCell(4)))) row.getCell(3).value = "Reported with the device credit modifier"; });
       });
-      wb.Sheets[wb.SheetNames[1]] = XLSX.utils.aoa_to_sheet(aoa);
-      const oi = XLSX.utils.sheet_to_json<any[]>(wb.Sheets["Open Items"], { header: 1, defval: "" });
-      oi.forEach((r) => { if (/^q\d+$/.test(String(r[3]))) r[2] = "Reported with the device credit modifier"; });
-      wb.Sheets["Open Items"] = XLSX.utils.aoa_to_sheet(oi);
-      const back = parseReturnedWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+      const back = await parseReturnedWorkbook(edited);
       check(`${dept}: marker round-trips`, back.marker === `A1|${dept}`);
       check(`${dept}: every question row round-trips with its answer`, back.questions.length === c.questions.length && back.questions.every((q) => edits[q.id] === "answer" && q.answer === `Answer from ${dept}`));
       check(`${dept}: every line row round-trips with its status`, back.lines.length === c.lines.length && back.lines.every((l) => edits[l.id] !== undefined && l.status === edits[l.id]), [back.lines.length, c.lines.length]);
@@ -308,20 +314,19 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
     for (const dept of DEPARTMENTS) {
       const c = await departmentContents(admin, ctx, rows, dept);
       if (!c.findings.length) continue;
-      const { buffer } = buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: [] });
-      const wb = XLSX.read(buffer, { type: "buffer" });
-      const sheet = wb.Sheets[wb.SheetNames[1]];
-      const aoa = XLSX.utils.sheet_to_json<any[]>(sheet, { header: 1, defval: "" });
-      let mode = "";
-      aoa.forEach((r) => {
-        if (r.includes("YOUR ANSWER") && r.includes("Priority")) { mode = "q"; return; }
-        if (r.includes("What to change")) { mode = "l"; return; }
-        if (!String(r[8] || "")) return;
-        if (mode === "q") r[6] = `Answer from ${dept}`;
-        if (mode === "l") r[7] = "Done";
+      const { buffer } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: [] });
+      const edited = await editWorkbook(buffer, (wb) => {
+        let mode = "";
+        wb.worksheets[1].eachRow((row) => {
+          const vals = (row.values as any[]).map((v) => (v == null ? "" : String(v)));
+          if (vals.includes("YOUR ANSWER") && vals.includes("Priority")) { mode = "q"; return; }
+          if (vals.includes("What to change")) { mode = "l"; return; }
+          if (!cellStr(row.getCell(9))) return;
+          if (mode === "q") row.getCell(7).value = `Answer from ${dept}`;
+          if (mode === "l") row.getCell(8).value = "Done";
+        });
       });
-      wb.Sheets[wb.SheetNames[1]] = XLSX.utils.aoa_to_sheet(aoa);
-      const back = parseReturnedWorkbook(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+      const back = await parseReturnedWorkbook(edited);
       const all = [...back.questions, ...back.lines];
       check(`${dept}: every returned row carries a decodable Row Key`, all.every((x) => !!x.key), all.filter((x) => !x.key).length);
       // before a re-run the Row ID still matches (id first)

@@ -5,7 +5,10 @@ import { useRouter } from "next/navigation";
 import Papa from "papaparse";
 import * as XLSX from "xlsx";
 import { Upload, Loader2, Check, X } from "lucide-react";
-import { CDM_TARGETS, autoMapCdm, cdmSheetAsText } from "@/lib/import-mappers";
+import { CDM_TARGETS, autoMapCdm, cdmSheetAsText, mapCdmRow } from "@/lib/import-mappers";
+import { buildControls, type FileFingerprint } from "@/lib/ingest-controls";
+import { controlledUpload, readAndFingerprint, type UploadOutcome } from "./ingest-upload";
+import { IngestReport } from "./IngestReport";
 
 const TARGETS = CDM_TARGETS;
 const norm = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]/g, "");
@@ -42,17 +45,21 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
   const [fileName, setFileName] = useState("");
   const [syncPrompt, setSyncPrompt] = useState<{ missing: number } | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [fp, setFp] = useState<FileFingerprint | null>(null);
+  const [outcome, setOutcome] = useState<UploadOutcome | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const router = useRouter();
 
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    setBusy(true); setMsg("Reading file…");
-    const load = async (data: Record<string, any>[]) => {
+    setBusy(true); setMsg("Reading file..."); setOutcome(null);
+    // Fingerprint (SHA-256) and size, recorded on the import batch.
+    try { setFp((await readAndFingerprint(file)).fp); } catch (err: any) { setMsg("Failed: " + err.message); setBusy(false); return; }
+    const load = async (data: Record<string, any>[], fields?: string[]) => {
       const clean = data.filter((x) => x && Object.keys(x).length);
       if (!clean.length) { setMsg("No rows found in the file."); setBusy(false); return; }
-      const hdrs = Object.keys(clean[0]);
+      const hdrs = fields && fields.length ? fields.map(String) : Object.keys(clean[0]);
       // Re-use a saved mapping for these exact headers if we have one; otherwise
       // fall back to the alias-based auto-match.
       const saved = await savedMappingFor(hdrs);
@@ -62,7 +69,7 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
     try {
       const lower = file.name.toLowerCase();
       if (lower.endsWith(".csv")) {
-        Papa.parse(file, { header: true, skipEmptyLines: true, complete: (r) => load(r.data as any[]), error: (err) => { setMsg("Parse error: " + err.message); setBusy(false); } });
+        Papa.parse(file, { header: true, skipEmptyLines: true, complete: (r) => load(r.data as any[], r.meta.fields), error: (err) => { setMsg("Parse error: " + err.message); setBusy(false); } });
       } else if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
         const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
         load(sheetAsText(wb.Sheets[wb.SheetNames[0]]));
@@ -74,23 +81,39 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
   const runImport = async () => {
     const missing = TARGETS.filter((t) => t.req && !mapping[t.key]).map((t) => t.label);
     if (missing.length) { setMsg("Map required column(s): " + missing.join(", ")); return; }
-    setBusy(true);
+    if (!fp) { setMsg("Choose the file again."); return; }
+    setBusy(true); setMsg("Checking the file...");
+    // Control totals, total-row detection and code checks, before anything is sent.
+    const { controls, keep } = buildControls({
+      kind: "cdm", headers, rows: rows as Record<string, any>[], cdmMapping: mapping,
+      map: (r) => mapCdmRow(r, mapping),
+      skipReason: (rec) => (!rec.procedure_number && !rec.hcpcs_cpt_code && rec.charge_description === "UNMAPPED" ? "Row has no charge code, HCPCS or description" : null),
+    });
     const CHUNK = 2000;
-    let inserted = 0;
-    for (let i = 0; i < rows!.length; i += CHUNK) {
-      const chunk = rows!.slice(i, i + CHUNK);
-      const res = await fetch("/api/import", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          auditId, items: chunk, columnMappings: mapping, replace: i === 0, fileType: FILE_TYPE, rowOffset: i,
-          ...(i === 0 ? { fileHeaders: headers, fileName, totalRows: rows!.length } : {}),
-        }),
-      });
-      const j = await res.json();
-      if (!res.ok) { setMsg("Failed: " + (j.error || res.status)); setBusy(false); return; }
-      inserted += j.inserted || 0; setMsg(`Importing… ${inserted.toLocaleString()} rows`);
-    }
-    setRows(null); setMsg(`Imported ${inserted.toLocaleString()} charge lines.`);
+    const first = (s: number) => (s === 0 ? { fileHeaders: headers, fileName, totalRows: controls.rowsExpected } : {});
+    const out = await controlledUpload({
+      auditId, kind: "cdm", fp, controls, endpoint: "/api/import", chunkSize: CHUNK,
+      body: (s, e) => ({
+        items: keep.slice(s, e).map((k) => k.row), sourceRows: keep.slice(s, e).map((k) => k.fileRow - 1),
+        columnMappings: mapping, fileType: FILE_TYPE, ...first(s),
+      }),
+      legacy: async () => {
+        let inserted = 0;
+        for (let i = 0; i < keep.length; i += CHUNK) {
+          const res = await fetch("/api/import", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ auditId, items: keep.slice(i, i + CHUNK).map((k) => k.row), sourceRows: keep.slice(i, i + CHUNK).map((k) => k.fileRow - 1), columnMappings: mapping, replace: i === 0, fileType: FILE_TYPE, rowOffset: i, ...first(i) }),
+          });
+          const j = await res.json();
+          if (!res.ok) throw new Error(j.error || String(res.status));
+          inserted += j.inserted || 0;
+        }
+        return inserted;
+      },
+      onProgress: setMsg,
+    }).catch((err: any) => { setMsg("Failed: " + (err?.message || err)); return null; });
+    setRows(null); if (out) setMsg(null); setOutcome(out);
+    if (!out || out.status === "failed") { setBusy(false); return; }
 
     // Smart-sync: reconcile this fresh upload against changes we recommended in
     // prior reviews. Auto-mark the ones the hospital implemented; if any approved
@@ -120,6 +143,7 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {label}
       </button>
       {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
+      <IngestReport outcome={outcome} />
 
       {rows && (
         <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" onClick={() => !busy && setRows(null)}>
@@ -145,10 +169,10 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
                         </div>
                         <select value={mapping[t.key] || ""} onChange={(e) => setMapping({ ...mapping, [t.key]: e.target.value })}
                           className={`w-full h-9 border rounded-lg px-3 text-[13px] focus:outline-none focus:border-[#1e293b] ${t.req && !mapping[t.key] ? "border-[#f4b6b6] bg-[#fdeceb]" : "border-[#e2e6ec]"}`}>
-                          <option value="">— Not mapped —</option>
+                          <option value="">Not mapped</option>
                           {headers.map((h) => <option key={h} value={h}>{h}</option>)}
                         </select>
-                        <div className="text-[12px] text-[#94a3b8] truncate" title={sample}>{sample || "—"}</div>
+                        <div className="text-[12px] text-[#94a3b8] truncate" title={sample}>{sample || "-"}</div>
                       </div>
                     );
                   })}

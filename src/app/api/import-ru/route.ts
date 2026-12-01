@@ -3,6 +3,7 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
+import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 import { mapRuRow } from "@/lib/import-mappers";
 
 export const maxDuration = 60;
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
     const userData = { org_id: __org };
     if (!userData) return NextResponse.json({ error: "User not found" }, { status: 404 });
 
-    const { auditId, rows, replace = true } = await request.json();
+    const { auditId, rows, replace = true, batchId, rowOffset } = await request.json();
     if (auditId && await isAuditLocked(supabaseAdmin, auditId)) {
       return NextResponse.json({ error: "This quarter is completed (locked)." }, { status: 409 });
     }
@@ -40,6 +41,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No usable R&U rows (need a Charge Code column)" }, { status: 400 });
     }
 
+    // Controlled upload: stage on the batch; the live table changes only at
+    // POST /api/import-batches/<id>/commit (all or nothing).
+    if (typeof batchId === "string" && batchId) {
+      const b = await stagingBatch(supabaseAdmin, batchId, auditId, "ru", userData.org_id);
+      if (!b.ok) return b.res;
+      const st = await stageRecords(supabaseAdmin, batchId, records, typeof rowOffset === "number" ? rowOffset : 0);
+      if (st.error) return NextResponse.json({ error: `Rows were not accepted: ${st.error}`, staged: st.staged }, { status: 500 });
+      return NextResponse.json({ success: true, staged: st.staged });
+    }
     // Replace any existing R&U for this audit (only on the first chunk)
     if (replace) await supabaseAdmin.from("charge_usage").delete().eq("audit_id", auditId);
 

@@ -3,6 +3,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { periodLabel } from "@/lib/greg-model";
+import { KIND_LABEL, shortHash, totalsPhrase, trailerPhrase, type IngestKind } from "@/lib/ingest-controls";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -118,6 +119,23 @@ export async function GET(request: Request) {
     const count = async (t: string) => (await db.from(t).select("id", { count: "exact", head: true }).eq("audit_id", auditId)).count || 0;
     const [formRows, imRows, glRows] = await Promise.all([count("charge_formulary"), count("item_master"), count("gl_departments")]);
 
+    // ── Import controls (import_batches): the committed batch behind each loaded file ──
+    let controlsOn = true;
+    const liveBatch = new Map<string, any>();
+    {
+      const { data: bs, error: bErr } = await db.from("import_batches")
+        .select("id, kind, scope, file_name, file_sha256, rows_expected, rows_loaded, totals, status, created_at")
+        .eq("audit_id", auditId).eq("status", "committed").order("created_at", { ascending: false });
+      if (bErr) controlsOn = false; // migration not run (or unreadable): report as not checked
+      for (const b of bs || []) if (b.kind !== "peer" && !liveBatch.has(b.kind)) liveBatch.set(b.kind, b);
+    }
+    const trailerNote = (kind: string) => {
+      const b = liveBatch.get(kind);
+      if (!b) return "Not compared with a summary row: loaded before import controls.";
+      const t = b.totals?.trailer;
+      return t ? `${t.matches ? "Matches" : "Does not match"} the file's total row (row ${t.rowNumber}).` : "Not compared with a summary row: the file has none.";
+    };
+
     // ── Checks across files ──
     const checks: Check[] = [];
     {
@@ -138,12 +156,12 @@ export async function GET(request: Request) {
     checks.push(!clRows
       ? { key: "claims_totals", label: "Claims extract totals present", status: "not_checked", detail: "Not checked: no claims extract loaded." }
       : clBilledRows && clBilled > 0
-        ? { key: "claims_totals", label: "Claims extract totals present", status: "done", detail: `${n(clRows)} lines, ${money(clBilled)} billed. Not compared with a summary row: the file has none.` }
+        ? { key: "claims_totals", label: "Claims extract totals present", status: liveBatch.get("claims_extract")?.totals?.trailer?.matches === false ? "att" : "done", detail: `${n(clRows)} lines, ${money(clBilled)} billed. ${trailerNote("claims_extract")}` }
         : { key: "claims_totals", label: "Claims extract totals present", status: "att", detail: `${n(clRows)} lines but no billed amounts. Dollar findings from claims will be empty.` });
     checks.push(!ruRows
       ? { key: "ru_totals", label: "R&U totals present", status: "not_checked", detail: "Not checked: no R&U file loaded." }
       : ruGross > 0
-        ? { key: "ru_totals", label: "R&U totals present", status: "done", detail: `${n(ruRows)} lines, ${money(ruGross)} gross charges. Not compared with a summary row: the file has none.` }
+        ? { key: "ru_totals", label: "R&U totals present", status: liveBatch.get("ru")?.totals?.trailer?.matches === false ? "att" : "done", detail: `${n(ruRows)} lines, ${money(ruGross)} gross charges. ${trailerNote("ru")}` }
         : { key: "ru_totals", label: "R&U totals present", status: "att", detail: `${n(ruRows)} lines but no gross charges.` });
     {
       const files = (cdmRows ? 1 : 0) + (clRows ? 1 : 0);
@@ -157,6 +175,27 @@ export async function GET(request: Request) {
         : issues.length
           ? { key: "text_codes", label: "Codes kept as text", status: "att", detail: `${issues.join("; ")}. If the source had 0305 or 0042T, the leading zero was lost when the file was saved. Ask for a fresh export with codes as text.` }
           : { key: "text_codes", label: "Codes kept as text", status: "done", detail: "No leading zeros lost in the CDM or claims extract." });
+    }
+    {
+      // Every loaded file came through a committed import batch whose row count
+      // and control totals matched the file (checked inside the commit).
+      const loadedKinds: [IngestKind, number][] = ([["cdm", cdmRows], ["ru", ruRows], ["claims_extract", clRows], ["formulary", formRows], ["item_master", imRows], ["gl", glRows]] as [IngestKind, number][]).filter(([, c]) => c > 0);
+      if (!controlsOn) {
+        checks.push({ key: "load_controls", label: "Loads reconciled to the file", status: "not_checked", detail: "Not checked: import controls are not set up in the database yet." });
+      } else if (!loadedKinds.length) {
+        checks.push({ key: "load_controls", label: "Loads reconciled to the file", status: "not_checked", detail: "Not checked: no files loaded." });
+      } else {
+        const ok: string[] = [], bad: string[] = [];
+        for (const [k, rowsNow] of loadedKinds) {
+          const b = liveBatch.get(k);
+          if (!b) { bad.push(`${KIND_LABEL[k]} was loaded before import controls (no fingerprint)`); continue; }
+          if ((b.rows_loaded ?? -1) !== rowsNow) { bad.push(`${KIND_LABEL[k]} has ${n(rowsNow)} rows now but its upload loaded ${n(b.rows_loaded ?? 0)}`); continue; }
+          ok.push(`${KIND_LABEL[k]} ${totalsPhrase(k, rowsNow, b.totals?.loaded)} (${shortHash(b.file_sha256)}; ${trailerPhrase(b.totals?.trailer)})`);
+        }
+        checks.push(bad.length
+          ? { key: "load_controls", label: "Loads reconciled to the file", status: "att", detail: `${bad.join("; ")}.${ok.length ? ` Reconciled: ${ok.join("; ")}.` : ""}` }
+          : { key: "load_controls", label: "Loads reconciled to the file", status: "done", detail: `Row counts and control totals matched the file at load: ${ok.join("; ")}.` });
+      }
     }
     checks.push(formRows
       ? { key: "formulary_date", label: "Formulary is current", status: "not_checked", detail: "Not checked: the formulary file has no export date. Confirm with Pharmacy that it was exported after the data period ended." }
