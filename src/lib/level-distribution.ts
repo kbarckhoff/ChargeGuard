@@ -9,7 +9,10 @@
 //       the peer comparison is Full Diagnostic).
 //   X2  Outpatient clinic E/M: G0463 and 99202-99215, by clinic revenue code (department).
 //   X3  Surgery: OR-time / case tiers built in the CDM (revenue 036x lines whose
-//       description names a level), volume from R&U.
+//       description names a level), volume from R&U; and, when the CMS HCPCS to
+//       APC map is loaded (apc_hcpcs_map), the surgical APC level families
+//       (for example Musculoskeletal 5112-5116): CDM lines mapped to an APC by
+//       HCPCS, volume from R&U (measureApcLevels).
 //   X4  Endoscopy: diagnostic vs therapeutic mix by family (upper GI, colonoscopy,
 //       sigmoidoscopy, bronchoscopy, cystoscopy) and CDM tiers (075x), volume from R&U.
 //
@@ -22,7 +25,11 @@
 // the facility's own average paid amount per level. Only when BOTH a peer
 // benchmark and paid amounts exist; otherwise count and share deltas only.
 // Benchmark shares are never invented: they come from level_benchmarks
-// (supabase-locality-levels-migration.sql), uploaded by a platform owner.
+// (supabase-locality-levels-migration.sql), loaded from the CMS national files
+// on the References page (reference-wave4-load.ts: E/M, ED and endoscopy from
+// the physician file, facility setting; surgical APC levels from the outpatient
+// hospital file) or uploaded by a platform owner. Scope is national for now
+// (level_benchmarks.scope); a state or peer-group benchmark can be added later.
 //
 // Pure module: no I/O.
 
@@ -190,13 +197,65 @@ export function measureCdmLevels(items: any[], usage: Map<string, any> | undefin
   return out;
 }
 
+// ── X3 by APC level (CMS HCPCS to APC map) ──────────────────
+export interface ApcLevelMapRow { hcpcs: string; apc: string; family: string; family_label: string; level_no: number }
+
+/**
+ * X3 by surgical APC level family: each CDM line whose HCPCS the CMS outpatient
+ * file maps to a surgical APC level counts its R&U units at that level. The map
+ * holds comprehensive APCs only (the CMS file reports those), so a family's
+ * distribution is across the levels the file reports. Families with fewer than
+ * two levels on the map are not a distribution and are skipped.
+ */
+export function measureApcLevels(items: any[], usage: Map<string, any> | undefined, map: ApcLevelMapRow[] | null | undefined): LevelDist[] {
+  if (!map?.length) return [];
+  const byH = new Map<string, ApcLevelMapRow>();
+  const fams = new Map<string, { label: string; levels: Map<string, number> }>();
+  for (const r of map) {
+    const h = normalizeHcpcs(r.hcpcs);
+    if (h && !byH.has(h)) byH.set(h, r);
+    const f = fams.get(r.family) || { label: r.family_label || r.family, levels: new Map<string, number>() };
+    f.levels.set(String(r.apc), Number(r.level_no) || 0);
+    fams.set(r.family, f);
+  }
+  const units = new Map<string, Map<string, number>>();   // family -> apc -> units
+  for (const it of items || []) {
+    const r = byH.get(normalizeHcpcs(it.hcpcs_cpt_code));
+    if (!r) continue;
+    const u = unitsOf(usage, it);
+    if (!(u > 0)) continue;
+    const m = units.get(r.family) || new Map<string, number>();
+    m.set(String(r.apc), (m.get(String(r.apc)) || 0) + u);
+    units.set(r.family, m);
+  }
+  const out: LevelDist[] = [];
+  for (const [fam, f] of [...fams.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+    const got = units.get(fam);
+    if (!got) continue;
+    const lv = [...f.levels.entries()].sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]));
+    if (lv.length < 2) continue;
+    const set = lv.map(([apc, n]) => [apc, `Level ${n} (APC ${apc})`] as const);
+    const mid = (1 + set.length) / 2;
+    const codes = set.map(([c]) => c);
+    const d = distFrom("X3", `APC_${fam}`, `APC_${fam}`, `Surgery, ${f.label} (APC levels)`, "ru", set, codes.filter((_, i) => i + 1 > mid), codes.filter((_, i) => i + 1 < mid));
+    for (const l of d.levels) l.n = got.get(l.code) || 0;
+    d.total = d.levels.reduce((s, l) => s + l.n, 0);
+    if (d.total > 0) out.push(d);
+  }
+  return out;
+}
+/** Is this an X3 distribution by APC level (not CDM tiers)? */
+export const isApcLevelDist = (d: LevelDist) => d.ref === "X3" && d.key.startsWith("APC_");
+
 /** One carrier result per distribution (the engine turns them into findings). */
 export function levelCarriers(dists: LevelDist[]): RuleResult[] {
   return dists.map((d) => ({ rule_id: LEVEL_CARRIER + d.ref, charge_item_id: "", title: "", description: "", severity: "info" as const, category: "", recommendation: "", payload: { level: d } }));
 }
 
 // ── Findings ────────────────────────────────────────────────
-export interface LevelBenchmark { service_line: string; level_code: string; share: number; source?: string | null; year?: number | null }
+export interface LevelBenchmark { service_line: string; level_code: string; share: number; source?: string | null; year?: number | null; scope?: string | null }
+/** The CMS national files loaded from the References page name their source "CMS ...". */
+export const isCmsNationalSource = (src: string | null | undefined) => /^CMS\b/.test(String(src || ""));
 export type PriorLevels = Record<string, Record<string, number>>;   // dist key -> level code -> count
 
 export interface LevelOptions {
@@ -225,7 +284,14 @@ export function peerShares(d: LevelDist, rows: LevelBenchmark[] | null): { share
   if (!mine.length) return null;
   // newest year only
   const yr = Math.max(...mine.map((r) => Number(r.year) || 0));
-  const use = mine.filter((r) => (Number(r.year) || 0) === yr);
+  let use = mine.filter((r) => (Number(r.year) || 0) === yr);
+  // One source per distribution (shares from two sources must not be summed). An
+  // upload made on purpose by a platform owner wins over the CMS national file.
+  const srcs0 = [...new Set(use.map((r) => String(r.source ?? "")))];
+  if (srcs0.length > 1) {
+    const pickSrc = srcs0.filter((x) => !isCmsNationalSource(x)).sort()[0] ?? srcs0.sort()[0];
+    use = use.filter((r) => String(r.source ?? "") === pickSrc);
+  }
   let sum = use.reduce((s, r) => s + Number(r.share), 0);
   if (!(sum > 0)) return null;
   const shares: Record<string, number> = {};
@@ -295,7 +361,7 @@ export function levelFindings(d: LevelDist, o: LevelOptions): RuleResult[] {
   const priorTotal = priorCounts ? Object.values(priorCounts).reduce((s, n) => s + (Number(n) || 0), 0) : 0;
   const prior = priorCounts && priorTotal > 0 ? Object.fromEntries(Object.entries(priorCounts).map(([k, n]) => [k, (Number(n) || 0) / priorTotal])) : null;
   const notes: string[] = [];
-  if (!peer) notes.push(o.peer === null ? (o.peerNote || "No peer comparison in this engagement.") : "Peer benchmark not loaded for these levels, so there is no peer comparison.");
+  if (!peer) notes.push(o.peer === null ? (o.peerNote || "No peer comparison in this engagement.") : "Peer benchmark not loaded for these levels, so there is no peer comparison (count only). The national CMS level benchmarks are loaded on the References page.");
   if (!prior) notes.push("No prior engagement to compare with.");
   if (d.total < o.minVisits) notes.push(`Fewer than ${o.minVisits} ${t.noun}, so no comparison is flagged.`);
 
@@ -314,7 +380,7 @@ export function levelFindings(d: LevelDist, o: LevelOptions): RuleResult[] {
     const loD = sideShare(fac, d.low) - sideShare(cmp, d.low);
     const band = o.bandPp / 100;
     const value = kind === "peer" ? valueShift(d, cmp, d.ref === "X2" ? o.payerByLevel : null) : null;
-    const vs = kind === "peer" ? "the peer benchmark" : "the last engagement";
+    const vs = kind === "peer" ? (peer && isCmsNationalSource(peer.source) ? "the national Medicare benchmark" : "the peer benchmark") : "the last engagement";
     const hiLabels = d.levels.filter((l) => d.high.includes(l.code)).map((l) => l.label.toLowerCase()).join(", ");
     const loLabels = d.levels.filter((l) => d.low.includes(l.code)).map((l) => l.label.toLowerCase()).join(", ");
     const valText = value == null

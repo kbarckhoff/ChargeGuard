@@ -24,6 +24,8 @@
 // Reference vintages are pinned at job start (scan_jobs.config.state.ref_vintage,
 // audits.metadata.ref_vintage, findings.ref_vintage). A rule step that finds the
 // references were refreshed after the pin stops the job rather than mix vintages.
+// Every key on cms_reference_sources is pinned, which includes the wave 4
+// sources (level_benchmarks, clia_waived, lab_ncd).
 //
 // The scan no longer uses the legacy workflow: no finding status transitions
 // (status is always 'open'), no tiers 1-4, no finding_exceptions carry, no
@@ -35,6 +37,7 @@
 import { randomUUID } from "crypto";
 import { loadReferenceFromDb } from "./cms-reference";
 import { loadRelevantPtp } from "./ncci";
+import { loadRelevantLabNcd } from "./reference-wave4-lookup";
 import { loadDeptMaps, isStructuralCategory } from "./departments";
 import { normalizeTier, TIERS, gregRefFor, isMissingColumnError, type Tier } from "./greg-model";
 import { CARRY_SELECT, DONE_STILL_PRESENT, indexPrevious, type CarryRow } from "./finding-carry";
@@ -451,6 +454,8 @@ async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
       const codes = new Set<string>();
       for (const r of inputs.claimsExtract) if (r.hcpcs) codes.add(String(r.hcpcs));
       inputs.ptpMap = await loadRelevantPtp(db, codes);
+      // Lab NCDs (medical necessity) for the billed lab codes; empty table keeps the illustrative list.
+      await loadRelevantLabNcd(db, codes);
     }
     const ccItems = ccItemsFor(inputs);
     const evCtx = buildEvidenceCtx(inputs, fams.slice(next));

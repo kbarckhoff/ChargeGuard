@@ -31,7 +31,7 @@
 // caller passes them in EngineOptions.
 
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
-import { measureClaimsLevels, measureCdmLevels, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
+import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
 import { resolveLocality, localityFee, LOCALITY_BLOCK_TEXT, type GpciRow, type LocalityStatus } from "./locality";
 import { runClaimsRules } from "./claims-rules";
 import { runChargeCapturePairRules, runChargeCaptureBatch2Rules, runDenialRules, runPricingVsPaidRules, runProcedureFollowOnRules, runAdminFamilyRules, runPayerSpecificRules, runEdDxCompanionRules, isDenialCode, denialRuleCarc } from "./converge-rules";
@@ -42,6 +42,7 @@ import { runPeerCompetitorRules } from "./peer-rules";
 import { runRegisterCdmRules, runRegisterClaimsRules, governanceText, GOV_ID } from "./register-rules";
 import { glRouteFor, type GlRow } from "./gl-routing";
 import { normalizeHcpcs, gpciRows, levelBenchmarkRows } from "./cms-reference";
+import { apcMapRows } from "./reference-wave4-lookup";
 import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
 import {
@@ -97,6 +98,8 @@ export interface EngineOptions {
   refVintage?: Record<string, any> | null;
   /** CMS GPCI rows; default: the snapshot taken with the reference in the rule stage. */
   gpci?: GpciRow[] | null;
+  /** Whether the CMS HCPCS to APC map was loaded for X3 by APC level; default: the rule-stage snapshot. */
+  apcMapLoaded?: boolean;
   /** Level-distribution peer benchmarks (level_benchmarks); default: the rule-stage snapshot. */
   levelBenchmarks?: LevelBenchmark[] | null;
   /** Level counts from the facility's prior engagement (EngineOutput.levels of that run). */
@@ -225,7 +228,8 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "register_cdm", stage: "cdm", evidence: ["ru"], run: (i) => runRegisterCdmRules(i.items, i.usageByCode) },
   { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c) => runRegisterClaimsRules(i.items, c, i.claimsExtract) },
   // Level distribution (X1 to X4): counts only here; the findings are built in finishEngine.
-  { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers(measureCdmLevels(i.items, i.usageByCode)) },
+  // X3 also by surgical APC level family when the CMS HCPCS to APC map is loaded (reference-wave4-lookup.ts).
+  { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers([...measureCdmLevels(i.items, i.usageByCode), ...measureApcLevels(i.items, i.usageByCode, apcMapRows())]) },
   { id: "levels_claims", stage: "claims", evidence: [], run: (i) => levelCarriers(measureClaimsLevels(i.claimsExtract)) },
   // The GPCI table and level benchmarks loaded with the reference, for finishEngine.
   { id: "reference_snapshot", stage: "claims", evidence: [], run: () => [referenceSnapshot()] },
@@ -234,7 +238,7 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
 /** Rule id of the reference snapshot carrier. */
 export const SNAPSHOT_ID = "REF.snapshot";
 function referenceSnapshot(): RuleResult {
-  return { rule_id: SNAPSHOT_ID, charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "", payload: { snapshot: { gpci: gpciRows(), levelBenchmarks: levelBenchmarkRows() } } };
+  return { rule_id: SNAPSHOT_ID, charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "", payload: { snapshot: { gpci: gpciRows(), levelBenchmarks: levelBenchmarkRows(), apcMapRows: apcMapRows().length } } };
 }
 export const FAMILY_BY_ID: Record<string, RuleFamilyDef> = Object.fromEntries(RULE_FAMILIES.map((f) => [f.id, f]));
 
@@ -399,6 +403,8 @@ const DEFAULT_AUTHORITY: [RegExp, string][] = [
   [/^PVP\./, "Client remittance (835) allowed amounts compared with the CDM price"],
   [/^PT\./, "45 CFR Part 180, Hospital Price Transparency"],
   [/^12$/, "CMS HCPCS quarterly update (deleted codes)"],
+  [/^QW\.missing$/, "CMS Tests granted waived status under CLIA (bundled fallback list when the CMS list is not loaded)"],
+  [/^MN\.review$/, "CMS Lab NCD ICD-10-CM code lists for lab services; illustrative review list for other services. MAC LCDs not loaded yet"],
 ];
 export function defaultAuthority(ruleId: string): string | null {
   for (const [re, a] of DEFAULT_AUTHORITY) if (re.test(ruleId)) return a;
@@ -452,7 +458,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const isActiveRule = (id: string) => engineRuleRunsInTier(id, tier) && !disabledRules.has(id);
 
   // ── Carriers: reference snapshot and level counts ──
-  let snapshot: { gpci?: GpciRow[]; levelBenchmarks?: LevelBenchmark[] } | null = null;
+  let snapshot: { gpci?: GpciRow[]; levelBenchmarks?: LevelBenchmark[]; apcMapRows?: number } | null = null;
   const levelDists: LevelDist[] = [];
   const rest: ScanResult[] = [];
   for (const r of ruleOutputs) {
@@ -522,10 +528,15 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const peerNote = tier === "rapid" ? "The peer comparison is part of the Full Diagnostic." : "The peer group is not set (setup question 22), so there is no peer comparison.";
   const payerByLevel = payerByLevelMatcher(facts.q19);
   const x3Active = ["X3.over", "X3.under", "X3.dist"].filter(isActiveRule);
-  if (x3Active.length && isAnswered(facts.q20) && apcLevelOnly(facts.q20)) {
+  // X3 by APC level needs the CMS HCPCS to APC map (level_benchmarks source, References page).
+  const apcLoaded = opts.apcMapLoaded !== undefined ? opts.apcMapLoaded : (snapshot?.apcMapRows ?? 0) > 0 || levelDists.some(isApcLevelDist);
+  const x3ApcOnly = isAnswered(facts.q20) && apcLevelOnly(facts.q20);
+  if (x3Active.length && x3ApcOnly && !apcLoaded) {
     refBlocks.push({ rule: "X3", what: "Surgery level distribution by APC level: awaiting an APC assignment reference (not loaded)", question_id: "", owner: REFERENCE_DATA_OWNER, engine_ids: x3Active });
   }
   for (const d of levelDists) {
+    // When the facility levels surgery by APC only, its CDM tiers are not the level source.
+    if (x3ApcOnly && d.ref === "X3" && !isApcLevelDist(d)) continue;
     for (const x of levelFindings(d, { peer: peerAllowed ? (benchmarks || []) : null, peerNote, prior: opts.priorLevels ?? null, bandPp: opts.levelBandPp ?? 5, minVisits: opts.levelMinVisits ?? 30, payerByLevel })) {
       // Counts of visits by level; no single source row (the counts are in the description and payload).
       ruleResultsAll.push({ ...x, evidence: { refs: [], total: 0, basis: String(x.payload?.basis || "Level distribution.") } });

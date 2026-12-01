@@ -14,6 +14,7 @@ import referenceData from "./cms-reference-data.json";
 // cannot run. This overlay backfills asp + dosage by normalized HCPCS.
 import aspDosageData from "./asp-dosage.json";
 import type { GpciRow } from "./locality";
+import { loadWave4Aux, resetWave4 } from "./reference-wave4-lookup";
 
 export interface CmsReference {
   short_desc?: string;
@@ -98,7 +99,7 @@ async function loadMainReference(db: any): Promise<number> {
 }
 
 /** Forget the loaded overlay (tests that load a different reference set). */
-export function resetReferenceCache(): void { LIVE = null; LIVE_AT = 0; AUX = { gpci: [], levelBenchmarks: [], gpciTable: false, benchmarkTable: false }; }
+export function resetReferenceCache(): void { LIVE = null; LIVE_AT = 0; AUX = { gpci: [], levelBenchmarks: [], gpciTable: false, benchmarkTable: false }; resetWave4(); }
 
 // ── Side reference tables: GPCI and level-distribution benchmarks ──
 // Loaded with the CMS reference so a scan step that has the reference also has
@@ -130,6 +131,8 @@ export async function loadAuxReference(db: any): Promise<void> {
       .filter((r) => Number.isFinite(r.share) && r.share >= 0),
     gpciTable: g.ok, benchmarkTable: b.ok,
   };
+  // Wave 4: the CLIA waived-test list and the HCPCS to APC map (reference-wave4-lookup.ts).
+  await loadWave4Aux(db);
 }
 
 /** GPCI rows loaded with the reference (empty = not loaded). */

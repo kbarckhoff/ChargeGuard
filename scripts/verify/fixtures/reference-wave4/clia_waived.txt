@@ -1,0 +1,65 @@
+TESTS GRANTED WAIVED STATUS UNDER CLIA
+Updated December 5, 2023
+The CPT codes for the following tests do not require the modifier QW: 81002, 81025, 82270, 82272, 82962, 83026, 84830, 85013, 85651
+CPT CODE(S) TEST NAME MANUFACTURER USE
+80305QW Test product 1 Example Diagnostics Inc. Detection of analyte 1
+81003QW Test product 2 Example Diagnostics Inc. Detection of analyte 2
+82044QW Test product 3 Example Diagnostics Inc. Detection of analyte 3
+82120QW Test product 4 Example Diagnostics Inc. Detection of analyte 4
+82271QW Test product 5 Example Diagnostics Inc. Detection of analyte 5
+82274QW Test product 6 Example Diagnostics Inc. Detection of analyte 6
+82465QW Test product 7 Example Diagnostics Inc. Detection of analyte 7
+82947QW Test product 8 Example Diagnostics Inc. Detection of analyte 8
+82950QW Test product 9 Example Diagnostics Inc. Detection of analyte 9
+82951QW Test product 10 Example Diagnostics Inc. Detection of analyte 10
+82985QW Test product 11 Example Diagnostics Inc. Detection of analyte 11
+83001QW Test product 12 Example Diagnostics Inc. Detection of analyte 12
+83002QW Test product 13 Example Diagnostics Inc. Detection of analyte 13
+83036QW Test product 14 Example Diagnostics Inc. Detection of analyte 14
+83037QW Test product 15 Example Diagnostics Inc. Detection of analyte 15
+83516QW Test product 16 Example Diagnostics Inc. Detection of analyte 16
+83605QW Test product 17 Example Diagnostics Inc. Detection of analyte 17
+83655QW Test product 18 Example Diagnostics Inc. Detection of analyte 18
+83718QW Test product 19 Example Diagnostics Inc. Detection of analyte 19
+83721QW Test product 20 Example Diagnostics Inc. Detection of analyte 20
+83861QW Test product 21 Example Diagnostics Inc. Detection of analyte 21
+83880QW Test product 22 Example Diagnostics Inc. Detection of analyte 22
+83986QW Test product 23 Example Diagnostics Inc. Detection of analyte 23
+84443QW Test product 24 Example Diagnostics Inc. Detection of analyte 24
+84478QW Test product 25 Example Diagnostics Inc. Detection of analyte 25
+84703QW Test product 26 Example Diagnostics Inc. Detection of analyte 26
+85014QW Test product 27 Example Diagnostics Inc. Detection of analyte 27
+85018QW Test product 28 Example Diagnostics Inc. Detection of analyte 28
+85576QW Test product 29 Example Diagnostics Inc. Detection of analyte 29
+85610QW Test product 30 Example Diagnostics Inc. Detection of analyte 30
+86294QW Test product 31 Example Diagnostics Inc. Detection of analyte 31
+86308QW Test product 32 Example Diagnostics Inc. Detection of analyte 32
+86318QW Test product 33 Example Diagnostics Inc. Detection of analyte 33
+86386QW Test product 34 Example Diagnostics Inc. Detection of analyte 34
+86618QW Test product 35 Example Diagnostics Inc. Detection of analyte 35
+86701QW Test product 36 Example Diagnostics Inc. Detection of analyte 36
+86780QW Test product 37 Example Diagnostics Inc. Detection of analyte 37
+86803QW Test product 38 Example Diagnostics Inc. Detection of analyte 38
+87077QW Test product 39 Example Diagnostics Inc. Detection of analyte 39
+87210QW Test product 40 Example Diagnostics Inc. Detection of analyte 40
+87389QW Test product 41 Example Diagnostics Inc. Detection of analyte 41
+87400QW Test product 42 Example Diagnostics Inc. Detection of analyte 42
+87426QW Test product 43 Example Diagnostics Inc. Detection of analyte 43
+87428QW Test product 44 Example Diagnostics Inc. Detection of analyte 44
+87502QW Test product 45 Example Diagnostics Inc. Detection of analyte 45
+87631QW Test product 46 Example Diagnostics Inc. Detection of analyte 46
+87635QW Test product 47 Example Diagnostics Inc. Detection of analyte 47
+87636QW Test product 48 Example Diagnostics Inc. Detection of analyte 48
+87637QW Test product 49 Example Diagnostics Inc. Detection of analyte 49
+87651QW Test product 50 Example Diagnostics Inc. Detection of analyte 50
+87804QW Test product 51 Example Diagnostics Inc. Detection of analyte 51
+87806QW Test product 52 Example Diagnostics Inc. Detection of analyte 52
+87808QW Test product 53 Example Diagnostics Inc. Detection of analyte 53
+87809QW Test product 54 Example Diagnostics Inc. Detection of analyte 54
+87880QW Test product 55 Example Diagnostics Inc. Detection of analyte 55
+87899QW Test product 56 Example Diagnostics Inc. Detection of analyte 56
+89300QW Test product 57 Example Diagnostics Inc. Detection of analyte 57
+0240UQW Test product 58 Example Diagnostics Inc. Detection of analyte 58
+0241UQW Test product 59 Example Diagnostics Inc. Detection of analyte 59
+G0434QW Test product 60 Example Diagnostics Inc. Detection of analyte 60
+87880QW, 87651QW Combined strep A test kit Example Diagnostics Inc. Strep A antigen

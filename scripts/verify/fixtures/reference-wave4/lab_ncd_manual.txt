@@ -1,0 +1,1381 @@
+Medicare National Coverage Determinations (NCD) Coding Policy Manual and Change Report (ICD-10-CM)
+January 2027
+Table of Contents
+190.12 Urine Culture, Bacterial ........ 170
+190.13 Human Immunodeficiency Virus (HIV) Testing (Prognosis Including Monitoring) ........ 82
+190.14 Human Immunodeficiency Virus (HIV) Testing (Diagnosis) ........ 207
+190.15 Blood Counts ........ 338
+190.16 Partial Thromboplastin Time (PTT) ........ 29
+190.17 Prothrombin Time (PT) ........ 42
+190.18 Serum Iron Studies ........ 279
+190.19 Collagen Crosslinks, Any Method ........ 53
+190.20 Blood Glucose Testing ........ 192
+190.21 Glycated Hemoglobin/Glycated Protein ........ 303
+190.22 Thyroid Testing ........ 34
+190.23 Lipid Testing ........ 264
+190.24 Digoxin Therapeutic Drug Assay ........ 114
+190.25 Alpha-fetoprotein ........ 24
+190.26 Carcinoembryonic Antigen ........ 49
+190.27 Human Chorionic Gonadotropin ........ 227
+190.12 - Urine Culture, Bacterial
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+87086 Test description for 87086
+87088 Test description for 87088
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+N08.30 Condition 0
+C70.54 Condition 1
+B72.15 Condition 2
+H80.80 Condition 3
+S07.73 Condition 4
+S50.6 Condition 5
+H05.71 Condition 6
+E37.53 Condition 7
+E69.15 Condition 8
+S39.71 Condition 9
+W23.13 Condition 10
+S73.81 Condition 11
+G47.12 Condition 12
+R91.8 Condition 13
+S07.79 Condition 14
+G63.87 Condition 15
+R54.99 Condition 16
+K59.74 Condition 17
+O46.38 Condition 18
+H23.89 Condition 19
+Z31.10 Condition 20
+S38.67 Condition 21
+P43.93 Condition 22
+O36.77 Condition 23
+C15.65 Condition 24
+N21.96 Condition 25
+K19.62 Condition 26
+N05.85 Condition 27
+C97.71 Condition 28
+S40.43 Condition 29
+X44.76 Condition 30
+P74.58 Condition 31
+C11.34 Condition 32
+P89.85 Condition 33
+C07.93 Condition 34
+X39.82 Condition 35
+S87.57 Condition 36
+J91.49 Condition 37
+W44.2 Condition 38
+O45.21 Condition 39
+T14.63 Condition 40
+B27.98 Condition 41
+J16.94 Condition 42
+H50.50 Condition 43
+P10.21 Condition 44
+O51.70 Condition 45
+I17.55 Condition 46
+R35.90 Condition 47
+N45.87 Condition 48
+M29.19 Condition 49
+C22.19 Condition 50
+H84.29 Condition 51
+A62.75 Condition 52
+F33.36 Condition 53
+A18.53 Condition 54
+R47.78 Condition 55
+S40.16 Condition 56
+X65.79 Condition 57
+V86.94 Condition 58
+B58.99 Condition 59
+W71.50 Condition 60
+M51.50 Condition 61
+D61.81 Condition 62
+M07.24 Condition 63
+C26.56 Condition 64
+F14.43 Condition 65
+T06.13 Condition 66
+A72.19 Condition 67
+R12.46 Condition 68
+T03.9 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.13 - Human Immunodeficiency Virus (HIV) Testing (Prognosis Including Monitoring)
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+87536 Test description for 87536
+87539 Test description for 87539
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+G78.48 Condition 0
+E81.32 Condition 1
+L77.46 Condition 2
+P15.14 Condition 3
+P59.61 Condition 4
+P39.10 Condition 5
+E13.95 Condition 6
+K94.33 Condition 7
+P88.20 Condition 8
+Q02.26 Condition 9
+Q46.18 Condition 10
+X69.3 Condition 11
+Z67.38 Condition 12
+V11.89 Condition 13
+I66.46 Condition 14
+F45.98 Condition 15
+H68.69 Condition 16
+Z64.42 Condition 17
+V28.78 Condition 18
+Z24.30 Condition 19
+M94.29 Condition 20
+G66.63 Condition 21
+L93.3 Condition 22
+A35.60 Condition 23
+I24.88 Condition 24
+T44.57 Condition 25
+Y44.46 Condition 26
+C28.13 Condition 27
+H60.25 Condition 28
+K26.61 Condition 29
+T78.0 Condition 30
+P83.44 Condition 31
+V10.84 Condition 32
+D49.91 Condition 33
+Z25.61 Condition 34
+F55.81 Condition 35
+K11.92 Condition 36
+M59.51 Condition 37
+Y10.92 Condition 38
+F21.16 Condition 39
+A19.75 Condition 40
+O83.18 Condition 41
+T76.60 Condition 42
+W44.19 Condition 43
+R70.16 Condition 44
+A01.92 Condition 45
+V13.67 Condition 46
+Y17.55 Condition 47
+G27.3 Condition 48
+I27.37 Condition 49
+Q30.97 Condition 50
+S41.33 Condition 51
+R53.16 Condition 52
+B94.45 Condition 53
+O84.74 Condition 54
+Q53.64 Condition 55
+E68.19 Condition 56
+Q65.2 Condition 57
+O99.23 Condition 58
+T00.99 Condition 59
+E22.18 Condition 60
+P79.92 Condition 61
+D71.7 Condition 62
+K87.66 Condition 63
+Q71.61 Condition 64
+Z13.71 Condition 65
+B31.24 Condition 66
+I05.98 Condition 67
+D64.57 Condition 68
+R03.97 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.14 - Human Immunodeficiency Virus (HIV) Testing (Diagnosis)
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+86689 Test description for 86689
+86701 Test description for 86701
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+C56.41 Condition 0
+T64.77 Condition 1
+Q25.88 Condition 2
+I57.65 Condition 3
+R61.64 Condition 4
+H89.66 Condition 5
+I71.25 Condition 6
+O17.53 Condition 7
+D50.56 Condition 8
+K09.85 Condition 9
+H54.9 Condition 10
+G85.38 Condition 11
+D99.19 Condition 12
+X82.84 Condition 13
+L18.32 Condition 14
+E59.28 Condition 15
+Y12.50 Condition 16
+P20.85 Condition 17
+H20.90 Condition 18
+N65.51 Condition 19
+K53.25 Condition 20
+L40.11 Condition 21
+Y46.2 Condition 22
+K70.58 Condition 23
+O90.2 Condition 24
+M42.66 Condition 25
+T37.65 Condition 26
+C14.29 Condition 27
+D10.33 Condition 28
+I05.99 Condition 29
+F34.96 Condition 30
+E54.86 Condition 31
+I51.19 Condition 32
+R65.73 Condition 33
+P89.41 Condition 34
+C35.7 Condition 35
+X23.54 Condition 36
+C34.2 Condition 37
+V11.33 Condition 38
+C77.28 Condition 39
+C33.15 Condition 40
+O01.43 Condition 41
+R53.34 Condition 42
+T16.5 Condition 43
+Q90.30 Condition 44
+D20.33 Condition 45
+B23.25 Condition 46
+J80.39 Condition 47
+Q97.26 Condition 48
+J57.64 Condition 49
+W22.34 Condition 50
+L02.32 Condition 51
+B01.2 Condition 52
+Y64.70 Condition 53
+G65.60 Condition 54
+H57.13 Condition 55
+W83.55 Condition 56
+W63.69 Condition 57
+M64.39 Condition 58
+X27.29 Condition 59
+K25.90 Condition 60
+Y81.17 Condition 61
+M44.6 Condition 62
+E01.9 Condition 63
+V94.32 Condition 64
+N20.7 Condition 65
+C85.48 Condition 66
+Q85.36 Condition 67
+T31.88 Condition 68
+J05.58 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.15 - Blood Counts
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+85025 Test description for 85025
+85027 Test description for 85027
+85004 Test description for 85004
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Z00.01 Encounter for general adult medical examination with abnormal findings
+Z13.0 Encounter for screening for diseases of the blood
+F20.34 Condition 0
+O00.33 Condition 1
+L42.70 Condition 2
+K31.4 Condition 3
+J27.45 Condition 4
+F00.42 Condition 5
+M10.60 Condition 6
+I64.83 Condition 7
+G31.64 Condition 8
+Z00.11 Condition 9
+I11.18 Condition 10
+M75.5 Condition 11
+M02.38 Condition 12
+J80.29 Condition 13
+C74.67 Condition 14
+Z19.84 Condition 15
+X76.49 Condition 16
+Z41.92 Condition 17
+P19.36 Condition 18
+Y79.82 Condition 19
+E05.91 Condition 20
+Q80.54 Condition 21
+Y89.64 Condition 22
+E67.96 Condition 23
+Q72.2 Condition 24
+W74.91 Condition 25
+W88.82 Condition 26
+H10.3 Condition 27
+B17.81 Condition 28
+L13.48 Condition 29
+O71.6 Condition 30
+V02.80 Condition 31
+R87.31 Condition 32
+P33.0 Condition 33
+O08.95 Condition 34
+Q68.11 Condition 35
+W67.8 Condition 36
+Y94.60 Condition 37
+I09.33 Condition 38
+H93.96 Condition 39
+G29.94 Condition 40
+V58.63 Condition 41
+M09.61 Condition 42
+W36.98 Condition 43
+B78.80 Condition 44
+V25.9 Condition 45
+T18.42 Condition 46
+I83.95 Condition 47
+X38.79 Condition 48
+S17.1 Condition 49
+P07.62 Condition 50
+I86.12 Condition 51
+X27.86 Condition 52
+P37.90 Condition 53
+Q36.59 Condition 54
+O59.98 Condition 55
+D70.25 Condition 56
+J10.60 Condition 57
+A37.58 Condition 58
+C64.57 Condition 59
+I49.26 Condition 60
+G09.74 Condition 61
+C18.95 Condition 62
+Q33.46 Condition 63
+E77.80 Condition 64
+Q35.14 Condition 65
+X46.29 Condition 66
+P62.50 Condition 67
+A20.0 Condition 68
+P87.57 Condition 69
+Documentation Requirements
+Text.
+190.16 - Partial Thromboplastin Time (PTT)
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+85730 Test description for 85730
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+M38.93 Condition 0
+E53.44 Condition 1
+M40.15 Condition 2
+K00.41 Condition 3
+Z43.50 Condition 4
+D25.91 Condition 5
+A94.37 Condition 6
+I47.8 Condition 7
+M49.75 Condition 8
+C46.54 Condition 9
+Z35.6 Condition 10
+I13.6 Condition 11
+W36.81 Condition 12
+E31.34 Condition 13
+N65.40 Condition 14
+G98.47 Condition 15
+N03.97 Condition 16
+V51.70 Condition 17
+R26.92 Condition 18
+C06.93 Condition 19
+N57.78 Condition 20
+Z17.82 Condition 21
+J62.6 Condition 22
+R16.21 Condition 23
+P53.43 Condition 24
+J38.32 Condition 25
+Y94.83 Condition 26
+I51.83 Condition 27
+H38.61 Condition 28
+R85.50 Condition 29
+D21.82 Condition 30
+F09.26 Condition 31
+Q63.70 Condition 32
+H57.42 Condition 33
+Z57.54 Condition 34
+E70.24 Condition 35
+H11.22 Condition 36
+K71.11 Condition 37
+K30.47 Condition 38
+I72.25 Condition 39
+A95.52 Condition 40
+M52.95 Condition 41
+Q26.48 Condition 42
+I43.96 Condition 43
+B63.35 Condition 44
+S46.16 Condition 45
+W64.67 Condition 46
+V27.11 Condition 47
+I31.49 Condition 48
+M82.57 Condition 49
+N39.2 Condition 50
+E04.54 Condition 51
+X97.60 Condition 52
+S62.0 Condition 53
+C50.67 Condition 54
+O57.31 Condition 55
+D28.19 Condition 56
+E66.87 Condition 57
+D92.89 Condition 58
+V97.58 Condition 59
+C70.99 Condition 60
+B00.16 Condition 61
+H72.4 Condition 62
+V91.38 Condition 63
+E80.32 Condition 64
+Q81.55 Condition 65
+X97.14 Condition 66
+D09.38 Condition 67
+Q74.24 Condition 68
+M33.28 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.17 - Prothrombin Time (PT)
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+85610 Test description for 85610
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+T00.1 Condition 0
+R38.58 Condition 1
+I40.82 Condition 2
+H60.67 Condition 3
+H70.31 Condition 4
+A52.90 Condition 5
+V39.7 Condition 6
+A24.63 Condition 7
+W82.53 Condition 8
+C32.29 Condition 9
+W54.47 Condition 10
+H63.4 Condition 11
+X43.91 Condition 12
+N46.87 Condition 13
+M25.0 Condition 14
+J94.64 Condition 15
+C26.63 Condition 16
+G39.98 Condition 17
+G29.59 Condition 18
+H33.97 Condition 19
+J13.79 Condition 20
+P78.23 Condition 21
+H62.53 Condition 22
+W07.76 Condition 23
+E50.6 Condition 24
+G03.76 Condition 25
+E53.6 Condition 26
+X07.23 Condition 27
+M57.91 Condition 28
+K93.14 Condition 29
+C21.42 Condition 30
+G23.83 Condition 31
+Q95.59 Condition 32
+B39.85 Condition 33
+Y48.47 Condition 34
+K56.21 Condition 35
+D00.10 Condition 36
+I10.44 Condition 37
+N15.71 Condition 38
+Z26.48 Condition 39
+L98.39 Condition 40
+N11.6 Condition 41
+X60.25 Condition 42
+L69.57 Condition 43
+G41.46 Condition 44
+Y60.3 Condition 45
+V52.31 Condition 46
+V98.51 Condition 47
+B48.4 Condition 48
+O08.7 Condition 49
+I24.95 Condition 50
+C77.43 Condition 51
+L34.42 Condition 52
+T05.33 Condition 53
+Y91.88 Condition 54
+K35.38 Condition 55
+A92.96 Condition 56
+T81.8 Condition 57
+A29.13 Condition 58
+P91.59 Condition 59
+Z49.32 Condition 60
+N63.16 Condition 61
+P23.1 Condition 62
+Y38.88 Condition 63
+Z19.77 Condition 64
+H41.40 Condition 65
+O46.76 Condition 66
+C65.25 Condition 67
+M96.20 Condition 68
+H52.8 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.18 - Serum Iron Studies
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+82728 Test description for 82728
+83540 Test description for 83540
+83550 Test description for 83550
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+V04.61 Condition 0
+R69.41 Condition 1
+F54.13 Condition 2
+C33.79 Condition 3
+C26.12 Condition 4
+N63.90 Condition 5
+O22.29 Condition 6
+E53.58 Condition 7
+T86.30 Condition 8
+Y68.99 Condition 9
+W97.15 Condition 10
+Z37.37 Condition 11
+I72.34 Condition 12
+L32.94 Condition 13
+I25.56 Condition 14
+H23.31 Condition 15
+H19.36 Condition 16
+S24.41 Condition 17
+C50.32 Condition 18
+H64.67 Condition 19
+H83.12 Condition 20
+V59.4 Condition 21
+D00.60 Condition 22
+H57.47 Condition 23
+B37.29 Condition 24
+D06.24 Condition 25
+T74.24 Condition 26
+C47.65 Condition 27
+F57.77 Condition 28
+I99.99 Condition 29
+W00.13 Condition 30
+V76.90 Condition 31
+T44.27 Condition 32
+B47.43 Condition 33
+E05.26 Condition 34
+I04.76 Condition 35
+Y83.26 Condition 36
+A41.52 Condition 37
+W47.23 Condition 38
+T39.9 Condition 39
+G04.63 Condition 40
+R61.8 Condition 41
+N12.50 Condition 42
+W70.19 Condition 43
+V68.11 Condition 44
+V20.50 Condition 45
+X34.52 Condition 46
+J85.39 Condition 47
+N06.39 Condition 48
+Y72.45 Condition 49
+N53.2 Condition 50
+Z46.82 Condition 51
+G50.93 Condition 52
+M26.0 Condition 53
+N20.54 Condition 54
+D11.51 Condition 55
+S46.58 Condition 56
+Z20.16 Condition 57
+A06.70 Condition 58
+E82.50 Condition 59
+C73.79 Condition 60
+L94.64 Condition 61
+F18.44 Condition 62
+J20.66 Condition 63
+F08.13 Condition 64
+M62.96 Condition 65
+G38.16 Condition 66
+B61.40 Condition 67
+B77.81 Condition 68
+M11.91 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.19 - Collagen Crosslinks, Any Method
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+82523 Test description for 82523
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+T88.20 Condition 0
+V28.79 Condition 1
+M78.25 Condition 2
+P23.72 Condition 3
+G05.51 Condition 4
+Q20.49 Condition 5
+L15.19 Condition 6
+H92.24 Condition 7
+B71.96 Condition 8
+W04.85 Condition 9
+K15.49 Condition 10
+T58.70 Condition 11
+V99.39 Condition 12
+V53.39 Condition 13
+S31.54 Condition 14
+M84.47 Condition 15
+O64.56 Condition 16
+F02.0 Condition 17
+T62.59 Condition 18
+H57.97 Condition 19
+T99.58 Condition 20
+F60.51 Condition 21
+D08.16 Condition 22
+L55.46 Condition 23
+C56.64 Condition 24
+Q84.5 Condition 25
+B81.16 Condition 26
+C93.40 Condition 27
+Z92.65 Condition 28
+C06.96 Condition 29
+Q48.83 Condition 30
+E03.8 Condition 31
+T93.88 Condition 32
+D24.16 Condition 33
+P36.21 Condition 34
+W92.28 Condition 35
+C44.78 Condition 36
+Z32.20 Condition 37
+K78.35 Condition 38
+O18.32 Condition 39
+Q61.26 Condition 40
+S33.78 Condition 41
+Q30.40 Condition 42
+L04.25 Condition 43
+F51.20 Condition 44
+V35.86 Condition 45
+K48.21 Condition 46
+I14.98 Condition 47
+Q06.81 Condition 48
+L57.71 Condition 49
+Q74.88 Condition 50
+D32.68 Condition 51
+V50.94 Condition 52
+L33.48 Condition 53
+L73.18 Condition 54
+L42.97 Condition 55
+C56.29 Condition 56
+F78.95 Condition 57
+B37.66 Condition 58
+I39.81 Condition 59
+S84.40 Condition 60
+Y00.95 Condition 61
+B28.19 Condition 62
+J78.80 Condition 63
+N53.65 Condition 64
+L06.16 Condition 65
+P29.78 Condition 66
+V05.2 Condition 67
+B00.72 Condition 68
+L38.13 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.20 - Blood Glucose Testing
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+82947 Test description for 82947
+82948 Test description for 82948
+82962 Test description for 82962
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+Q45.68 Condition 0
+H52.74 Condition 1
+J75.17 Condition 2
+G46.79 Condition 3
+P20.17 Condition 4
+A31.90 Condition 5
+E57.12 Condition 6
+C81.18 Condition 7
+W34.51 Condition 8
+I01.7 Condition 9
+V71.44 Condition 10
+T82.74 Condition 11
+O77.66 Condition 12
+Y63.31 Condition 13
+F00.5 Condition 14
+B68.3 Condition 15
+M23.30 Condition 16
+F07.99 Condition 17
+D01.78 Condition 18
+R84.25 Condition 19
+E52.25 Condition 20
+Q77.82 Condition 21
+Q82.82 Condition 22
+N78.22 Condition 23
+Q39.8 Condition 24
+J80.6 Condition 25
+Y61.91 Condition 26
+R00.48 Condition 27
+N95.59 Condition 28
+C94.83 Condition 29
+O22.28 Condition 30
+D33.29 Condition 31
+V04.15 Condition 32
+K95.88 Condition 33
+I91.6 Condition 34
+I81.70 Condition 35
+W55.87 Condition 36
+Q33.37 Condition 37
+V27.10 Condition 38
+Q01.21 Condition 39
+I30.95 Condition 40
+G20.95 Condition 41
+K24.49 Condition 42
+K76.30 Condition 43
+M80.88 Condition 44
+W68.60 Condition 45
+P67.89 Condition 46
+A03.55 Condition 47
+Y29.73 Condition 48
+J27.50 Condition 49
+T74.9 Condition 50
+S21.18 Condition 51
+B03.14 Condition 52
+D79.20 Condition 53
+L18.89 Condition 54
+A03.5 Condition 55
+E88.82 Condition 56
+V05.89 Condition 57
+C94.5 Condition 58
+C75.97 Condition 59
+L25.68 Condition 60
+W08.96 Condition 61
+X49.13 Condition 62
+H26.26 Condition 63
+D04.4 Condition 64
+Z81.11 Condition 65
+Z80.80 Condition 66
+J61.12 Condition 67
+E12.96 Condition 68
+V26.37 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.21 - Glycated Hemoglobin/Glycated Protein
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+83036 Test description for 83036
+82985 Test description for 82985
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+K43.54 Condition 0
+I02.44 Condition 1
+I36.6 Condition 2
+X97.47 Condition 3
+K98.77 Condition 4
+Q60.36 Condition 5
+T95.3 Condition 6
+N03.55 Condition 7
+Q98.12 Condition 8
+L60.90 Condition 9
+B68.72 Condition 10
+G91.11 Condition 11
+S36.21 Condition 12
+N00.67 Condition 13
+G36.97 Condition 14
+Z06.0 Condition 15
+L62.12 Condition 16
+P88.23 Condition 17
+P75.44 Condition 18
+Q33.73 Condition 19
+F36.27 Condition 20
+X29.63 Condition 21
+F14.81 Condition 22
+Z10.62 Condition 23
+X71.13 Condition 24
+V41.45 Condition 25
+D51.50 Condition 26
+Y11.54 Condition 27
+V03.47 Condition 28
+G38.33 Condition 29
+N69.64 Condition 30
+F48.80 Condition 31
+H58.16 Condition 32
+R76.96 Condition 33
+X96.77 Condition 34
+V04.44 Condition 35
+S41.66 Condition 36
+E57.84 Condition 37
+R94.41 Condition 38
+F59.56 Condition 39
+X98.32 Condition 40
+S29.16 Condition 41
+K59.82 Condition 42
+X30.64 Condition 43
+G34.38 Condition 44
+Z90.79 Condition 45
+E92.19 Condition 46
+H92.41 Condition 47
+T66.44 Condition 48
+F30.41 Condition 49
+G33.93 Condition 50
+D21.84 Condition 51
+D25.49 Condition 52
+E18.38 Condition 53
+Y38.55 Condition 54
+I25.13 Condition 55
+V13.35 Condition 56
+G49.59 Condition 57
+B01.51 Condition 58
+N88.28 Condition 59
+Q80.37 Condition 60
+O02.18 Condition 61
+I77.94 Condition 62
+M00.94 Condition 63
+H55.89 Condition 64
+S75.95 Condition 65
+V53.29 Condition 66
+W92.83 Condition 67
+Z82.89 Condition 68
+S29.86 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.22 - Thyroid Testing
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+84436 Test description for 84436
+84439 Test description for 84439
+84443 Test description for 84443
+84479 Test description for 84479
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+E03.9 Hypothyroidism, unspecified
+E05.90 Thyrotoxicosis, unspecified
+E07.9 Disorder of thyroid, unspecified
+R94.6 Abnormal results of thyroid function studies
+F82.15 Condition 0
+O55.40 Condition 1
+I80.89 Condition 2
+D53.31 Condition 3
+M91.91 Condition 4
+V20.32 Condition 5
+N61.58 Condition 6
+A79.52 Condition 7
+Q86.84 Condition 8
+F83.41 Condition 9
+P13.4 Condition 11
+I69.27 Condition 12
+F91.25 Condition 13
+Q44.12 Condition 14
+S58.69 Condition 15
+G91.60 Condition 16
+Q02.81 Condition 17
+L66.43 Condition 18
+N94.58 Condition 19
+G87.23 Condition 20
+M65.97 Condition 21
+D93.78 Condition 22
+L81.7 Condition 23
+I35.48 Condition 24
+M07.1 Condition 25
+C53.53 Condition 26
+V89.86 Condition 27
+L74.33 Condition 28
+D28.38 Condition 29
+Y51.67 Condition 30
+H50.59 Condition 31
+G21.16 Condition 32
+G60.82 Condition 34
+R92.28 Condition 35
+E45.85 Condition 36
+V52.59 Condition 37
+J97.70 Condition 38
+V16.99 Condition 39
+P45.29 Condition 40
+I90.48 Condition 41
+W32.54 Condition 42
+W23.61 Condition 43
+A92.35 Condition 44
+L31.83 Condition 45
+J41.61 Condition 46
+P54.79 Condition 47
+V10.84 Condition 48
+L19.38 Condition 49
+M07.10 Condition 50
+S41.17 Condition 51
+Q44.81 Condition 52
+S01.84 Condition 53
+A26.9 Condition 54
+V37.32 Condition 55
+T12.74 Condition 56
+E29.23 Condition 57
+E26.51 Condition 59
+R21.78 Condition 60
+X77.11 Condition 61
+W70.81 Condition 62
+J25.63 Condition 63
+X27.67 Condition 64
+C94.56 Condition 65
+W14.71 Condition 66
+D33.53 Condition 67
+H17.60 Condition 68
+P71.7 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.23 - Lipid Testing
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+80061 Test description for 80061
+82465 Test description for 82465
+83718 Test description for 83718
+84478 Test description for 84478
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+P59.18 Condition 0
+X62.31 Condition 1
+P21.69 Condition 2
+T94.0 Condition 3
+F41.59 Condition 4
+X72.63 Condition 5
+W37.59 Condition 6
+L54.53 Condition 7
+W09.23 Condition 8
+V46.81 Condition 9
+V03.2 Condition 10
+T05.87 Condition 11
+Y42.12 Condition 12
+Q61.62 Condition 13
+Z18.4 Condition 14
+G91.53 Condition 15
+V16.43 Condition 16
+D84.46 Condition 17
+K60.99 Condition 18
+Q70.98 Condition 19
+G36.55 Condition 20
+K54.32 Condition 21
+R06.37 Condition 22
+J45.63 Condition 23
+M42.64 Condition 24
+I64.44 Condition 25
+G83.63 Condition 26
+D42.24 Condition 27
+K91.38 Condition 28
+E75.81 Condition 29
+C05.51 Condition 30
+Y70.51 Condition 31
+R73.6 Condition 32
+M38.13 Condition 33
+A05.24 Condition 34
+P77.98 Condition 35
+W07.64 Condition 36
+R78.48 Condition 37
+T18.80 Condition 38
+W89.88 Condition 39
+T87.10 Condition 40
+G05.85 Condition 41
+V58.80 Condition 42
+Z22.12 Condition 43
+W23.4 Condition 44
+N99.12 Condition 45
+V01.47 Condition 46
+E39.71 Condition 47
+X33.38 Condition 48
+F53.4 Condition 49
+K02.55 Condition 50
+S82.74 Condition 51
+B63.72 Condition 52
+Q05.15 Condition 53
+Z53.73 Condition 54
+X51.57 Condition 55
+C01.87 Condition 56
+M76.75 Condition 57
+W19.60 Condition 58
+Z52.70 Condition 59
+D10.82 Condition 60
+P27.19 Condition 61
+V01.54 Condition 62
+A01.87 Condition 63
+W15.11 Condition 64
+G15.16 Condition 65
+P02.35 Condition 66
+Y72.31 Condition 67
+O93.95 Condition 68
+F06.46 Condition 69
+E78.00-E78.5 Disorders of lipoprotein metabolism (range)
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.24 - Digoxin Therapeutic Drug Assay
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+80162 Test description for 80162
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+Z95.91 Condition 0
+X18.93 Condition 1
+Z10.37 Condition 2
+V71.90 Condition 3
+P58.85 Condition 4
+I06.91 Condition 5
+B01.7 Condition 6
+A83.87 Condition 7
+T10.49 Condition 8
+J39.93 Condition 9
+T21.62 Condition 10
+T07.40 Condition 11
+L73.93 Condition 12
+O60.86 Condition 13
+F18.14 Condition 14
+L82.20 Condition 15
+V53.61 Condition 16
+M99.57 Condition 17
+I96.72 Condition 18
+K37.35 Condition 19
+B79.83 Condition 20
+X76.42 Condition 21
+T92.1 Condition 22
+E76.39 Condition 23
+S54.31 Condition 24
+M49.87 Condition 25
+M77.98 Condition 26
+H57.36 Condition 27
+X00.41 Condition 28
+I34.54 Condition 29
+F75.97 Condition 30
+B36.18 Condition 31
+S18.35 Condition 32
+R87.99 Condition 33
+P44.68 Condition 34
+C69.70 Condition 35
+P48.25 Condition 36
+Z92.29 Condition 37
+J77.7 Condition 38
+W50.59 Condition 39
+X26.32 Condition 40
+S96.1 Condition 41
+M58.69 Condition 42
+C68.45 Condition 43
+Z08.29 Condition 44
+M74.66 Condition 45
+I66.41 Condition 46
+P64.75 Condition 47
+G24.27 Condition 48
+G11.23 Condition 49
+X37.46 Condition 50
+S72.45 Condition 51
+M99.66 Condition 52
+E31.5 Condition 53
+P47.13 Condition 54
+L80.59 Condition 55
+C19.40 Condition 56
+T03.44 Condition 57
+I66.77 Condition 58
+A12.4 Condition 59
+G72.62 Condition 60
+S72.27 Condition 61
+I99.35 Condition 62
+N12.57 Condition 63
+Z75.77 Condition 64
+E32.4 Condition 65
+K25.23 Condition 66
+M10.3 Condition 67
+B04.71 Condition 68
+L90.58 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.25 - Alpha-fetoprotein
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+82105 Test description for 82105
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+P08.76 Condition 0
+V50.15 Condition 1
+X11.32 Condition 2
+K72.29 Condition 3
+V11.85 Condition 4
+Q50.23 Condition 5
+O20.47 Condition 6
+H92.28 Condition 7
+F04.32 Condition 8
+L07.70 Condition 9
+A06.33 Condition 10
+Q90.94 Condition 11
+V97.61 Condition 12
+B12.18 Condition 13
+K96.0 Condition 14
+G86.95 Condition 15
+J75.75 Condition 16
+O97.83 Condition 17
+D60.41 Condition 18
+L32.49 Condition 19
+D47.61 Condition 20
+M21.56 Condition 21
+H18.86 Condition 22
+A59.91 Condition 23
+G04.20 Condition 24
+H09.79 Condition 25
+L95.17 Condition 26
+Z57.12 Condition 27
+M02.80 Condition 28
+C57.43 Condition 29
+K29.61 Condition 30
+D80.46 Condition 31
+E42.28 Condition 32
+Y07.23 Condition 33
+X57.70 Condition 34
+E56.19 Condition 35
+I53.52 Condition 36
+H19.3 Condition 37
+I73.37 Condition 38
+K21.33 Condition 39
+P13.40 Condition 40
+O61.14 Condition 41
+E65.7 Condition 42
+V85.27 Condition 43
+R61.36 Condition 44
+D32.96 Condition 45
+G46.55 Condition 46
+I30.30 Condition 47
+D49.37 Condition 48
+N20.7 Condition 49
+Y37.18 Condition 50
+V02.56 Condition 51
+Q43.65 Condition 52
+E56.0 Condition 53
+Q36.23 Condition 54
+L55.5 Condition 55
+N27.35 Condition 56
+S23.17 Condition 57
+F66.98 Condition 58
+H91.22 Condition 59
+G76.10 Condition 60
+C77.93 Condition 61
+P97.35 Condition 62
+F26.17 Condition 63
+T85.90 Condition 64
+V24.74 Condition 65
+J25.1 Condition 66
+C88.93 Condition 67
+Q52.92 Condition 68
+B66.44 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.26 - Carcinoembryonic Antigen
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+82378 Test description for 82378
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+K36.81 Condition 0
+P11.1 Condition 1
+N97.61 Condition 2
+E85.34 Condition 3
+H23.72 Condition 4
+L04.20 Condition 5
+X47.73 Condition 6
+T00.45 Condition 7
+Q57.66 Condition 8
+C15.45 Condition 9
+X31.41 Condition 10
+Z91.48 Condition 11
+S96.7 Condition 12
+J13.93 Condition 13
+P57.65 Condition 14
+A67.68 Condition 15
+E02.31 Condition 16
+C28.79 Condition 17
+F21.13 Condition 18
+J32.71 Condition 19
+A02.12 Condition 20
+X94.24 Condition 21
+I02.76 Condition 22
+V73.59 Condition 23
+Q30.89 Condition 24
+O13.44 Condition 25
+D91.22 Condition 26
+B34.15 Condition 27
+O63.74 Condition 28
+Q97.35 Condition 29
+D15.15 Condition 30
+M17.69 Condition 31
+S29.29 Condition 32
+E85.73 Condition 33
+O95.50 Condition 34
+F02.81 Condition 35
+M88.53 Condition 36
+T77.67 Condition 37
+B50.6 Condition 38
+Z46.43 Condition 39
+M30.42 Condition 40
+X55.72 Condition 41
+K51.71 Condition 42
+B41.66 Condition 43
+E87.45 Condition 44
+H54.84 Condition 45
+V01.46 Condition 46
+D67.23 Condition 47
+C41.55 Condition 48
+G64.85 Condition 49
+A28.17 Condition 50
+N50.99 Condition 51
+O81.5 Condition 52
+B04.82 Condition 53
+T34.86 Condition 54
+T34.80 Condition 55
+R04.79 Condition 56
+D32.15 Condition 57
+Q01.55 Condition 58
+H05.36 Condition 59
+D39.44 Condition 60
+V21.15 Condition 61
+B76.65 Condition 62
+I10.59 Condition 63
+S68.18 Condition 64
+O15.65 Condition 65
+E37.52 Condition 66
+S36.35 Condition 67
+H94.11 Condition 68
+Y69.36 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.
+190.27 - Human Chorionic Gonadotropin
+Other Names/Abbreviations
+Description
+Some descriptive text about the test.
+HCPCS Codes (Alphanumeric, CPT AMA)
+Code Description
+84702 Test description for 84702
+ICD-10-CM Codes Covered by Medicare Program
+Code Description
+O78.88 Condition 0
+S28.83 Condition 1
+M25.70 Condition 2
+X46.58 Condition 3
+R38.78 Condition 4
+P60.39 Condition 5
+A31.42 Condition 6
+H24.65 Condition 7
+R49.74 Condition 8
+M01.45 Condition 9
+F30.41 Condition 10
+R41.62 Condition 11
+I36.27 Condition 12
+J07.98 Condition 13
+A20.70 Condition 14
+C77.44 Condition 15
+O84.7 Condition 16
+Q49.56 Condition 17
+L94.97 Condition 18
+D66.28 Condition 19
+W94.19 Condition 20
+N43.85 Condition 21
+L17.86 Condition 22
+G78.78 Condition 23
+I66.12 Condition 24
+Y95.97 Condition 25
+P34.80 Condition 26
+X80.90 Condition 27
+E52.13 Condition 28
+A52.98 Condition 29
+R74.15 Condition 30
+P50.73 Condition 31
+E53.35 Condition 32
+T77.14 Condition 33
+M57.88 Condition 34
+O36.92 Condition 35
+L37.45 Condition 36
+M67.71 Condition 37
+T49.82 Condition 38
+K00.95 Condition 39
+P48.56 Condition 40
+J23.68 Condition 41
+J18.55 Condition 42
+S48.74 Condition 43
+H11.42 Condition 44
+K77.31 Condition 45
+K26.54 Condition 46
+A03.6 Condition 47
+I72.63 Condition 48
+J68.99 Condition 49
+J68.79 Condition 50
+N66.66 Condition 51
+Y87.55 Condition 52
+M59.45 Condition 53
+B76.86 Condition 54
+L57.1 Condition 55
+W08.67 Condition 56
+H12.52 Condition 57
+L64.51 Condition 58
+V71.73 Condition 59
+E24.53 Condition 60
+P51.56 Condition 61
+Z79.75 Condition 62
+K88.67 Condition 63
+Y11.21 Condition 64
+L40.46 Condition 65
+C39.65 Condition 66
+F14.83 Condition 67
+J88.43 Condition 68
+Q53.80 Condition 69
+ICD-10-CM Codes That Do Not Support Medical Necessity
+Code Description
+Z00.00 Encounter for general adult medical examination without abnormal findings
+Documentation Requirements
+Text.

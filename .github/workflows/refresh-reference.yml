@@ -38,6 +38,8 @@ jobs:
           ONLY: ${{ github.event.inputs.only }}
           FORCE: ${{ github.event.inputs.force }}
         # The MPFS source imports src/lib/cms-rvu.ts (RVU + GPCI parsers shared with the app).
+        # level_benchmarks (data.cms.gov), clia_waived and lab_ncd import src/lib/reference-wave4-load.ts
+        # (shared with the app); ONLY=level_benchmarks,clia_waived,lab_ncd FORCE=true loads just those.
         run: node --experimental-strip-types scripts/refresh-reference.mjs
       - name: Refresh NCCI (PTP + MUE)
         # NCCI PTP is ~1.7M pairs, so give Node extra heap. Runs every quarter

@@ -6,7 +6,9 @@
 // records the error — so a CMS format change can never silently corrupt rates.
 //
 // Adding a source = write its refresher (download + parse to ParsedRow[]) and
-// register it in REFRESHERS. Everything else (validation, persistence, metadata,
+// register it in REFRESHERS. Sources with their own tables (NCCI PTP, MPFS +
+// GPCI, and the wave 4 level benchmarks / CLIA waived tests / Lab NCDs) are
+// routed in refreshSource(). Everything else (validation, persistence, metadata,
 // the cron trigger, and the Benchmarks status UI) is already wired.
 
 import { createClient } from "@supabase/supabase-js";
@@ -391,9 +393,30 @@ export async function refreshMpfsAndGpci(s: SourceStatus, o: { url?: string | nu
   }
 }
 
+/**
+ * Wave 4 sources (level_benchmarks, clia_waived, lab_ncd) write their own
+ * tables (reference-wave4-load.ts): each resolves the newest release, validates
+ * it (minimum rows, key columns present and typed) and only then replaces the
+ * live rows, recording vintage + source URL on cms_reference_sources.
+ */
+export async function refreshWave4Source(s: SourceStatus, o: { url?: string | null } = {}): Promise<RefreshOutcome> {
+  try {
+    const { refreshWave4 } = await import("./reference-wave4");
+    const r = await refreshWave4(admin(), s.key as any, o);
+    if (r.status === "loaded") return { key: s.key, status: "refreshed", rows: r.rows, vintage: r.vintage || undefined, cmsUrl: r.sourceUrl || s.cmsUrl, ...(r.problems?.length ? { error: `partly loaded: ${r.problems.join("; ")}` } : {}) };
+    return { key: s.key, status: "failed", error: (r.problems || []).join("; ") || "not loaded", cmsUrl: s.cmsUrl };
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    await recordFailure(s.key, msg);
+    return { key: s.key, status: "failed", error: msg };
+  }
+}
+
 export async function refreshSource(s: SourceStatus): Promise<RefreshOutcome> {
   // NCCI PTP writes code-pairs to its own table, not cms_reference.
   if (s.key === "ncci_ptp") return refreshNcciPtpTable(s);
+  // Wave 4 sources have their own tables.
+  if (s.key === "level_benchmarks" || s.key === "clia_waived" || s.key === "lab_ncd") return refreshWave4Source(s);
   // The RVU zip loads cms_reference (MPFS) and cms_gpci together.
   if (s.key === "mpfs") return refreshMpfsAndGpci(s);
   const refresher = REFRESHERS[s.key];

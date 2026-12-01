@@ -32,6 +32,7 @@
 import type { RuleResult } from "./cdm-reference-rules";
 import { getReference, normalizeHcpcs } from "./cms-reference";
 import type { SetupFacts } from "./setup-questions";
+import { cliaWaivedState, labNcdFor, labNcdLoaded, labNcdVintage, ncdFails } from "./reference-wave4-lookup";
 
 /** Prefix of the stand-in / not-tied anchor ids (same as scan-engine SYNTH). */
 const SYNTH = "claims:";
@@ -136,20 +137,36 @@ export const isSadException = (h: string) => !!h && (siOf(h) === "M" || /^J76\d\
 const isSeparatelyPayableDrug = (h: string) => !!h && ["K", "G"].includes(siOf(h));
 
 /**
- * CLIA-waived tests commonly performed at the point of care. A small bundled
- * list (not the full CMS waived-test list): 87880 strep A, 87804 influenza,
- * 82947 / 82962 glucose, 85018 hemoglobin, 81002 / 81025 urinalysis and urine
- * pregnancy, 87426 / 87635 SARS-CoV-2, 86308 mononucleosis, 85610 PT/INR, 83036
- * hemoglobin A1c, 80305 drug screen. Source: CMS "Tests granted waived status
- * under CLIA" list (codes requiring modifier QW); check the current quarterly list.
+ * CLIA-waived tests. The list comes from the CMS "Tests granted waived status
+ * under CLIA" file loaded on the References page (clia_waived_tests, refreshed
+ * quarterly); only codes the file lists WITH QW are checked (the list's
+ * QW-exempt codes such as 81002 are not). When that list is not loaded, this
+ * small bundled FALLBACK of common point-of-care tests is used instead, and the
+ * finding says so: 87880 strep A, 87804 influenza, 82947 / 82962 glucose, 85018
+ * hemoglobin, 81002 / 81025 urinalysis and urine pregnancy, 87426 / 87635
+ * SARS-CoV-2, 86308 mononucleosis, 85610 PT/INR, 83036 hemoglobin A1c, 80305
+ * drug screen.
  */
 export const CLIA_WAIVED = new Set(["87880", "87804", "82947", "85018", "81002", "81025", "87426", "87635", "86308", "82962", "85610", "83036", "80305"]);
+/** Codes QW.missing checks: the loaded CMS list (QW-required codes only), else the bundled fallback. */
+export function qwRequiredCodes(): { codes: Set<string>; loaded: boolean; vintage: string | null } {
+  const st = cliaWaivedState();
+  if (!st) return { codes: CLIA_WAIVED, loaded: false, vintage: null };
+  return { codes: new Set([...st.byCode.values()].filter((e) => e.qw_required).map((e) => e.hcpcs)), loaded: true, vintage: st.vintage };
+}
 
 /**
- * Medical necessity review list: high-risk services and diagnoses that commonly
- * fail Medicare coverage edits (routine exam, screening without a covered
- * screening benefit, nonspecific symptoms). Illustrative; the governing LCD / NCD
- * for the facility's contractor decides coverage.
+ * Medical necessity (#30), two paths:
+ *  1. Lab services under a CMS Lab NCD (lab_ncd tables, loaded quarterly on the
+ *     References page): a Medicare line is listed when none of its diagnoses is
+ *     on the NCD's covered ICD-10-CM list, or (for an NCD that publishes only a
+ *     "does not support medical necessity" list) every diagnosis is on that list.
+ *  2. Everything else (and every code while the Lab NCD list is not loaded): the
+ *     ILLUSTRATIVE review list below of high-risk services with diagnoses that
+ *     commonly fail coverage (routine exam, screening without a covered
+ *     screening benefit, nonspecific symptoms). Not a CMS code list.
+ * Local coverage determinations (MAC LCDs) are NOT loaded yet: a service covered
+ * only under an LCD is not checked against its LCD here.
  */
 export const MN_SERVICES = new Set(["93000", "93005", "80061", "82728", "84443", "70450", "72148", "71046", "82306"]);
 const MN_GENERIC_DX = ["Z0000", "Z0001", "Z008", "Z0189", "Z1389", "Z139", "Z7189", "R5383", "R6889"];
@@ -254,13 +271,27 @@ const CLAIM_META: Record<string, Meta> = {
   },
   "QW.missing": {
     title: () => "Waived lab test billed to Medicare without modifier QW",
-    desc: (a, e) => `${a} is a CLIA-waived test (bundled list of common point-of-care tests) billed to Medicare on ${claimsWord(e)} without modifier QW. Waived tests from a site with a certificate of waiver deny without QW.`,
+    desc: (a, e) => {
+      const q = qwRequiredCodes();
+      const src = q.loaded
+        ? `on the CMS list of tests granted waived status under CLIA${q.vintage ? ` (${q.vintage})` : ""} as a test that takes modifier QW`
+        : "a CLIA-waived test on the bundled fallback list of common point-of-care tests (the CMS waived-test list is not loaded, so other waived tests are not checked)";
+      return `${a} is ${src}. It was billed to Medicare on ${claimsWord(e)} without modifier QW. Waived tests from a site with a certificate of waiver deny without QW.`;
+    },
     rec: "Confirm which sites run this test under a certificate of waiver and add QW to those charges (for point-of-care sites, build it into the charge line).",
     category: "Lab - Waived Test Modifier (QW)", severity: "medium",
   },
   "MN.review": {
     title: () => "High-risk service with a diagnosis that often fails coverage",
-    desc: (a, e) => `${a} was billed to Medicare on ${claimsWord(e)} with a diagnosis that commonly fails the coverage policy for it (routine exam, screening without a covered benefit, or a nonspecific symptom). A review list, not a denial prediction: the contractor's coverage policy decides.`,
+    desc: (a, e) => {
+      const ncds = labNcdFor(a);
+      const lcd = " Local coverage determinations (MAC LCDs) are not loaded yet, so services covered only under an LCD are not checked against it.";
+      if (ncds.length) {
+        const v = labNcdVintage();
+        return `${a} is a lab test under Medicare national coverage determination ${ncds.map((n) => `${n.id}${n.title ? ` (${n.title})` : ""}`).join(" / ")}. On ${claimsWord(e)} billed to Medicare, no diagnosis on the line or claim is on the NCD's covered ICD-10-CM list (or every diagnosis is on its list of codes that do not support coverage). Source: CMS Lab NCD code list${v ? `, ${v}` : ""}. A review list, not a denial prediction.${lcd}`;
+      }
+      return `${a} was billed to Medicare on ${claimsWord(e)} with a diagnosis that commonly fails the coverage policy for it (routine exam, screening without a covered benefit, or a nonspecific symptom). Illustrative review list of high-risk services, not a CMS code list${labNcdLoaded() ? "; this code is not under a CMS Lab NCD" : "; the CMS Lab NCD list is not loaded"}. A review list, not a denial prediction: the contractor's coverage policy decides.${lcd}`;
+    },
     rec: "Review the orders behind these services: confirm the diagnosis that supports them, and that an advance beneficiary notice was obtained (with the matching GA, GX or GZ modifier) when coverage was not expected.",
     category: "Medical Necessity (Claims)", severity: "low",
   },
@@ -295,6 +326,7 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
   if (!claims?.length) return [];
   const idx = cdmIndex(ccItems);
   const hits = new Hits();
+  const qwCodes = qwRequiredCodes().codes;
   for (const lines of byClaim(claims)) {
     const cid = String(lines[0].claim_id);
     const payer = lines.find((l) => l.payer)?.payer ?? "";
@@ -353,8 +385,13 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
     // #1 QW and #30 medical necessity (Medicare)
     if (medicareOrUnknown(payer)) for (const l of lines) {
       const h = norm(l.hcpcs);
-      if (CLIA_WAIVED.has(h) && !modsOf(l).includes("QW")) hits.bump("QW.missing", h, cid);
-      if (MN_SERVICES.has(h)) {
+      if (qwCodes.has(h) && !modsOf(l).includes("QW")) hits.bump("QW.missing", h, cid);
+      const ncds = labNcdFor(h);
+      if (ncds.length) {
+        // Lab NCD path: the line's diagnoses plus the claim's (claim-level diagnoses support every line).
+        const dxs = [...new Set([...dxList(l.dx_code), ...lines.flatMap((x) => dxList(x.dx_code))])];
+        if (ncdFails(ncds, dxs)) hits.bump("MN.review", h, cid);
+      } else if (MN_SERVICES.has(h)) {
         const dxs = new Set([...dxList(l.dx_code), ...lines.flatMap((x) => dxList(x.dx_code))]);
         const bad = [...MN_GENERIC_DX, ...(MN_SPECIFIC_DX[h] || [])];
         const primary = dxList(l.dx_code)[0] || [...dxs][0] || "";

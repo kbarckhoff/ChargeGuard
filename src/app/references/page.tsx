@@ -1,12 +1,23 @@
 import { referenceCoverage } from "@/lib/cms-reference";
 import { allSourceStatus, nextRelease, type SourceStatus } from "@/lib/reference-sources";
 import { createClient } from "@supabase/supabase-js";
-import { Database, Layers, Stethoscope, FlaskConical, Pill, Archive, ShieldCheck, CalendarClock, Syringe, FileText, AlertTriangle, CheckCircle2, Lock, ExternalLink, XCircle } from "lucide-react";
+import { Database, Layers, Stethoscope, FlaskConical, Pill, Archive, ShieldCheck, CalendarClock, Syringe, FileText, AlertTriangle, CheckCircle2, Lock, ExternalLink, XCircle, ChartColumn, TestTube, ClipboardCheck } from "lucide-react";
+import LoadSourceButton from "./LoadSourceButton";
 
 const ICONS: Record<string, any> = {
   addendum_b: Layers, addendum_a: Database, mpfs: Stethoscope, clfs: FlaskConical,
   asp: Pill, hcpcs: Archive, vaccine: Syringe, cpt: FileText,
+  level_benchmarks: ChartColumn, clia_waived: TestTube, lab_ncd: ClipboardCheck,
 };
+
+// Sources a platform admin can load from this page (the server downloads the newest CMS release).
+const LOAD_ROUTE: Record<string, string> = {
+  level_benchmarks: "/api/admin/level-benchmarks",
+  clia_waived: "/api/admin/clia-waived",
+  lab_ncd: "/api/admin/lab-ncd",
+};
+// Row-count unit per source (most sources count HCPCS codes).
+const UNIT: Record<string, string> = { level_benchmarks: "benchmark rows", clia_waived: "waived codes", lab_ncd: "ICD-10 entries" };
 
 const DESC: Record<string, string> = {
   addendum_b: "Payment status per HCPCS (bundled, packaged, separately payable, pass-through). Drives which lines are eligible for repricing.",
@@ -17,6 +28,9 @@ const DESC: Record<string, string> = {
   hcpcs: "New, revised, and deleted HCPCS codes. Drives the retired-code flags so deleted codes get replaced.",
   vaccine: "Locality-adjusted vaccine administration rates (G0008/G0009/G0010/M0201).",
   cpt: "AMA CPT descriptions and annual code changes. Licensed content, supplied manually each year.",
+  level_benchmarks: "National Medicare level mix for the ED, clinic visit, endoscopy and surgical APC level distributions. From data.cms.gov; the newest data year is picked automatically.",
+  clia_waived: "Lab tests granted waived status under CLIA and whether they take modifier QW. Drives the waived-test modifier check.",
+  lab_ncd: "Lab national coverage determinations: the covered tests and the ICD-10-CM codes that support or do not support coverage. Drives the medical necessity review list. Local MAC policies are not loaded.",
 };
 
 function fmtDate(d: Date | null): string {
@@ -118,6 +132,7 @@ export default async function BenchmarksPage() {
               }
               const lastRefreshed = meta?.last_refreshed ? new Date(meta.last_refreshed) : null;
               const failed = meta?.status === "error";
+              const notLoaded = !meta?.last_refreshed && /^not loaded/i.test(s.vintage);
               const srcUrl = meta?.source_url || s.cmsUrl;
               return (
                 <div key={s.key} className="bg-white rounded-xl border border-[#e2e8f0] p-5">
@@ -144,9 +159,11 @@ export default async function BenchmarksPage() {
                     ) : (
                       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#475569] bg-[#f1f5f9] px-2 py-0.5 rounded capitalize"><CalendarClock size={11} /> {s.cadence}</span>
                     )}
-                    <span className="text-[11px] text-[#94a3b8]">Loaded: {vintage}</span>
+                    {!notLoaded && <span className="text-[11px] text-[#94a3b8]">Loaded: {vintage}</span>}
                     {s.cadence !== "manual" && (
-                      overdue ? (
+                      notLoaded ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#8a5a1a] bg-[#fef4e6] px-2 py-0.5 rounded"><AlertTriangle size={11} /> Not loaded yet</span>
+                      ) : overdue ? (
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#b42318] bg-[#fdeceb] px-2 py-0.5 rounded"><AlertTriangle size={11} /> Newer release available</span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#067647] bg-[#e7f7ef] px-2 py-0.5 rounded"><CheckCircle2 size={11} /> Current · next {fmtDate(nextDue)}</span>
@@ -157,11 +174,12 @@ export default async function BenchmarksPage() {
                   {/* Provenance: when the live job last refreshed this source, a link
                       to verify the CMS file, and a warning if the last run failed. */}
                   <div className="flex items-center flex-wrap gap-x-3 gap-y-1 mt-2 text-[11px] text-[#94a3b8]">
-                    {lastRefreshed && <span>Refreshed {fmtDate(lastRefreshed)}{meta?.row_count != null ? ` · ${meta.row_count.toLocaleString()} codes` : ""}</span>}
+                    {lastRefreshed && <span>Refreshed {fmtDate(lastRefreshed)}{meta?.row_count != null ? ` · ${meta.row_count.toLocaleString()} ${UNIT[s.key] || "codes"}` : ""}</span>}
                     <a href={srcUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-[#1e293b] hover:underline">
                       <ExternalLink size={10} /> {meta?.source_url ? "Source file" : "CMS source"}
                     </a>
                   </div>
+                  {LOAD_ROUTE[s.key] && <LoadSourceButton route={LOAD_ROUTE[s.key]} label={notLoaded ? "Load now" : "Refresh now"} />}
                   {failed && (
                     <div className="mt-2 flex items-start gap-1.5 text-[11px] text-[#b42318] bg-[#fdeceb] border border-[#f7cfcb] rounded px-2 py-1.5">
                       <XCircle size={12} className="mt-px shrink-0" />

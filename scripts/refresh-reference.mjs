@@ -9,7 +9,8 @@
 //   FORCE=true node scripts/refresh-reference.mjs         # ignore due dates
 //   ONLY=mpfs RVU_ZIP=./rvu26d.zip node --experimental-strip-types scripts/refresh-reference.mjs
 //                                                         # MPFS RVUs + GPCI from a downloaded RVU zip
-// The mpfs source imports src/lib/cms-rvu.ts, so run with --experimental-strip-types (Node 22).
+// The mpfs source imports src/lib/cms-rvu.ts, and level_benchmarks / clia_waived /
+// lab_ncd import src/lib/reference-wave4-load.ts, so run with --experimental-strip-types (Node 22).
 //
 // Resolver strategy (CMS landing pages are JS-rendered, so scraping them for a
 // .zip link fails): each source builds an ordered list of DIRECT candidate URLs
@@ -374,6 +375,20 @@ const SOURCES = {
   },
 };
 
+// ── Wave 4: sources with their own tables (src/lib/reference-wave4-load.ts, shared with the app) ──
+// Each resolves the newest release, validates it and replaces its rows itself
+// (level_benchmarks + apc_hcpcs_map, clia_waived_tests, lab_ncd*), and records
+// vintage + source URL on cms_reference_sources. Hand-downloaded files:
+//   CLIA_FILE=./waivetbl.pdf  LAB_NCD_FILE=./lab-code-list.zip
+const wave4 = () => import("../src/lib/reference-wave4-load.ts");
+const sheetsForWave4 = async (buf) => (await readSheets(buf)).map((s) => ({ name: s.name, rows: s.rows }));
+const fileArg = async (env) => { if (!process.env[env]) return {}; const fs = await import("node:fs"); return { buf: new Uint8Array(fs.readFileSync(process.env[env])), fileName: process.env[env].split(/[\\/]/).pop() }; };
+const OWN_TABLE = {
+  level_benchmarks: { cadence: "annual", effective: "2000-01-01", run: async () => (await wave4()).loadLevelBenchmarks(db) },
+  clia_waived: { cadence: "quarterly", effective: "2000-01-01", run: async () => (await wave4()).loadCliaWaived(db, { ...(await fileArg("CLIA_FILE")), readSheets: sheetsForWave4 }) },
+  lab_ncd: { cadence: "quarterly", effective: "2000-01-01", run: async () => (await wave4()).loadLabNcd(db, { ...(await fileArg("LAB_NCD_FILE")), readSheets: sheetsForWave4 }) },
+};
+
 function nextRelease(cadence, from) {
   const y = from.getUTCFullYear();
   if (cadence === "annual") { const jan = Date.UTC(y, 0, 1); return new Date(from.getTime() >= jan ? Date.UTC(y + 1, 0, 1) : jan); }
@@ -418,9 +433,22 @@ async function persist(key, owned, rows, url, fallback = null) {
 const only = (process.env.ONLY || "").split(",").map((s) => s.trim()).filter(Boolean);
 const force = String(process.env.FORCE).toLowerCase() === "true";
 const targets = Object.entries(SOURCES).filter(([k, s]) => (only.length ? only.includes(k) : (force || isDue(s))));
-console.log(`Refreshing: ${targets.map(([k]) => k).join(", ") || "(nothing due)"}`);
+const ownTargets = Object.entries(OWN_TABLE).filter(([k, s]) => (only.length ? only.includes(k) : (force || isDue(s))));
+console.log(`Refreshing: ${[...targets, ...ownTargets].map(([k]) => k).join(", ") || "(nothing due)"}`);
 
 let failures = 0;
+for (const [key, s] of ownTargets) {
+  try {
+    const r = await s.run();
+    for (const n of r.notes || []) console.log(`    ${key} note: ${n}`);
+    if (r.status !== "loaded") throw new Error((r.problems || []).join("; ") || "not loaded");
+    if ((r.problems || []).length) console.error(`  ${key}: partly loaded - ${r.problems.join("; ")}`);
+    console.log(`  ${key}: refreshed ${r.rows} rows, vintage "${r.vintage}" from ${r.sourceUrl || "(file)"}`);
+  } catch (e) {
+    failures++;
+    console.error(`  ${key}: FAILED - ${e.message}`);   // the loader already recorded the error on cms_reference_sources
+  }
+}
 for (const [key, s] of targets) {
   try {
     lastResolvedUrl = null;
