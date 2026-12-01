@@ -1,5 +1,6 @@
 "use client";
 
+import { X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { PageHead } from "@/components/layout/PageHead";
@@ -121,7 +122,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
               </Card>
               {current && (
                 <Card className="w-[380px] shrink-0" title={<div><div className="text-[12px] font-mono font-normal text-[#64748b]">{current.rule_id}</div><div>{current.name}</div></div>}
-                  right={<button className="text-[#94a3b8] hover:text-[#0f172a]" onClick={() => { setSel(null); setForm({}); }} aria-label="Close">✕</button>}>
+                  right={<button className="text-[#94a3b8] hover:text-[#0f172a]" onClick={() => { setSel(null); setForm({}); }} aria-label="Close"><X size={14} strokeWidth={1.75} aria-hidden /></button>}>
                   <div className="p-4 flex flex-col gap-3">
                     <div><Chip tone={ST[current.status]?.[1] || "open"}>{ST[current.status]?.[0]}</Chip></div>
                     {err && <Callout tone="err">{err}</Callout>}

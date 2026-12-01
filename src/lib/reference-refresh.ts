@@ -104,8 +104,14 @@ async function parseAspWorkbook(buf: ArrayBuffer): Promise<ParsedRow[]> {
   const wb = await readWorkbook(entry.getData());
   // Header row varies; scan the first ~12 rows for one containing "HCPCS".
   const grid: any[][] = sheetRows(wb.sheets[wb.sheetNames[0]], { raw: true, blankRows: false }).map((r) => r.map((c) => (c == null ? "" : c)));
-  let hi = grid.findIndex((r) => r.some((c) => String(c).toLowerCase().includes("hcpcs")));
-  if (hi < 0) hi = 0;
+  // CMS puts a title block above the table ("Payment Allowance Limits ... HCPCS
+  // ..."), so a row that merely mentions HCPCS is not the header: it must have
+  // a cell that IS the code column and a cell naming the payment limit. Taking
+  // the title row made "limit" match the code column (ASP held the HCPCS code).
+  const norm = (c: any) => String(c ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  let hi = grid.findIndex((r) => r.some((c) => /^hcpcs( code)?$/.test(norm(c))) && r.some((c) => norm(c).includes("payment limit")));
+  if (hi < 0) hi = grid.findIndex((r) => r.some((c) => /^hcpcs( code)?$/.test(norm(c))));
+  if (hi < 0) throw new Error("ASP file: no header row with an HCPCS Code column");
   const rows: ParsedRow[] = [];
   const headers = grid[hi].map((c) => String(c ?? ""));
   for (let i = hi + 1; i < grid.length; i++) {
@@ -114,8 +120,8 @@ async function parseAspWorkbook(buf: ArrayBuffer): Promise<ParsedRow[]> {
     const rawCode = pick(obj, "hcpcs code", "hcpcs");
     const code = normalizeHcpcs(rawCode == null ? "" : String(rawCode));
     if (!code) continue;
-    const limit = pick(obj, "payment limit", "limit");
-    const dosage = pick(obj, "dosage");
+    const limit = pick(obj, "payment limit");
+    const dosage = pick(obj, "hcpcs code dosage", "dosage");
     rows.push({
       hcpcs: code,
       asp: limit == null || limit === "" ? null : String(limit),
@@ -319,6 +325,13 @@ function validate(key: string, rows: ParsedRow[]): string | null {
   if (rows.length < min) return `only ${rows.length} rows parsed (expected ≥ ${min}) — likely a format change`;
   const withCode = rows.filter((r) => r.hcpcs && String(r.hcpcs).trim()).length;
   if (withCode / rows.length < 0.95) return "more than 5% of rows are missing a HCPCS key";
+  if (key === "asp") {
+    // The payment limit must be a dollar amount. A shifted column (the code, a
+    // description) would silently disable every drug-price rule.
+    const withLimit = rows.filter((r) => r.asp != null);
+    const numeric = withLimit.filter((r) => /^\$?\s*\d[\d,]*(\.\d+)?$/.test(String(r.asp).trim())).length;
+    if (!withLimit.length || numeric / withLimit.length < 0.9) return `ASP payment limits are not numbers (${numeric} of ${withLimit.length}); the column layout likely changed`;
+  }
   return null;
 }
 

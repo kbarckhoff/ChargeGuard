@@ -1,5 +1,6 @@
 "use client";
 
+import { ArrowRight, Check, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { gregRuleFor } from "@/lib/greg-model";
 import {
@@ -129,7 +130,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
   if (st === "included") {
     stateBlock = (
       <>
-        <div className="f2callout"><span className="ic">→</span><div>Included. Goes to the <b>{dept}</b> workbook {f.level === "none" || !f.level ? "as a review item with the count and reason (no dollar figure)" : `as a correction line (level: ${f.level === "$" ? "dollars" : f.level})`}. Nothing else is needed unless you disagree.</div></div>
+        <div className="f2callout"><span className="ic"><ArrowRight size={14} strokeWidth={1.75} aria-hidden /></span><div>Included. Goes to the <b>{dept}</b> workbook {f.level === "none" || !f.level ? "as a review item with the count and reason (no dollar figure)" : `as a correction line (level: ${f.level === "$" ? "dollars" : f.level})`}. Nothing else is needed unless you disagree.</div></div>
         <div className="flex gap-2">{choiceBtn("ex", "Exclude")}{choiceBtn("ask", "Ask in workbook")}</div>
       </>
     );
@@ -154,7 +155,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
       </>
     );
   } else if (st === "done") {
-    stateBlock = <div className="f2callout ok"><span className="ic">✓</span><div>{dept} marked this Done in the returned workbook.{f.hospital_note ? ` "${f.hospital_note}"` : ""}</div></div>;
+    stateBlock = <div className="f2callout ok"><span className="ic"><Check size={14} strokeWidth={1.75} aria-hidden /></span><div>{dept} marked this Done in the returned workbook.{f.hospital_note ? ` "${f.hospital_note}"` : ""}</div></div>;
   } else if (st === "wont_change") {
     stateBlock = (
       <>
@@ -229,7 +230,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
           <div className="text-[15px] font-semibold text-[#0F172A] mt-0.5">{f.title || f.client_issue || "Finding"}</div>
         </div>
         <div className="flex-1" />
-        <button onClick={onClose} title="Close" aria-label="Close" className="text-[#64748B] text-[16px] leading-none px-1">✕</button>
+        <button onClick={onClose} title="Close" aria-label="Close" className="text-[#64748B] text-[16px] leading-none px-1"><X size={16} strokeWidth={1.75} aria-hidden /></button>
       </div>
       <div className="flex border-b border-[#E5E9F0] px-2.5">
         <button className={`f2tab ${tab === "decision" ? "on" : ""}`} onClick={() => setTab("decision")}>Finding</button>

@@ -43,14 +43,17 @@ export function F2Styles() {
 .f2callout.att{background:#FFF7E6;border-color:#FDE7C2;color:#7C2D12}
 .f2callout.ok{background:#ECFDF3;border-color:#C7EED6;color:#14532D}
 .f2callout.err{background:#FEF2F2;border-color:#FBD5D5;color:#7F1D1D}
-.f2callout .ic{flex:none;font-weight:700}
+.f2callout .ic{flex:none;display:inline-flex;margin-top:2px}
+.f2icons{display:inline-flex;align-items:center;gap:4px;vertical-align:middle}
+.f2icons .slot{width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.f2icons svg{display:block}
 .f2kv{display:grid;grid-template-columns:120px 1fr;gap:8px 12px;font-size:13px}
 .f2kv dt{color:#64748B}
 .f2lbl{font-size:11px;font-weight:600;color:#475569;text-transform:uppercase;letter-spacing:.04em}
 .f2tab{padding:8px 12px;border:0;background:none;color:#475569;border-bottom:2px solid transparent;white-space:nowrap;font-size:13px}
 .f2tab:hover{color:#0F172A}
 .f2tab.on{color:#0F172A;font-weight:600;border-bottom-color:#197FF9}
-.f2pager a,.f2pager button.nav{color:#64748B;font-size:13px;cursor:pointer;background:none;border:0;padding:0 2px}
+.f2pager a,.f2pager button.nav{color:#64748B;font-size:13px;cursor:pointer;background:none;border:0;padding:0 2px;display:inline-flex;align-items:center}
 .f2pager button.nav:disabled{opacity:.35;cursor:default}
 .f2pager .pg{width:46px;padding:3px 6px;border:1px solid #CBD5E1;border-radius:4px;text-align:center;font-size:12px}
 .f2tag{display:inline-flex;align-items:center;gap:4px;border:1px solid #E5E9F0;background:#F8FAFC;color:#475569;border-radius:4px;padding:1px 7px;font-size:11px;font-weight:500;white-space:nowrap}
@@ -103,10 +106,10 @@ export const Ico = {
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-label="Note"><path d="M4 5h16v11H9l-5 4V5z" stroke="#475569" strokeWidth="2" strokeLinejoin="round" /></svg>
   ),
   check: (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-label="Resolved"><path d="m5 12 4 4 10-10" stroke="#15803D" strokeWidth="2.4" strokeLinecap="round" /></svg>
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-label="Resolved"><path d="m5 12 4 4 10-10" stroke="#15803D" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" /></svg>
   ),
   lock: (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-label="Internal only"><rect x="5" y="11" width="14" height="9" rx="2" stroke="#94A3B8" strokeWidth="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="#94A3B8" strokeWidth="2" /></svg>
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-label="Internal only"><rect x="5" y="11" width="14" height="9" rx="2" stroke="#94A3B8" strokeWidth="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" stroke="#94A3B8" strokeWidth="2" /></svg>
   ),
 };
 

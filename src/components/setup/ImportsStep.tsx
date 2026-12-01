@@ -162,7 +162,7 @@ export function ImportsStep({ data, go }: StepProps) {
         })}
         {remediation && <ChartSamplesTile data={data} />}
       </div>
-      <Callout icon={"\u{1F512}"}>The claims extract is de-identified in your browser before upload: patient names, dates of birth, member IDs, addresses and account numbers are removed; claim numbers that look like SSNs or MBIs get stable surrogates.</Callout>
+      <Callout icon="lock">The claims extract is de-identified in your browser before upload: patient names, dates of birth, member IDs, addresses and account numbers are removed; claim numbers that look like SSNs or MBIs get stable surrogates.</Callout>
     </StepPage>
   );
 }

@@ -176,7 +176,8 @@ export function getReference(rawHcpcs: string | null | undefined): CmsReference 
   if (!base) return { ...od };
   return {
     ...base,
-    asp: (base.asp != null && String(base.asp).trim() !== "") ? base.asp : od.asp,
+    // A live value that is not a dollar amount (a shifted column) is ignored.
+    asp: (base.asp != null && /^\$?\s*\d[\d,]*(\.\d+)?$/.test(String(base.asp).trim())) ? base.asp : od.asp,
     dosage: (base.dosage != null && String(base.dosage).trim() !== "") ? base.dosage : od.dosage,
   };
 }

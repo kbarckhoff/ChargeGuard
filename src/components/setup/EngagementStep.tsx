@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronDown, ChevronRight } from "lucide-react";
 import { Fragment, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -136,7 +137,7 @@ export function EngagementStep({ data, go }: StepProps) {
                       <tr className={g.inTier ? "" : "text-[#94a3b8]"}>
                         <td className={TD}>
                           {g.rules.length > 0
-                            ? <button className={`font-semibold text-left ${g.inTier ? "text-[#0f172a]" : "text-[#94a3b8]"}`} onClick={() => setOpenGroup(open ? null : g.key)}>{open ? "▾" : "▸"} {g.name}</button>
+                            ? <button className={`font-semibold text-left ${g.inTier ? "text-[#0f172a]" : "text-[#94a3b8]"}`} onClick={() => setOpenGroup(open ? null : g.key)}><span className="inline-flex items-center gap-1">{open ? <ChevronDown size={14} strokeWidth={1.75} aria-hidden /> : <ChevronRight size={14} strokeWidth={1.75} aria-hidden />} {g.name}</span></button>
                             : <span className="font-semibold">{g.name}</span>}
                         </td>
                         <td className={TD}><Tag>{TIER_GROUP_LABEL[g.tier]}</Tag></td>

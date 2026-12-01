@@ -54,7 +54,7 @@ export function ClientSettingsView(p: {
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
       <PageHead title="Client settings" sub={p.clientName} actions={<button className={BTN_P} disabled={busy || ro} title={ro ? SETTINGS_READ_ONLY_NOTE : undefined} onClick={save}>{busy ? "Saving…" : "Save"}</button>} />
       <div className="px-6 pb-8 flex flex-col gap-4 max-w-[980px]">
-        {ro && <Callout icon="🔒">{SETTINGS_READ_ONLY_NOTE}</Callout>}
+        {ro && <Callout icon="lock">{SETTINGS_READ_ONLY_NOTE}</Callout>}
         {err && <Callout tone="err">{err}</Callout>}
         <Callout>Routing and realization rates apply the next time the analysis runs. Confidence weights change the action list ranking right away.</Callout>
         <Card title="Department routing" cap="Each rule family goes to one owning department. This is the standard map; change it if this client's departments are organized differently.">

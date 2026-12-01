@@ -1,5 +1,7 @@
 "use client";
 
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, Lock } from "lucide-react";
+
 // Small building blocks for the Setup screens, matching the prototype tokens
 // (proto_head.html): neutrals + navy, brand blue only for actions and active,
 // green done, amber needs attention, red real errors.
@@ -63,14 +65,19 @@ export function Progress({ pct }: { pct: number }) {
   );
 }
 
-export function Callout({ tone, icon, children }: { tone?: "att" | "ok" | "err"; icon?: string; children: React.ReactNode }) {
+export type CalloutIcon = "lock" | "info" | "att" | "ok" | "err";
+const CALLOUT_ICON = { lock: Lock, info: Info, att: AlertTriangle, ok: CheckCircle2, err: AlertCircle } as const;
+
+// Every callout uses the same line-icon set (lucide, 15 px, 1.75 stroke), never emoji.
+export function Callout({ tone, icon, children }: { tone?: "att" | "ok" | "err"; icon?: CalloutIcon; children: React.ReactNode }) {
   const cls = tone === "att" ? "bg-[#fff7e6] border-[#fde7c2] text-[#7c2d12]"
     : tone === "ok" ? "bg-[#ecfdf3] border-[#c7eed6] text-[#14532d]"
     : tone === "err" ? "bg-[#fef2f2] border-[#fbd5d5] text-[#7f1d1d]"
     : "bg-[#f8fafc] border-[#e5e9f0] text-[#475569]";
+  const Icon = CALLOUT_ICON[icon ?? (tone ?? "info")];
   return (
     <div className={`rounded-lg px-3.5 py-3 text-[13px] flex gap-2.5 items-start border ${cls}`}>
-      <span className="shrink-0 font-bold">{icon ?? (tone === "att" ? "!" : tone === "ok" ? "✓" : tone === "err" ? "!" : "i")}</span>
+      <Icon size={15} strokeWidth={1.75} className="shrink-0 mt-[2px]" aria-hidden />
       <div className="min-w-0">{children}</div>
     </div>
   );

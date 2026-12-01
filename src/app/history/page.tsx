@@ -1,4 +1,5 @@
 import { engagementPart2, scrubClaimIds } from "@/lib/part2";
+import { Lock } from "lucide-react";
 import { PageHead } from "@/components/layout/PageHead";
 import { MigrationNote, NoEngagement } from "@/components/engagement/common";
 import { DownloadButton } from "@/components/engagement/DownloadButton";
@@ -38,7 +39,7 @@ export default async function HistoryPage({ searchParams }: { searchParams: Prom
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
       <PageHead title="History" sub="Every import, run, exclusion and workbook for this engagement." actions={
         <div className="flex items-center gap-2">
-          <span className="inline-block border border-[#e5e9f0] bg-[#f8fafc] text-[#475569] rounded px-2 py-1 text-[12px]">🔒 Locked: entries can&apos;t be edited or deleted</span>
+          <span className="inline-block border border-[#e5e9f0] bg-[#f8fafc] text-[#475569] rounded px-2 py-1 text-[12px]"><Lock size={12} strokeWidth={1.75} className="inline-block align-[-1px] mr-1" aria-hidden />Locked: entries can&apos;t be edited or deleted</span>
           <DownloadButton url={`/api/history/export?auditId=${ctx.audit.id}`} label="Export" disabled={!!error || !rows.length} />
         </div>
       } />

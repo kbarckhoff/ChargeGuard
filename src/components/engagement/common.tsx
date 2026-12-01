@@ -1,5 +1,6 @@
 "use client";
 
+import { X } from "lucide-react";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -25,7 +26,7 @@ export function MigrationNote() {
 }
 
 export function LockedNote() {
-  return <Callout icon="🔒">This engagement is completed and locked. Everything here is read-only. Downloads still work.</Callout>;
+  return <Callout icon="lock">This engagement is completed and locked. Everything here is read-only. Downloads still work.</Callout>;
 }
 
 /** Download a file from a route; returns an error message or null. */
@@ -68,7 +69,7 @@ export function Toast({ msg, onClose }: { msg: string | null; onClose: () => voi
   return (
     <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] bg-[#0f172a] text-white text-[13px] rounded-lg px-4 py-2.5 shadow-lg flex items-center gap-3">
       <span>{msg}</span>
-      <button className="text-[#94a3b8] hover:text-white" onClick={onClose} aria-label="Dismiss">✕</button>
+      <button className="text-[#94a3b8] hover:text-white" onClick={onClose} aria-label="Dismiss"><X size={14} strokeWidth={1.75} aria-hidden /></button>
     </div>
   );
 }

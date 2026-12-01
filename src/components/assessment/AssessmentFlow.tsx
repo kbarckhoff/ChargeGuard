@@ -444,7 +444,6 @@ function Review({ auditId, counts, chargeItems, isOwner, onBack, onNext }: any) 
       // Run the CDM analysis so findings exist, then notify the reviewer that
       // peer files can be uploaded. Peer Setup re-runs it once peers are added.
       await fetch("/api/scan", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId }) });
-      await fetch("/api/notify/peer-ready", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId }) });
       await lockIntake();
       setSubmitted(true);
       router.refresh();
@@ -731,8 +730,7 @@ export function Peer({ comps, setComps, saveComps, auditId, peerCounts, onBack }
           return;
         }
         setScanState("done"); setLastRun(new Date().toLocaleTimeString());
-        // Peer files now exist → review is "Ready"; email entity users once.
-        fetch("/api/notify/ready", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId }) }).catch(() => {});
+        // No client notifications in the analyst-only model.
       } catch (e: any) { setScanState("idle"); setScanErr(e?.message || "Scan failed to start"); }
     }, 1500);
   };

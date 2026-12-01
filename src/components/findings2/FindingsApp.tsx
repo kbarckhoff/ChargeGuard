@@ -1,5 +1,6 @@
 "use client";
 
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, MoreVertical, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ASK_LEVELS, CLIENT_STATUSES, EMPTY_FILTERS, EXCLUDE_REASONS, LEVEL_FILTERS, NOT_TIED, OPEN_STATUSES, PAGE_SIZE,
@@ -309,7 +310,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         <span className={col ? "mono" : ""}>{label}</span>
         {sorted ? <span className="text-[#197FF9] ml-1">{sort!.dir === "asc" ? "↑" : "↓"}</span> : null}
         {filtered ? <span className="text-[#197FF9] ml-1" title={`Filtered: ${filtered}`}>●</span> : null}
-        <span className="cm" onClick={(e) => { e.stopPropagation(); setColMenu(colMenu === k ? null : k); }}>⋮</span>
+        <span className="cm" onClick={(e) => { e.stopPropagation(); setColMenu(colMenu === k ? null : k); }}><MoreVertical size={13} strokeWidth={1.75} aria-hidden /></span>
         {colMenu === k ? (
           <ColMenu col={col} columns={meta.columns} hidden={hidden} extra={extra} sort={sort} colFilters={colFilters}
             setHidden={setHidden} setExtra={setExtra}
@@ -349,17 +350,15 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     const open = sts.some((s) => (OPEN_STATUSES as string[]).includes(s));
     const resolved = g.length > 0 && sts.every((s) => RESOLVED.includes(s)) && sts.some((s) => s !== "internal_only");
     const internal = sts.includes("internal_only");
+    // Three fixed slots (finding, note, internal) so icons line up on every row.
+    // The finding count lives in the Issues column ("+N") and the bottom pane.
+    const n = g.length;
     return (
       <td>
-        <span className="inline-flex items-center gap-1">
-          {g.length ? (
-            <span title={`${g.length} finding${g.length > 1 ? "s" : ""}`} className="inline-flex items-start">
-              {resolved ? Ico.check : open ? Ico.flag : null}
-              {g.length > 1 ? <sup className="text-[10px] text-[#64748B]">{g.length}</sup> : null}
-            </span>
-          ) : null}
-          {r.hasNote ? <span title="Has a note">{Ico.note}</span> : null}
-          {internal ? <span title="Internal only">{Ico.lock}</span> : null}
+        <span className="f2icons">
+          <span className="slot" title={n ? `${n} finding${n > 1 ? "s" : ""}${resolved ? ", all resolved" : ""}` : undefined}>{n ? (resolved ? Ico.check : open ? Ico.flag : null) : null}</span>
+          <span className="slot" title={r.hasNote ? "Has a note" : undefined}>{r.hasNote ? Ico.note : null}</span>
+          <span className="slot" title={internal ? "Has internal-only findings" : undefined}>{internal ? Ico.lock : null}</span>
         </span>
       </td>
     );
@@ -370,13 +369,13 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     const to = Math.min(total, page * PAGE_SIZE);
     return (
       <div className="f2pager flex items-center gap-2 px-3 py-1.5 border-t border-[#CBD5E1] bg-white text-[12px] text-[#475569] flex-none">
-        <button className="nav" title="First page" disabled={page <= 1} onClick={() => setPage(1)}>⏮</button>
-        <button className="nav" title="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}>◀</button>
+        <button className="nav" title="First page" disabled={page <= 1} onClick={() => setPage(1)}><ChevronsLeft size={14} strokeWidth={1.75} aria-hidden /></button>
+        <button className="nav" title="Previous page" disabled={page <= 1} onClick={() => setPage(page - 1)}><ChevronLeft size={14} strokeWidth={1.75} aria-hidden /></button>
         <span>Page</span>
         <PageBox page={page} pages={pages} onGo={setPage} />
         <span>of {pages.toLocaleString()}</span>
-        <button className="nav" title="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)}>▶</button>
-        <button className="nav" title="Last page" disabled={page >= pages} onClick={() => setPage(pages)}>⏭</button>
+        <button className="nav" title="Next page" disabled={page >= pages} onClick={() => setPage(page + 1)}><ChevronRight size={14} strokeWidth={1.75} aria-hidden /></button>
+        <button className="nav" title="Last page" disabled={page >= pages} onClick={() => setPage(pages)}><ChevronsRight size={14} strokeWidth={1.75} aria-hidden /></button>
         <span className="ml-1.5">{from.toLocaleString()} to {to.toLocaleString()} of {total.toLocaleString()} {unit}</span>
         {loading ? <span className="text-[11px] text-[#64748B]">Loading…</span> : null}
         <div className="flex-1" />
@@ -391,9 +390,9 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
       <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none flex-wrap">
         <span className="text-[11px] text-[#64748B]">Line items selected: {sel.length}</span>
         {sel.length ? <button className="text-[11px] text-[#197FF9]" onClick={() => setSel([])}>Clear</button> : null}
-        {filters.mine ? <span className="f2tag">Assigned to me <button onClick={() => changeFilters({ mine: false })} aria-label="Clear assigned filter">✕</button></span> : null}
-        {filters.keys.length ? <span className="f2tag">Findings: {filters.keys.length} selected <button onClick={() => changeFilters({ keys: [] })} aria-label="Clear findings filter">✕</button></span> : null}
-        {Object.keys(colFilters).length ? <span className="f2tag">Column filters: {Object.keys(colFilters).length} <button onClick={() => { setColFilters({}); setPage(1); }} aria-label="Clear column filters">✕</button></span> : null}
+        {filters.mine ? <span className="f2tag">Assigned to me <button onClick={() => changeFilters({ mine: false })} aria-label="Clear assigned filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
+        {filters.keys.length ? <span className="f2tag">Findings: {filters.keys.length} selected <button onClick={() => changeFilters({ keys: [] })} aria-label="Clear findings filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
+        {Object.keys(colFilters).length ? <span className="f2tag">Column filters: {Object.keys(colFilters).length} <button onClick={() => { setColFilters({}); setPage(1); }} aria-label="Clear column filters"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         <div className="flex-1" />
         <label className="text-[11px] text-[#64748B] flex gap-1.5 items-center cursor-pointer" onClick={() => { setOnlyFlag(!onlyFlag); setPage(1); }}>
           <span className={`f2toggle ${onlyFlag ? "on" : ""}`} />Only lines with findings
@@ -413,7 +412,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
             <thead>
               <tr>
                 <th style={{ width: 28 }}><Chk on={allOnPage} part={!allOnPage && someOnPage} onClick={togglePage} label="Select all lines on this page" /></th>
-                <th style={{ width: 74 }}><span className="inline-flex gap-1 items-center">{Ico.flag}{Ico.note}{Ico.lock}</span></th>
+                <th style={{ width: 74 }}><span className="f2icons"><span className="slot" title="Findings">{Ico.flag}</span><span className="slot" title="Note">{Ico.note}</span><span className="slot" title="Internal only">{Ico.lock}</span></span></th>
                 {visCols.map((c) => head(c.key, c.label, c.kind === "r", c))}
                 {xCols.map((c) => head(`x:${c.key}`, c.label, !!c.r))}
               </tr>

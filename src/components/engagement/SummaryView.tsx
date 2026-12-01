@@ -1,5 +1,6 @@
 "use client";
 
+import { Lock } from "lucide-react";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -153,7 +154,7 @@ export function SummaryView(p: Props) {
             <button className={BTN_SM} disabled={!opp.actions.length} onClick={async () => say(await download(`/api/workbooks/start-here?${q}`) || "Start Here sheet downloaded")}>Download</button>
           </div>
         }>
-          {internal && <div className="px-4 pt-3"><Callout tone="att" icon="🔒">Effort, days to cash and dependencies are for scoping the next phase. They never appear in a workbook, the narrative, the deck or the dashboard data.{p.locked ? "" : " Click a cell to edit; it saves when you leave the cell."}</Callout></div>}
+          {internal && <div className="px-4 pt-3"><Callout tone="att" icon="lock">Effort, days to cash and dependencies are for scoping the next phase. They never appear in a workbook, the narrative, the deck or the dashboard data.{p.locked ? "" : " Click a cell to edit; it saves when you leave the cell."}</Callout></div>}
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead><tr>
@@ -235,7 +236,7 @@ export function SummaryView(p: Props) {
             </div>
             <div className="border border-[#e5e9f0] rounded-lg overflow-hidden">
               <table className="w-full">
-                <thead><tr><th className={TH}>Action</th><th className={TH}>Owner</th><th className={`${TH} text-right`}>Net</th><th className={TH}>Effort 🔒</th></tr></thead>
+                <thead><tr><th className={TH}>Action</th><th className={TH}>Owner</th><th className={`${TH} text-right`}>Net</th><th className={TH}>Effort <Lock size={12} strokeWidth={1.75} className="inline-block align-[-1px] ml-1" aria-hidden /></th></tr></thead>
                 <tbody>
                   {phaseActions.map((a) => <tr key={a.key}><td className={TD}>{a.text}</td><td className={TD}>{a.owner}</td><td className={`${TD} text-right tabular-nums`}>{dash(a.net)}</td><td className={TD}>{ovFor(a).effort || "—"}</td></tr>)}
                   {!phaseActions.length && <tr><td className={TD} colSpan={4}><span className="text-[#64748b]">No actions in this phase.</span></td></tr>}

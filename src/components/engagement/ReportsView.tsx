@@ -1,5 +1,6 @@
 "use client";
 
+import { Lock } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { PageHead } from "@/components/layout/PageHead";
 import { BTN_SM, Callout, Card, Chip, TD, TH } from "@/components/setup/ui";
@@ -150,7 +151,7 @@ export function ReportsView(p: {
         {p.migrationMissing && <MigrationNote />}
         {!p.hasFindings && !p.migrationMissing && <Callout>No findings yet. Reports fill in after the analysis runs.</Callout>}
         {groups.map(([g, rows]) => (
-          <Card key={g} title={g} right={g === "Internal" ? <span className="text-[12px] text-[#64748b]">🔒 Never sent to the client</span> : undefined}>
+          <Card key={g} title={g} right={g === "Internal" ? <span className="text-[12px] text-[#64748b]"><Lock size={12} strokeWidth={1.75} className="inline-block align-[-1px] mr-1" aria-hidden />Never sent to the client</span> : undefined}>
             <table className="w-full">
               <thead><tr><th className={TH}>Report</th><th className={TH}>For</th><th className={TH}>What&apos;s in it</th><th className={TH}>Last made</th><th className={TH}></th></tr></thead>
               <tbody>
