@@ -90,12 +90,14 @@ export const STAGE_LABEL: Record<ScanStage, string> = {
 const STAGE_WEIGHT: Record<string, number> = { load: 30, cdm_rules: 15, claims_rules: 20, fields: 5, write: 22, swap: 6, finish: 2 };
 
 /** Where each input table goes, and the columns the rules read. */
-const SOURCES: { table: InputTable; cols: string; required?: boolean }[] = [
+export const SOURCES: { table: InputTable; cols: string; required?: boolean }[] = [
   { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true },
   { table: "charge_usage", cols: "id, charge_code, units, gross, modifier" },
   { table: "charge_formulary", cols: "id, charge_code, status, ndc, drug_name, pkg_amt, pkg_unit" },
   { table: "claim_lines", cols: "id, claim_id, rev_code, hcpcs, mod1, mod2, mod3, mod4, units, line_charge, service_date, dx_primary" },
-  { table: "claims_extract", cols: "id, claim_id, line_control, hcpcs, rev_code, units, mod1, mod2, mod3, mod4, dx_code, billed_amount, allowed_amount, paid_amount, denial_code, payer" },
+  // service_date and place_of_service feed the date- and setting-based rules (CC-9 room and board,
+  // #39 administration order by date, #23 same-day mammography, #25 inpatient-only).
+  { table: "claims_extract", cols: "id, claim_id, line_control, service_date, place_of_service, hcpcs, rev_code, units, mod1, mod2, mod3, mod4, dx_code, billed_amount, allowed_amount, paid_amount, denial_code, payer" },
   { table: "item_master", cols: "id, item_number, description, hcpcs, rev_code, c_code, is_device, charge_code, is_active" },
   { table: "peer_prices", cols: "id, hcpcs, gross_charge, competitor" },
 ];

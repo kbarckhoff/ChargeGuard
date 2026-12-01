@@ -20,7 +20,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { runEngine, RULE_FAMILIES, EVIDENCE_MAX_REFS, type EngineInputs } from "@/lib/scan-engine";
-import { startScanJob, stepScanJob, driveScanJob, engineOptionsFrom, getJob, runResultOf, type ScanConfig } from "@/lib/scan-jobs";
+import { startScanJob, stepScanJob, driveScanJob, engineOptionsFrom, getJob, runResultOf, SOURCES, type ScanConfig } from "@/lib/scan-jobs";
 import { captureEngagementState, snapshotHash, verifySnapshot, canonicalJson, compactVintage } from "@/lib/engagement-snapshot";
 import { diffRuns, diffPage } from "@/lib/run-diff";
 import { indexPrevious, carryKey } from "@/lib/finding-carry";
@@ -448,6 +448,14 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
     check("rapid rule counts match expected.json", canonicalJson(got) === canonicalJson(rb));
   }
 
+  // The fake DB in this harness returns whole rows, so a column missing from the
+  // live select list would not show here. Pin the claim fields the rules read.
+  {
+    const cols = (SOURCES.find((s) => s.table === "claims_extract")?.cols || "").split(",").map((c) => c.trim());
+    const need = ["claim_id", "line_control", "service_date", "place_of_service", "hcpcs", "rev_code", "units", "mod1", "mod2", "dx_code", "billed_amount", "allowed_amount", "paid_amount", "denial_code", "payer"];
+    const missing = need.filter((c) => !cols.includes(c));
+    check("live claims select reads every field the rules use", missing.length === 0, missing);
+  }
   check("every rule family has a stage and runs once", new Set(RULE_FAMILIES.map((f) => f.id)).size === RULE_FAMILIES.length);
   console.log("\n--------------------------------------------------------");
   console.log(`PASS ${pass}   FAIL ${fail}`);
