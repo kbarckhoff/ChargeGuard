@@ -10,7 +10,7 @@ import { FindingsApp, type FindingsMeta } from "@/components/findings2/FindingsA
 // Findings: the uploaded CDM as a spreadsheet (the file's own columns), a left
 // filter pane, a bottom pane per line and a finding drawer. Rapid tier and the
 // "Not tied to a CDM line" report list one finding per row. /findings?auditId=
-export default async function FindingsPage({ searchParams }: { searchParams: Promise<{ auditId?: string; report?: string; rule?: string }> }) {
+export default async function FindingsPage({ searchParams }: { searchParams: Promise<{ auditId?: string; report?: string; rule?: string; q?: string }> }) {
   const sp = await searchParams;
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
@@ -82,6 +82,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
     hasEarlier: (earlierCount || 0) > 0,
     departments: [...DEPARTMENTS],
     initialReport: sp.report || null,
+    initialQ: sp.q ? String(sp.q).slice(0, 80) : null,
     // Summary action links pass ?rule=<action key> (rule id, else category; "|one_time" suffix).
     initialKeys: sp.rule
       ? (() => { const r = sp.rule.replace(/\|one_time$/, ""); return sum.findingTypes.map((t) => t.key).filter((k) => k.startsWith(`${r}::`) || k === `::${r}`); })()

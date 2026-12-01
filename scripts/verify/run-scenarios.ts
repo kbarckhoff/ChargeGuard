@@ -59,6 +59,8 @@ const ALL_FACTS = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q.options
 const FACILITIES = FACILITY_TYPES.map((f) => f.value);
 const OPPS_ONLY = new Set(RULE_CATALOG.flatMap((g) => g.items).filter((i) => i.facilities && !i.facilities.includes("pro_fee")).flatMap((i) => i.ids));
 const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id || "").replace(/^claims:/, "");
+const isLevel = (f: EngineFinding) => /^X[1-4]\./.test(f.rule_id);
+const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M Level Distribution", "FLAG – Surgery Level Distribution", "FLAG – Endoscopy Level Distribution"]);
 
 (async () => {
   const EXP_PATH = path.join(GOLDEN, "expected.json");
@@ -146,9 +148,10 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
         if (!answered) check(`${label}: gated rules produce no findings`, out.findings.every((f) => !out.blockedRules.some((b) => b.engine_ids.includes(f.rule_id))));
         if (tier === "rapid") {
           check(`${label}: rapid has only claims-extract rules`, out.findings.every((f) => isClaimsRule(f.rule_id)), out.findings.filter((f) => !isClaimsRule(f.rule_id)).map((f) => f.rule_id));
-          check(`${label}: rapid findings are not tied to a CDM line (stand-in codes only)`, out.findings.every((f) => !f.line_tied && f.charge_item_id === null && f.report_tab === NOT_TIED && /^From the claims extract, code \S+\./.test(f.basis || "") && String(f.result.charge_item_id).startsWith("claims:")));
+          check(`${label}: rapid findings are not tied to a CDM line (stand-in codes only)`, out.findings.filter((f) => !isLevel(f)).every((f) => !f.line_tied && f.charge_item_id === null && f.report_tab === NOT_TIED && /^From the claims extract, code \S+\./.test(f.basis || "") && String(f.result.charge_item_id).startsWith("claims:")));
+          check(`${label}: rapid ED level distribution keeps its tab, is not tied, and says why there is no peer comparison`, out.findings.filter(isLevel).every((f) => f.rule_id.startsWith("X1.") && !f.line_tied && f.charge_item_id === null && f.report_tab === "FLAG – ED Level Distribution" && /^Level distribution across \d/.test(f.basis || "") && (f.rule_id !== "X1.dist" || /Full Diagnostic/.test(f.result.description))));
         } else {
-          check(`${label}: CDM tiers tie every finding to a real line or mark it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && f.report_tab === NOT_TIED));
+          check(`${label}: CDM tiers tie every finding to a real line or mark it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.report_tab === NOT_TIED)));
         }
         if (fac === "pro_fee") check(`${label}: pro-fee drops every OPPS/UB-04 rule`, out.findings.every((f) => !OPPS_ONLY.has(f.rule_id)), out.findings.filter((f) => OPPS_ONLY.has(f.rule_id)).map((f) => f.rule_id));
         // client-facing contract
@@ -162,6 +165,19 @@ const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id
         table.push(`${label.padEnd(44)} ${String(out.findings.length).padStart(4)} findings  ${String(out.tally.included).padStart(3)} client  ${String(out.blockedRules.length)} blocked  ${fail === before ? "PASS" : "FAIL"}`);
       }
     }
+  }
+  // Wave 2: fee-schedule pricing waits for the locality fee schedule; no national fallback
+  {
+    const a = run("full", "short_term_acute", true);
+    const loc = a.blockedRules.find((b) => b.rule === "Locality");
+    check("answered q1 + no GPCI loaded: Locality blocked with 'awaiting locality-adjusted fee schedule', no question, reference-data owner", !!loc && /awaiting locality-adjusted fee schedule/.test(loc.what) && loc.question_id === "" && /reference data/i.test(loc.owner) && ["U", "MK.high", "SIA"].every((id) => loc.engine_ids.includes(id)), loc);
+    check("no U / MK.high / SIA finding at the national amount", !a.findings.some((f) => ["U", "MK.high", "SIA"].includes(f.rule_id)));
+    check("OPPS / CLFS comparisons are not held (lab CLFS still fires)", a.findings.some((f) => f.rule_id === "L3.low"));
+    const u = run("full", "short_term_acute", false);
+    check("unanswered q1: Locality blocked on question 1", u.blockedRules.find((b) => b.rule === "Locality")?.question_id === "q1");
+    check("engine reports the locality status", a.locality.ok === false && (a.locality as any).reason !== "unanswered");
+    check("level counts are returned for the next engagement (ED from claims, endoscopy from R&U)", !!a.levels.ED && Object.keys(a.levels).some((k) => k.startsWith("ENDO_")), Object.keys(a.levels));
+    check("golden answers say 42 CFR Part 2 applies; nothing in the golden data is a substance-use line", a.part2.applies === true && a.part2.redacted === 0, a.part2);
   }
   // remediation runs the same set as full (no chart-review rules yet)
   {

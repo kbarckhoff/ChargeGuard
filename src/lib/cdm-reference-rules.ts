@@ -23,6 +23,132 @@ export interface RuleResult {
   recommendation: string;
   charge_item_id: string;
   rule_id: string;
+  /** Structured data the engine reads after the rule run (locality, drug basis,
+   *  level distributions). Not shown to anyone and not stored on the finding. */
+  payload?: Record<string, any>;
+}
+
+// ── MPFS-priced comparisons (locality-aware) ─────────────────
+// The markup-band rules (U, MK.high) and the SI=A fee-schedule rule compare a
+// CDM price with a Medicare Physician Fee Schedule amount. That amount depends on
+// the facility's locality (src/lib/locality.ts). Called directly, the rules use
+// the national amount on file (unchanged behaviour). In the scan engine they run
+// in candidate mode: each MPFS-comparable line becomes an "MPFS.cand" result
+// carrying the inputs, and the engine re-evaluates it at the locality-adjusted
+// amount, or blocks it when the locality fee schedule is not available.
+export const MPFS_CANDIDATE = "MPFS.cand";
+
+export interface MpfsCandidate {
+  kind: "markup" | "sia";
+  itemId: string;
+  code: string;
+  procNum: string;
+  desc: string;
+  price: number;
+  units: number;             // R&U units (0 = none)
+  national: number;          // national MPFS amount on file
+  setting: "facility" | "nonfacility";
+  comp: { work: number; pe: number; mp: number; cf: number } | null;
+}
+
+/**
+ * The finding for an MPFS-comparable line at a given fee-schedule amount, or
+ * null when the line passes. `rateLabel` names the amount ("MC Fee Schedule" for
+ * the national amount on file).
+ */
+export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fee Schedule"): RuleResult | null {
+  const { code, procNum, price } = c;
+  if (c.kind === "sia") {
+    if (!(price > 0)) return null;
+    const belowFs = rate > 0 && price < rate;
+    const siaUnits = c.units;
+    const fs = rateLabel === "MC Fee Schedule" ? "the fee schedule" : `the ${rateLabel}`;
+    return {
+      rule_id: "SIA", charge_item_id: c.itemId,
+      title: belowFs
+        ? `SI=A code priced below non-OPPS rate - ${code} - ${procNum}`
+        : `SI=A non-OPPS fee-schedule line - ${code} - ${procNum}`,
+      description: belowFs
+        ? `"${c.desc}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS), and is priced $${price.toFixed(2)} vs ${fs} $${rate.toFixed(2)} — a revenue gap.`
+        : `"${c.desc}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS/DMEPOS), not OPPS APC.${rate > 0 ? ` Priced $${price.toFixed(2)} vs ${fs} $${rate.toFixed(2)} (at/above schedule — commercial/self-pay pricing).` : " No MPFS/CLFS rate on file; confirm the correct fee-schedule basis."}`,
+      severity: belowFs ? "medium" : "info", category: "SI=A Non-OPPS Fee Schedule",
+      financial_impact: belowFs && siaUnits > 0 ? (rate - price) * siaUnits : undefined,
+      recommendation: belowFs
+        ? `Raise the charge to at least the non-OPPS fee-schedule amount ($${rate.toFixed(2)}).`
+        : `Confirm SI=A pricing basis; Medicare pays the fee schedule, the CDM price drives commercial/self-pay.`,
+    };
+  }
+  if (!(rate > 0) || !(price > 0)) return null;
+  const markup = price / rate;
+  const rawUnits = c.units;
+  if (markup < 2.75 && rawUnits > 0) {
+    const floor = 2.75 * rate;
+    return {
+      rule_id: "U", charge_item_id: c.itemId,
+      title: `Underpriced vs MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x (target 2.75-3.25x) - ${procNum}`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}. The target self-pay/commercial band is 2.75x to 3.25x; the per-line repricing gap to the 2.75x floor ($${floor.toFixed(2)}) is $${(floor - price).toFixed(2)} on ${rawUnits.toLocaleString()} R&U units. This is a pricing-policy judgment, not recoverable Medicare/APC revenue (those pay a fixed rate regardless of the charge), so it carries a count and a per-line gap rather than a gross-dollar total.`,
+      severity: markup < 1.0 ? "high" : "medium",
+      category: "Medicare Markup (Underpriced)",
+      // Judgment / pricing-policy finding (per the output contract): no
+      // gross-dollar headline. The old (floor-price)*units overstated it as
+      // recoverable revenue, which it is not for Medicare/APC/contracted payers.
+      financial_impact: undefined,
+      recommendation: `Reprice toward the 2.75x floor ($${floor.toFixed(2)}) per the facility's markup policy; real uplift applies only to charge-based (percent-of-charge / self-pay) volume.`,
+    };
+  }
+  if (markup > 4.5) {
+    // Most lines sit above 3.25x already, so only flag extreme outliers
+    // here; ordinary above-market pricing is covered by the peer/CMS
+    // benchmark rules.
+    return {
+      rule_id: "MK.high", charge_item_id: c.itemId,
+      title: `Far above MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x - ${procNum}`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}, well above the 3.25x top of the target band. Confirm the charge is defensible for transparency and patient-complaint risk.`,
+      severity: "medium",
+      category: "Medicare Markup (Above Target)",
+      recommendation: `Review whether ${code} should be repriced toward the 2.75x-3.25x band.`,
+    };
+  }
+  return null;
+}
+
+function mpfsCandidateResult(c: MpfsCandidate): RuleResult {
+  return { rule_id: MPFS_CANDIDATE, charge_item_id: c.itemId, title: "", description: "", severity: "info", category: "", recommendation: "", payload: { mpfs: c } };
+}
+
+/** RVU components from a reference row for a setting (null when any is missing). */
+function rvuComponents(ref: any, setting: "facility" | "nonfacility"): MpfsCandidate["comp"] {
+  const n = (v: any) => { const x = parseFloat(String(v ?? "")); return Number.isFinite(x) ? x : NaN; };
+  const work = n(ref?.work_rvu), mp = n(ref?.mp_rvu), cf = n(ref?.conv_factor), pe = n(setting === "facility" ? ref?.pe_rvu_fac : ref?.pe_rvu_nf);
+  return [work, pe, mp].every((x) => Number.isFinite(x) && x >= 0) && cf > 0 ? { work, pe, mp, cf } : null;
+}
+
+// ── Drug payment basis (340B) ────────────────────────────────
+// Lowest share of the ASP file's payment limit (ASP + 6%) that a payment basis
+// can be: ASP - 22.5% = 0.775 / 1.06 of the limit. In candidate mode the drug
+// pricing rules report every line that could cross their threshold at that
+// basis; the engine keeps the ones that cross it at the engagement's basis.
+export const MIN_DRUG_BASIS_FACTOR = 0.775 / 1.06;
+
+export interface DrugBasis { factor: number; label: string; note: string | null }
+
+/**
+ * Medicare OPPS payment basis for a separately payable drug, as a share of the
+ * ASP file's payment limit (ASP + 6%), for a 340B covered entity or not.
+ *   CY 2018-2022: 340B-acquired drugs with status indicator K were paid ASP minus
+ *     22.5% (pass-through drugs, SI=G, stayed at ASP + 6%).
+ *   CY 2023 on: after the 2022 Supreme Court decision (AHA v. Becerra) CMS pays
+ *     340B-acquired drugs at ASP + 6% again; the JG/TB modifiers stay as reporting
+ *     modifiers. So for current-year references the basis is the same either way.
+ * The setup answer is still required, because the year, the status indicator and
+ * the modifiers all depend on it. (Facility types exempt from the 2018-2022
+ * reduction, e.g. rural sole community hospitals, are not modelled here.)
+ */
+export function drugPaymentBasis(is340B: boolean, year: number, si?: string | null): DrugBasis {
+  if (is340B && year >= 2018 && year <= 2022 && String(si || "").trim().toUpperCase() === "K") {
+    return { factor: 0.775 / 1.06, label: "ASP minus 22.5% (340B, CY 2018-2022)", note: `This facility is a 340B covered entity, so for CY ${year} Medicare paid this drug at ASP minus 22.5%, not the ASP plus 6% limit shown.` };
+  }
+  return { factor: 1, label: is340B ? "ASP plus 6% (340B covered entity; CMS pays ASP plus 6% from CY 2023)" : "ASP plus 6%", note: null };
 }
 
 const Q_PACKAGING: Record<string, string> = {
@@ -73,7 +199,7 @@ function isAnesthesiaCode(rawHcpcs: string | null | undefined): boolean {
 }
 
 
-export function runReferenceRules(items: any[], usageByCode?: Map<string, any>): RuleResult[] {
+export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, opts: { mpfsCandidates?: boolean } = {}): RuleResult[] {
   const out: RuleResult[] = [];
 
   // ── Per-item, reference-driven flags ──────────────────────
@@ -233,8 +359,10 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
 
       // Drug pass-through priced far above ASP limit
       const asp = refNum(ref.asp);
-      if (asp > 0 && price > 0 && price / asp > 2.75) {
+      const aspThr = opts.mpfsCandidates ? 2.75 * MIN_DRUG_BASIS_FACTOR : 2.75;
+      if (asp > 0 && price > 0 && price / asp > aspThr) {
         out.push({
+          payload: { drug: { ratio: price / asp, threshold: 2.75, strict: true, limit: asp, si } },
           rule_id: "15.ASP", charge_item_id: item.id,
           title: `Pass-through drug priced ${(price / asp).toFixed(1)}x ASP - ${procNum}`,
           description: `"${item.charge_description}" (${code}) is priced $${price.toLocaleString()} vs an ASP limit of $${asp.toLocaleString()} (${(price / asp).toFixed(1)}x). Pass-through drugs should price near ASP acquisition cost.`,
@@ -288,26 +416,16 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
       // OPPS. The report inventories every SI=A line: the actionable subset is
       // priced BELOW the fee schedule (a revenue gap); lines at/above are logged
       // for review at $0. This mirrors the report's 203-line SI=A screen.
+      // (clfs is 0 here: lab codes take the CLFS branch above, so the rate is MPFS.)
       const rate = Math.max(refNum(ref.mc_fee), refNum(ref.clfs));
       if (price > 0) {
-        const belowFs = rate > 0 && price < rate;
         // Annualized: per-unit gap to the fee schedule times the line's R&U units;
         // count-only when units are unknown (a one-unit gap is not an annual figure).
-        const siaUnits = ruUnits(usageByCode, item);
-        out.push({
-          rule_id: "SIA", charge_item_id: item.id,
-          title: belowFs
-            ? `SI=A code priced below non-OPPS rate - ${code} - ${procNum}`
-            : `SI=A non-OPPS fee-schedule line - ${code} - ${procNum}`,
-          description: belowFs
-            ? `"${item.charge_description}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS), and is priced $${price.toFixed(2)} vs the fee schedule $${rate.toFixed(2)} — a revenue gap.`
-            : `"${item.charge_description}" (${code}, SI=A) is paid under a non-OPPS fee schedule (MPFS/CLFS/DMEPOS), not OPPS APC.${rate > 0 ? ` Priced $${price.toFixed(2)} vs fee schedule $${rate.toFixed(2)} (at/above schedule — commercial/self-pay pricing).` : " No MPFS/CLFS rate on file; confirm the correct fee-schedule basis."}`,
-          severity: belowFs ? "medium" : "info", category: "SI=A Non-OPPS Fee Schedule",
-          financial_impact: belowFs && siaUnits > 0 ? (rate - price) * siaUnits : undefined,
-          recommendation: belowFs
-            ? `Raise the charge to at least the non-OPPS fee-schedule amount ($${rate.toFixed(2)}).`
-            : `Confirm SI=A pricing basis; Medicare pays the fee schedule, the CDM price drives commercial/self-pay.`,
-        });
+        const c: MpfsCandidate = { kind: "sia", itemId: item.id, code, procNum: String(procNum), desc: item.charge_description, price, units: ruUnits(usageByCode, item), national: rate, setting: "nonfacility", comp: rvuComponents(ref, "nonfacility") };
+        // A line with no fee-schedule amount on file is an inventory line, not a
+        // priced comparison, so it does not wait on the locality.
+        if (opts.mpfsCandidates && rate > 0) out.push(mpfsCandidateResult(c));
+        else { const r = mpfsResultFor(c, rate); if (r) out.push(r); }
       }
     } else if (!CLINIC_VISIT_EM.has(normalizeHcpcs(code))) {
       // ── Markup over the Medicare Fee Schedule vs the 2.75x-3.25x band ──
@@ -319,6 +437,7 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
       // MPFS, and is handled by the SI=B / G0463 rule above.
       const facilityRate = refNum(ref.pf_fee);
       const rate = facilityRate > 0 ? facilityRate : refNum(ref.mc_fee);
+      const setting = facilityRate > 0 ? "facility" : "nonfacility";
       // Professional-component (modifier 26) and technical-component (TC) lines
       // are priced against only a slice of the global fee schedule, so comparing
       // their price to the GLOBAL MC Fee Schedule wrongly reads them as
@@ -331,41 +450,15 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>):
       // Anesthesia (00100–01999) is paid on base + time units, not a flat fee, so
       // the flat MPFS markup band doesn't apply.
       if (rate > 0 && price > 0 && !isComponentLine && !isAnesthesiaCode(code)) {
-        const markup = price / rate;
         // Repricing opportunity is volume-weighted (report methodology): a line
         // that was never billed carries $0 opportunity, so only flag below-band
-        // lines that actually have R&U units. This keeps the total from being
-        // inflated by thousands of never-billed lines defaulting to 1 unit.
+        // lines that actually have R&U units.
         const cc = String(item.procedure_number ?? "").replace(/\.0+$/, "").trim();
         const uRow = usageByCode?.get(cc);
         const rawUnits = uRow ? (parseFloat(uRow.units) || 0) : 0;
-        if (markup < 2.75 && rawUnits > 0) {
-          const floor = 2.75 * rate;
-          out.push({
-            rule_id: "U", charge_item_id: item.id,
-            title: `Underpriced vs MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x (target 2.75-3.25x) - ${procNum}`,
-            description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the MC Fee Schedule of $${rate.toFixed(2)}. The target self-pay/commercial band is 2.75x to 3.25x; the per-line repricing gap to the 2.75x floor ($${floor.toFixed(2)}) is $${(floor - price).toFixed(2)} on ${rawUnits.toLocaleString()} R&U units. This is a pricing-policy judgment, not recoverable Medicare/APC revenue (those pay a fixed rate regardless of the charge), so it carries a count and a per-line gap rather than a gross-dollar total.`,
-            severity: markup < 1.0 ? "high" : "medium",
-            category: "Medicare Markup (Underpriced)",
-            // Judgment / pricing-policy finding (per the output contract): no
-            // gross-dollar headline. The old (floor-price)*units overstated it as
-            // recoverable revenue, which it is not for Medicare/APC/contracted payers.
-            financial_impact: undefined,
-            recommendation: `Reprice toward the 2.75x floor ($${floor.toFixed(2)}) per the facility's markup policy; real uplift applies only to charge-based (percent-of-charge / self-pay) volume.`,
-          });
-        } else if (markup > 4.5) {
-          // Most lines sit above 3.25x already, so only flag extreme outliers
-          // here; ordinary above-market pricing is covered by the peer/CMS
-          // benchmark rules.
-          out.push({
-            rule_id: "MK.high", charge_item_id: item.id,
-            title: `Far above MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x - ${procNum}`,
-            description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the MC Fee Schedule of $${rate.toFixed(2)}, well above the 3.25x top of the target band. Confirm the charge is defensible for transparency and patient-complaint risk.`,
-            severity: "medium",
-            category: "Medicare Markup (Above Target)",
-            recommendation: `Review whether ${code} should be repriced toward the 2.75x-3.25x band.`,
-          });
-        }
+        const c: MpfsCandidate = { kind: "markup", itemId: item.id, code, procNum: String(procNum), desc: item.charge_description, price, units: rawUnits, national: rate, setting, comp: rvuComponents(ref, setting) };
+        if (opts.mpfsCandidates) out.push(mpfsCandidateResult(c));
+        else { const r = mpfsResultFor(c, rate); if (r) out.push(r); }
       }
     }
   }
@@ -809,7 +902,7 @@ function unitScale(unitRaw: any): { dim: string; factor: number } | null {
  *    activity (R&U units > 0) — formulary/CDM out of sync.
  *  - Pharmacy NDC Mismatch: the CDM's NDC differs from the formulary's NDC.
  */
-export function runFormularyRules(items: any[], formularyByCode: Map<string, any>, usageByCode: Map<string, any>): RuleResult[] {
+export function runFormularyRules(items: any[], formularyByCode: Map<string, any>, usageByCode: Map<string, any>, opts: { drugCandidates?: boolean } = {}): RuleResult[] {
   const out: RuleResult[] = [];
   for (const item of items) {
     const code = String(item.procedure_number ?? "").trim();
@@ -899,10 +992,11 @@ export function runFormularyRules(items: any[], formularyByCode: Map<string, any
         // threshold). Real overbilling dollars are booked only when
         // the CDM is priced per vial (units/vial > 1); a units/vial ~= 1 line at
         // high ratio is a per-unit markup question, so it flags at $0 impact.
-        if (ratio >= 8) {
+        if (ratio >= (opts.drugCandidates ? 8 * MIN_DRUG_BASIS_FACTOR : 8)) {
           const perVial = unitsPerVial > 1;
           const estOver = perVial && billed > 0 ? Math.max(grossRU - billed * correctPerUnit, 0) : (perVial ? undefined : 0);
           out.push({
+            payload: { drug: { ratio, threshold: 8, strict: false, limit: asp, si: String(ref.si || "").trim() } },
             rule_id: "PBU", charge_item_id: item.id,
             title: `Pharmacy price ${ratio.toFixed(0)}x ASP - ${code}`,
             description: perVial

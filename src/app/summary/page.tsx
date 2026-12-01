@@ -4,12 +4,16 @@ import { SummaryView } from "@/components/engagement/SummaryView";
 import { pageEngagement } from "@/lib/page-engagement";
 import { grossReviewed, loadFindings, openItemsFor, opportunityFor, ruleValidationOff } from "@/lib/engagement-data";
 import { TIERS, normalizeTier, periodLabel } from "@/lib/greg-model";
+import { latestDiffFor } from "@/lib/scan-jobs";
+import { diffHeadline } from "@/components/findings2/multi-analyst";
+import { RunDiffView } from "@/components/engagement/RunDiffView";
 
 // Summary (opportunity): net recurring / one-time with bands, cost of inaction,
 // open items, waterfall by phase, phases and SOWs, the ranked action list,
 // compliance exposure and the by-department roll-up. /summary?auditId=
-export default async function SummaryPage({ searchParams }: { searchParams: Promise<{ auditId?: string }> }) {
-  const { auditId } = await searchParams;
+// ?view=changes shows the re-run comparison (new / resolved / changed).
+export default async function SummaryPage({ searchParams }: { searchParams: Promise<{ auditId?: string; view?: string }> }) {
+  const { auditId, view } = await searchParams;
   const { admin, ctx, orgName } = await pageEngagement(auditId);
   if (!ctx) {
     return (
@@ -20,6 +24,10 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
     );
   }
   const a = ctx.audit;
+  const tier0 = normalizeTier(a.tier);
+  const sub0 = `${a.hospital_name || orgName} · ${TIERS[tier0].name} · ${periodLabel(a.data_period_start, a.data_period_end)}`;
+  const head = diffHeadline((await latestDiffFor(admin, a.id).catch(() => null))?.diff);
+  if (view === "changes") return <RunDiffView auditId={a.id} sub={sub0} head={head} />;
   const { rows, migrationMissing } = await loadFindings(admin, a.id);
   const opp = opportunityFor(ctx, rows);
   const gross = migrationMissing || !rows.length ? 0 : await grossReviewed(admin, a.id);
@@ -40,6 +48,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
       grossReviewed={gross}
       workbooksNotBack={wbErr ? 0 : (wbs || []).filter((w: any) => w.status === "sent").length}
       validationOff={await ruleValidationOff(admin)}
+      diffHead={head}
     />
   );
 }

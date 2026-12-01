@@ -6,6 +6,7 @@ import { PageHead } from "@/components/layout/PageHead";
 import { BTN_P, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { Toast, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, REALIZATION_LABELS, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
+import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
 
 const CONF_NOTE: Record<string, string> = {
   High: "Mechanical fix, payer rule is clear",
@@ -15,7 +16,7 @@ const CONF_NOTE: Record<string, string> = {
 const CELL = "w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#197ff9]/30";
 
 export function ClientSettingsView(p: {
-  clientName: string; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>;
+  clientName: string; canEdit: boolean; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>;
 }) {
   const router = useRouter();
   const [routing, setRouting] = useState<Record<string, string>>(() => Object.fromEntries(ROUTING_FAMILIES.map((f) => [f.key, p.routing[f.key] || f.dept])));
@@ -25,7 +26,9 @@ export function ClientSettingsView(p: {
   const [toast, setToast] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const ro = !p.canEdit;
   const save = async () => {
+    if (ro) return;
     setErr(null);
     const r: Record<string, number> = {};
     for (const [k, v] of Object.entries(rates)) {
@@ -49,11 +52,12 @@ export function ClientSettingsView(p: {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Client settings" sub={p.clientName} actions={<button className={BTN_P} disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button>} />
+      <PageHead title="Client settings" sub={p.clientName} actions={<button className={BTN_P} disabled={busy || ro} title={ro ? SETTINGS_READ_ONLY_NOTE : undefined} onClick={save}>{busy ? "Saving…" : "Save"}</button>} />
       <div className="px-6 pb-8 flex flex-col gap-4 max-w-[980px]">
+        {ro && <Callout icon="🔒">{SETTINGS_READ_ONLY_NOTE}</Callout>}
         {err && <Callout tone="err">{err}</Callout>}
         <Callout>Routing and realization rates apply the next time the analysis runs. Confidence weights change the action list ranking right away.</Callout>
-        <Card title="Department routing" cap="Each rule family goes to one owning department. Greg's default map; change it if this client's departments are organized differently.">
+        <Card title="Department routing" cap="Each rule family goes to one owning department. This is the standard map; change it if this client's departments are organized differently.">
           <table className="w-full">
             <thead><tr><th className={TH}>Rule family</th><th className={`${TH} w-[300px]`}>Owning department</th></tr></thead>
             <tbody>
@@ -61,7 +65,7 @@ export function ClientSettingsView(p: {
                 <tr key={f.key}>
                   <td className={TD}>{f.label}{routing[f.key] !== f.dept && <div className="text-[11px] text-[#b45309] mt-0.5">Changed from the default ({f.dept})</div>}</td>
                   <td className={TD}>
-                    <select className="w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px]" value={routing[f.key]} onChange={(e) => setRouting((s) => ({ ...s, [f.key]: e.target.value }))}>
+                    <select disabled={ro} className="w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] disabled:bg-[#f8fafc]" value={routing[f.key]} onChange={(e) => setRouting((s) => ({ ...s, [f.key]: e.target.value }))}>
                       {DEPARTMENTS.map((d) => <option key={d}>{d}</option>)}
                     </select>
                   </td>
@@ -76,7 +80,7 @@ export function ClientSettingsView(p: {
               {(Object.keys(REALIZATION_LABELS) as RealizationKey[]).map((k) => (
                 <tr key={k}>
                   <td className={TD}>{REALIZATION_LABELS[k]}</td>
-                  <td className={`${TD} w-[120px]`}><div className="flex items-center gap-1"><input className={CELL} value={rates[k] ?? ""} onChange={(e) => setRates((s) => ({ ...s, [k]: e.target.value }))} /><span className="text-[#64748b]">%</span></div></td>
+                  <td className={`${TD} w-[120px]`}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} value={rates[k] ?? ""} onChange={(e) => setRates((s) => ({ ...s, [k]: e.target.value }))} /><span className="text-[#64748b]">%</span></div></td>
                 </tr>
               ))}
             </tbody></table>
@@ -86,7 +90,7 @@ export function ClientSettingsView(p: {
               {(["High", "Expected", "Low"] as const).map((k) => (
                 <tr key={k}>
                   <td className={TD}><div className="font-semibold text-[#0f172a]">{k}</div><div className="text-[12px] text-[#64748b]">{CONF_NOTE[k]}</div></td>
-                  <td className={`${TD} w-[100px]`}><input className={CELL} value={weights[k] ?? ""} onChange={(e) => setWeights((s) => ({ ...s, [k]: e.target.value }))} /></td>
+                  <td className={`${TD} w-[100px]`}><input disabled={ro} className={CELL} value={weights[k] ?? ""} onChange={(e) => setWeights((s) => ({ ...s, [k]: e.target.value }))} /></td>
                 </tr>
               ))}
             </tbody></table>

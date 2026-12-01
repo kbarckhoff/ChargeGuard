@@ -4,6 +4,9 @@ import { DownloadButton } from "@/components/engagement/DownloadButton";
 import { TD, TH } from "@/components/setup/ui";
 import { pageEngagement } from "@/lib/page-engagement";
 import { splitEventDetail } from "@/lib/engagement-data";
+import { latestDiffFor } from "@/lib/scan-jobs";
+import { diffHeadline } from "@/components/findings2/multi-analyst";
+import { SinceLastRunCard } from "@/components/engagement/RunDiffView";
 
 // History: the append-only engagement_events log for the active engagement.
 export default async function HistoryPage({ searchParams }: { searchParams: Promise<{ auditId?: string }> }) {
@@ -20,6 +23,7 @@ export default async function HistoryPage({ searchParams }: { searchParams: Prom
   const { data, error } = await admin.from("engagement_events").select("id, created_at, action, detail, actor")
     .eq("audit_id", ctx.audit.id).order("created_at", { ascending: false }).limit(1000);
   const rows = data || [];
+  const head = diffHeadline((await latestDiffFor(admin, ctx.audit.id).catch(() => null))?.diff);
   const actors = [...new Set(rows.map((e: any) => e.actor).filter(Boolean))] as string[];
   const names = new Map<string, string>();
   if (actors.length) {
@@ -38,6 +42,7 @@ export default async function HistoryPage({ searchParams }: { searchParams: Prom
       } />
       <div className="px-6 pb-8 flex flex-col gap-3">
         {error && <MigrationNote />}
+        {head && <SinceLastRunCard auditId={ctx.audit.id} head={head} />}
         <div className="bg-white border border-[#e5e9f0] rounded-lg overflow-hidden">
           <table className="w-full">
             <thead><tr><th className={TH}>When (UTC)</th><th className={TH}>Action</th><th className={TH}>Department</th><th className={TH}>Detail</th><th className={TH}>By</th></tr></thead>

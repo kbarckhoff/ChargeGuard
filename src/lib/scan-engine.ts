@@ -14,22 +14,39 @@
 //      gates (blocked rules), lines not yet effective on the review date
 //   3. Greg's client-facing fields (routing, report tab, level, condense, net)
 //   4. carry-forward of client work from the previous run of this engagement
+//
+// Setup facts that change a rule's arithmetic are applied after the rule run
+// (finishEngine), because the background job runs the rules in a request that
+// does not have the setup answers:
+//   - locality (q1): MPFS-priced comparisons arrive as "MPFS.cand" candidates and
+//     are evaluated at the locality-adjusted fee, or held back with a
+//     blocked_rules entry "awaiting locality-adjusted fee schedule"
+//   - 340B (q4): drug pricing comparisons are re-checked at the drug payment basis
+//   - level distribution (q18 to q22): "LVL.X<n>" carriers hold the counts; the
+//     X1 to X4 review prompts are built here with the peer benchmark / prior
+//     engagement comparison
+//   - 42 CFR Part 2 (q17): evidence on substance-use findings is reduced to counts
+// The GPCI table and level benchmarks reach finishEngine on a "REF.snapshot"
+// carrier produced in the rule stage (where the reference is loaded), unless the
+// caller passes them in EngineOptions.
 
-import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, type RuleResult } from "./cdm-reference-rules";
+import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
+import { measureClaimsLevels, measureCdmLevels, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
+import { resolveLocality, localityFee, LOCALITY_BLOCK_TEXT, type GpciRow, type LocalityStatus } from "./locality";
 import { runClaimsRules } from "./claims-rules";
 import { runChargeCapturePairRules, runChargeCaptureBatch2Rules, runDenialRules, runPricingVsPaidRules, runProcedureFollowOnRules, runAdminFamilyRules, runPayerSpecificRules, runEdDxCompanionRules, isDenialCode, denialRuleCarc } from "./converge-rules";
 import { runItemMasterRules } from "./item-master-rules";
 import { runPtpUnbundlingRules, runMueRules } from "./ncci-rules";
 import type { PtpMap } from "./ncci";
 import { runPeerCompetitorRules } from "./peer-rules";
-import { normalizeHcpcs } from "./cms-reference";
+import { normalizeHcpcs, gpciRows, levelBenchmarkRows } from "./cms-reference";
 import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
 import {
   engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, netFor, realizationKeyFor, clientSafeText,
   type Tier, type RuleFamily, type RealizationKey,
 } from "./greg-model";
-import { blockedRulesFor, blockedEngineIds, type BlockedRule, type SetupFacts } from "./setup-questions";
+import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
 import { carryKey, inheritFields, hadClientWork, reopensDone, type CarryRow } from "./finding-carry";
 
 /** Prefix of the stand-in line ids used when Rapid runs with no CDM. */
@@ -76,6 +93,15 @@ export interface EngineOptions {
   authorityFor?: ((ruleId: string) => string | null) | null;
   /** Reference vintages pinned before the run; stored on every finding. */
   refVintage?: Record<string, any> | null;
+  /** CMS GPCI rows; default: the snapshot taken with the reference in the rule stage. */
+  gpci?: GpciRow[] | null;
+  /** Level-distribution peer benchmarks (level_benchmarks); default: the rule-stage snapshot. */
+  levelBenchmarks?: LevelBenchmark[] | null;
+  /** Level counts from the facility's prior engagement (EngineOutput.levels of that run). */
+  priorLevels?: PriorLevels | null;
+  /** Level-distribution flag band in percentage points (default 5) and minimum volume (default 30). */
+  levelBandPp?: number;
+  levelMinVisits?: number;
 }
 
 export interface GregFields {
@@ -109,6 +135,7 @@ export interface EngineFinding extends GregFields {
   reopenedDone: boolean;              // marked Done by the hospital, but this run still finds it
   carry_key: string | null;           // finding-carry match key (used for the re-run comparison)
   source_lines: SourceLines | null;   // evidence: the rows the finding rests on (capped, with the full count)
+  part2_redacted: boolean;            // 42 CFR Part 2: claim-level evidence withheld (source_lines carries counts only)
   authority: string | null;           // the CMS / NCCI / CPT source the rule relies on
   ref_vintage: Record<string, any> | null; // reference versions pinned for this run
 }
@@ -123,6 +150,12 @@ export interface EngineOutput {
   tally: { included: number; internal_only: number; excluded: number };
   keptWork: number;
   reopenedDone: number;               // findings marked Done that this run still produces
+  /** Level counts per distribution (store on the engagement so the next one can compare). */
+  levels: PriorLevels;
+  /** 42 CFR Part 2: applies to this engagement (q17), and how many findings were reduced to counts. */
+  part2: { applies: boolean; redacted: number };
+  /** Locality pricing status (q1 + GPCI table). */
+  locality: LocalityStatus;
 }
 
 /** Stand-in CDM lines for Rapid with no CDM: one per billed HCPCS. */
@@ -158,12 +191,12 @@ const formularyCodesOf = (i: EngineInputs) => new Set<string>(i.formularyByCode.
 
 export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "structural", stage: "cdm", evidence: [], run: (i) => runRules(i.items) },
-  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i) => runReferenceRules(i.items, i.usageByCode) },
+  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i) => runReferenceRules(i.items, i.usageByCode, { mpfsCandidates: true }) },
   { id: "device_crosswalk", stage: "cdm", evidence: [], run: (i) => runDeviceCrosswalkRules(i.items) },
   { id: "coding_update", stage: "cdm", evidence: ["ru"], run: (i) => runCodingUpdateRules(i.items, i.usageByCode) },
   { id: "price_transparency", stage: "cdm", evidence: [], run: (i) => runPriceTransparencyRules(i.items) },
   { id: "multiplier", stage: "cdm", evidence: [], run: (i) => runMultiplierRules(i.items) },
-  { id: "formulary", stage: "cdm", evidence: ["formulary", "ru"], run: (i) => runFormularyRules(i.items, i.formularyByCode, i.usageByCode) },
+  { id: "formulary", stage: "cdm", evidence: ["formulary", "ru"], run: (i) => runFormularyRules(i.items, i.formularyByCode, i.usageByCode, { drugCandidates: true }) },
   { id: "modifier", stage: "cdm", evidence: ["ru"], run: (i) => runModifierRules(i.items, i.usageByCode) },
   { id: "internal_pricing", stage: "cdm", evidence: [], run: (i) => runInternalPricingRules(i.items) },
   { id: "rvu", stage: "cdm", evidence: ["ru"], run: (i, _c, o) => runRvuRules(i.items, i.usageByCode, lvtOf(o)) },
@@ -184,14 +217,51 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
+  // Level distribution (X1 to X4): counts only here; the findings are built in finishEngine.
+  { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers(measureCdmLevels(i.items, i.usageByCode)) },
+  { id: "levels_claims", stage: "claims", evidence: [], run: (i) => levelCarriers(measureClaimsLevels(i.claimsExtract)) },
+  // The GPCI table and level benchmarks loaded with the reference, for finishEngine.
+  { id: "reference_snapshot", stage: "claims", evidence: [], run: () => [referenceSnapshot()] },
 ];
+
+/** Rule id of the reference snapshot carrier. */
+export const SNAPSHOT_ID = "REF.snapshot";
+function referenceSnapshot(): RuleResult {
+  return { rule_id: SNAPSHOT_ID, charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "", payload: { snapshot: { gpci: gpciRows(), levelBenchmarks: levelBenchmarkRows() } } };
+}
 export const FAMILY_BY_ID: Record<string, RuleFamilyDef> = Object.fromEntries(RULE_FAMILIES.map((f) => [f.id, f]));
 
 // ── Evidence (findings.source_lines) ────────────────────────
 /** Most source references stored on one finding; `total` keeps the full count. */
 export const EVIDENCE_MAX_REFS = 25;
 export interface SourceRef { src: "cdm" | EvidenceSource; id?: string | null; charge_code?: string | null; hcpcs?: string | null; claim_id?: string | null; line?: string | null; detail?: string | null }
-export interface SourceLines { refs: SourceRef[]; total: number; basis: string }
+export interface SourceLines {
+  refs: SourceRef[];
+  total: number;
+  basis: string;
+  /** A substance-use line or claim is among the sources (42 CFR Part 2 screening). */
+  sud?: boolean;
+  /** Set when 42 CFR Part 2 applies: claim references removed, counts kept. */
+  redacted?: { rule: "42 CFR Part 2"; claim_refs: number; by_source: Record<string, number> } | null;
+}
+
+// ── 42 CFR Part 2: substance-use markers ────────────────────
+// Lines that identify substance use disorder diagnosis or treatment. When the
+// facility answers q17 "Yes", findings resting on such lines keep counts only.
+const SUD_HCPCS = new Set<string>([
+  "H0001", "H0003", "H0005", "H0006", "H0007", "H0008", "H0009", "H0010", "H0011", "H0012", "H0013", "H0014", "H0015", "H0016",
+  "H0020", "H0022", "H0026", "H0027", "H0028", "H0029", "H0047", "H0050",
+  "G0396", "G0397", "G0442", "G0443", "99408", "99409",
+  "G2067", "G2068", "G2069", "G2070", "G2071", "G2072", "G2073", "G2074", "G2075", "G2076", "G2077", "G2078", "G2079", "G2080", "G2086", "G2087", "G2088",
+  "J0570", "J0571", "J0572", "J0573", "J0574", "J0575", "Q9991", "Q9992",
+]);
+// Detox room and board, chemical dependency IOP, drug / alcohol rehab, chemical dependency services, residential chemical dependency.
+const SUD_REVS = new Set<string>(["0116", "0126", "0136", "0146", "0156", "0906", "0944", "0945", "0953", "1002"]);
+export const isSudCode = (h: any) => SUD_HCPCS.has(normalizeHcpcs(String(h ?? "")));
+export const isSudRev = (r: any) => { const d = String(r ?? "").replace(/\D/g, ""); return !!d && SUD_REVS.has(d.length >= 4 ? d.slice(0, 4) : d.padStart(4, "0")); };
+/** ICD-10-CM F10-F19 except F17 (tobacco is not a Part 2 substance), alcohol / drug use in pregnancy, alcohol / drug counseling. */
+export const isSudDx = (dx: any) => String(dx ?? "").toUpperCase().replace(/[^A-Z0-9,; ]/g, "").split(/[,; ]+/).some((d) => /^F1[0-689]/.test(d) || /^O993[12]/.test(d) || /^Z71[45]1/.test(d));
+const isSudClaim = (c: any) => isSudCode(c?.hcpcs) || isSudRev(c?.rev_code) || isSudDx(c?.dx_code);
 /** A rule output with the evidence the engine attached to it. */
 export type ScanResult = RuleResult & { evidence?: SourceLines | null };
 
@@ -243,13 +313,15 @@ export function buildEvidenceCtx(inputs: EngineInputs, families: RuleFamilyDef[]
 export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx): SourceLines {
   const refs: SourceRef[] = [];
   let total = 0;
+  let sud = false;
   const add = (x: SourceRef) => { total++; if (refs.length < EVIDENCE_MAX_REFS) refs.push(x); };
   const rid = r.charge_item_id || "";
   const cdmWide = CDM_WIDE_RULES.has(r.rule_id);
   const line = !cdmWide && rid && !rid.startsWith(SYNTH) ? ctx.itemById.get(rid) : null;
   const chargeCode = line ? String(line.procedure_number ?? "").trim() || null : null;
   const anchor = rid.startsWith(SYNTH) ? rid.slice(SYNTH.length) : line ? normalizeHcpcs(String(line.hcpcs_cpt_code ?? "")) : "";
-  if (line) add({ src: "cdm", id: line.id, charge_code: chargeCode, hcpcs: line.hcpcs_cpt_code ?? null });
+  if (line) { add({ src: "cdm", id: line.id, charge_code: chargeCode, hcpcs: line.hcpcs_cpt_code ?? null }); if (isSudCode(line.hcpcs_cpt_code) || isSudRev(line.revenue_code)) sud = true; }
+  if (anchor && isSudCode(anchor)) sud = true;
   for (const ev of fam.evidence) {
     if (ev === "ru" && chargeCode) { const u = ctx.usageByCode.get(chargeCode); if (u) add({ src: "ru", id: u.id ?? null, charge_code: chargeCode, detail: `units ${u.units ?? ""}, gross ${u.gross ?? ""}`.trim() }); }
     if (ev === "formulary" && chargeCode) { const f = ctx.formularyByCode.get(chargeCode); if (f) add({ src: "formulary", id: f.id ?? null, charge_code: chargeCode, detail: f.ndc ? `NDC ${f.ndc}` : null }); }
@@ -260,6 +332,7 @@ export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx)
         // Same selection as the rule: a denial finding uses only its CARC's denied lines; pricing vs paid only paid lines.
         if (carc != null && (!isDenialCode(c.denial_code) || denialRuleCarc(c.denial_code) !== carc)) continue;
         if (r.rule_id === "PVP.low" && (isDenialCode(c.denial_code) || !(Number(c.allowed_amount) > 0))) continue;
+        if (isSudClaim(c)) sud = true;
         add({ src: ev === "claims" ? "claims" : "claim_lines", id: c.id ?? null, claim_id: c.claim_id ?? null, line: c.line_control ?? null, hcpcs: anchor });
       }
     }
@@ -274,7 +347,24 @@ export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx)
   const basis = cdmWide ? "Checked across the whole CDM; no single source line."
     : fam.evidence.some((e) => e === "claims" || e === "claim_lines") ? "The CDM line and the claim lines that bill its code."
     : "The CDM line and the side files for its charge code.";
-  return { refs, total, basis };
+  return sud ? { refs, total, basis, sud } : { refs, total, basis };
+}
+
+/** 42 CFR Part 2: claim references removed (counts kept by source); CDM / side-file references stay. */
+export function redactPart2(sl: SourceLines | null, total: number): SourceLines {
+  const by: Record<string, number> = {};
+  const keep: SourceRef[] = [];
+  let claimRefs = 0;
+  for (const x of sl?.refs || []) {
+    by[x.src] = (by[x.src] || 0) + 1;
+    if (x.src === "claims" || x.src === "claim_lines") { claimRefs++; continue; }
+    keep.push(x);
+  }
+  return {
+    refs: keep, total: sl?.total ?? total,
+    basis: `${sl?.basis ? sl.basis + " " : ""}Patient and claim detail withheld under 42 CFR Part 2; counts only.`,
+    redacted: { rule: "42 CFR Part 2", claim_refs: claimRefs, by_source: by },
+  };
 }
 
 /** Run the given families (in RULE_FAMILIES order) and attach evidence to every result. */
@@ -340,18 +430,94 @@ export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutp
  * vintage, and carry-forward. Pure. The background scan job calls this with the
  * rule outputs it gathered across several requests.
  */
-export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResultsAll: ScanResult[], opts: EngineOptions): EngineOutput {
+export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutputs: ScanResult[], opts: EngineOptions): EngineOutput {
   const tier = opts.tier;
   const allItems = inputs.items || [];
   const ccItems = inputs.ccItems;
+  const facts: SetupFacts = opts.setupFacts || {};
+  const reviewDate = opts.reviewDate || new Date();
+  const year = reviewDate.getUTCFullYear();
 
   // Rules the engagement turned off, plus every catalog rule that does not apply
   // to this facility type (universal / engine-only rules are never in that list).
   const disabledRules = new Set<string>([...(opts.disabledRules || [])].map(String));
   for (const id of disabledRuleIdsForFacility(normalizeFacility(opts.facilityType))) disabledRules.add(id);
+  const isActiveRule = (id: string) => engineRuleRunsInTier(id, tier) && !disabledRules.has(id);
+
+  // ── Carriers: reference snapshot and level counts ──
+  let snapshot: { gpci?: GpciRow[]; levelBenchmarks?: LevelBenchmark[] } | null = null;
+  const levelDists: LevelDist[] = [];
+  const rest: ScanResult[] = [];
+  for (const r of ruleOutputs) {
+    if (r.rule_id === SNAPSHOT_ID) { snapshot = r.payload?.snapshot || snapshot; continue; }
+    if (r.rule_id.startsWith(LEVEL_CARRIER)) { if (r.payload?.level) levelDists.push(r.payload.level as LevelDist); continue; }
+    rest.push(r);
+  }
+  const gpci = opts.gpci !== undefined ? opts.gpci : snapshot?.gpci ?? null;
+  const benchmarks = opts.levelBenchmarks !== undefined ? opts.levelBenchmarks : snapshot?.levelBenchmarks ?? null;
+  const refBlocks: BlockedRule[] = [];
+
+  // ── Locality (q1) and drug payment basis (q4) ──
+  const locality = resolveLocality(facts.q1, gpci, year);
+  const answered340B = is340B(facts);
+  const ruleResultsAll: ScanResult[] = [];
+  let heldLocality = 0, heldNoComponents = 0, evaluated = 0, unclear340B = 0;
+  for (const r of rest) {
+    if (r.rule_id === MPFS_CANDIDATE) {
+      const c = r.payload?.mpfs as MpfsCandidate;
+      if (!c) continue;
+      if (!locality.ok) { heldLocality++; continue; }
+      if (!c.comp) { heldNoComponents++; continue; }
+      evaluated++;
+      const fee = localityFee(c.comp, locality.gpci);
+      const res = mpfsResultFor(c, fee, `Medicare fee schedule for ${locality.label}`);
+      if (res) ruleResultsAll.push({ ...res, evidence: r.evidence, payload: { locality: { mac: locality.gpci.mac, locality: locality.gpci.locality_code, year: locality.gpci.year, fee, national: c.national, setting: c.setting } } });
+      continue;
+    }
+    const drug = r.payload?.drug;
+    if (drug) {
+      if (answered340B === null && isAnswered(facts.q4)) unclear340B++;   // held by a "Drug basis" block below; when unanswered the q4 gate holds it
+      const basis = drugPaymentBasis(answered340B === true, year, drug.si);
+      const eff = Number(drug.ratio) / basis.factor;
+      if (drug.strict ? !(eff > drug.threshold) : !(eff >= drug.threshold)) continue;
+      ruleResultsAll.push(basis.note ? { ...r, description: `${r.description} ${basis.note} At that basis the price is ${eff.toFixed(1)}x the Medicare payment.` } : r);
+      continue;
+    }
+    ruleResultsAll.push(r);
+  }
+  const LOC_IDS = ["U", "MK.high", "SIA"];
+  const locActive = LOC_IDS.filter(isActiveRule);
+  if (locActive.length && isAnswered(facts.q1) && (heldLocality || heldNoComponents)) {
+    refBlocks.push({
+      rule: "Locality",
+      what: !locality.ok
+        ? `Fee-schedule pricing (markup band, SI=A): ${"text" in locality ? locality.text : LOCALITY_BLOCK_TEXT}`
+        : `Fee-schedule pricing (markup band, SI=A): ${LOCALITY_BLOCK_TEXT}: the MPFS RVU components (work, practice expense and malpractice RVUs, conversion factor) are not loaded for ${heldNoComponents.toLocaleString("en-US")} line${heldNoComponents === 1 ? "" : "s"}`,
+      question_id: "", owner: REFERENCE_DATA_OWNER,
+      // Fully held: every fee-schedule line waits (SI=A lines with no amount on file too).
+      engine_ids: !locality.ok || evaluated === 0 ? locActive : [],
+    });
+  }
+  if (unclear340B) {
+    refBlocks.push({ rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis: the 340B answer does not say whether the facility is a covered entity", question_id: "q4", owner: "Pharmacy", engine_ids: ["15.ASP", "PBU"].filter(isActiveRule) });
+  }
+
+  // ── Level distribution (q18 to q22) ──
+  const peerAllowed = tier !== "rapid" && isAnswered(facts.q22);
+  const peerNote = tier === "rapid" ? "The peer comparison is part of the Full Diagnostic." : "The peer group is not set (setup question 22), so there is no peer comparison.";
+  const payerByLevel = payerByLevelMatcher(facts.q19);
+  const x3Active = ["X3.over", "X3.under", "X3.dist"].filter(isActiveRule);
+  if (x3Active.length && isAnswered(facts.q20) && apcLevelOnly(facts.q20)) {
+    refBlocks.push({ rule: "X3", what: "Surgery level distribution by APC level: awaiting an APC assignment reference (not loaded)", question_id: "", owner: REFERENCE_DATA_OWNER, engine_ids: x3Active });
+  }
+  for (const d of levelDists) {
+    for (const x of levelFindings(d, { peer: peerAllowed ? (benchmarks || []) : null, peerNote, prior: opts.priorLevels ?? null, bandPp: opts.levelBandPp ?? 5, minVisits: opts.levelMinVisits ?? 30, payerByLevel })) {
+      // Counts of visits by level; no single source row (the counts are in the description and payload).
+      ruleResultsAll.push({ ...x, evidence: { refs: [], total: 0, basis: String(x.payload?.basis || "Level distribution.") } });
+    }
+  }
 
   // Effective-date awareness: skip findings on lines not yet effective by the review date.
-  const reviewDate = opts.reviewDate || new Date();
   const notYetEffective = new Set<string>();
   for (const it of allItems) {
     const d = effectiveDateOf(it);
@@ -359,8 +525,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResul
   }
 
   // Setup-fact gates: a rule whose required answer is missing produces no finding.
-  const isActiveRule = (id: string) => engineRuleRunsInTier(id, tier) && !disabledRules.has(id);
-  const blockedRules = blockedRulesFor(opts.setupFacts || {}, tier, isActiveRule);
+  const blockedRules = [...blockedRulesFor(facts, tier, isActiveRule), ...refBlocks.filter((b) => b.engine_ids.length || b.rule === "Locality")];
   const blockedIds = blockedEngineIds(blockedRules);
 
   const ruleResults = ruleResultsAll.filter(
@@ -402,6 +567,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResul
       cadence: "recurring",
       line_tied: lineTied,
       basis: lineTied ? null
+        : r.payload?.basis ? String(r.payload.basis)
         : synthCode ? `From the claims extract, code ${synthCode}. No CDM loaded for this engagement.`
         : CDM_WIDE_RULES.has(r.rule_id) ? "A check across the whole CDM. Not tied to a single CDM line."
         : "From the claims extract. Not tied to a single CDM line.",
@@ -410,10 +576,21 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResul
     };
   };
 
+  // 42 CFR Part 2 (q17 = yes): findings resting on substance-use lines keep counts
+  // only. A substance use treatment program (q16) has every finding reduced.
+  const p2 = part2Applies(facts);
+  const p2All = p2 && isSudProgram(facts);
+  let redacted = 0;
+  const scrubClaimIds = (t: string) => t.replace(/\b([Cc])laim (?!\(s\))(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]+/g, "$1laim (withheld)");
+
   let keptWork = 0;
   let reopenedDone = 0;
   const tally = { included: 0, internal_only: 0, excluded: 0 };
-  const findings: EngineFinding[] = ruleResults.map((r) => {
+  const findings: EngineFinding[] = ruleResults.map((r0) => {
+    const ev0 = (r0 as ScanResult).evidence ?? null;
+    const doRedact = p2 && (p2All || !!ev0?.sud);
+    const r: ScanResult = doRedact ? { ...r0, title: scrubClaimIds(r0.title), description: scrubClaimIds(r0.description) } : r0;
+    if (doRedact) redacted++;
     const g = gregFields(r);
     const realId = realLineOf(r);
     const lineCode = realId ? String(itemById.get(realId)?.procedure_number ?? "").trim() || null : null;
@@ -428,7 +605,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResul
     const f: EngineFinding = {
       ...g, ...(inheritFields(g as CarryRow, prev) as any), result: r, charge_item_id: realId, charge_code: lineCode, keptWork: kept, reopenedDone: reopened,
       carry_key: carryKey({ ...keyBase, charge_code: lineCode }),
-      source_lines: (r as ScanResult).evidence ?? null,
+      source_lines: doRedact ? redactPart2(ev0, 0) : ev0,
+      part2_redacted: doRedact,
       authority: (opts.authorityFor ? opts.authorityFor(r.rule_id) : null) ?? defaultAuthority(r.rule_id),
       ref_vintage: opts.refVintage ?? null,
     };
@@ -438,5 +616,10 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleResul
     return f;
   });
 
-  return { ccItems, ruleResultsAll, ruleResults, disabledRules, blockedRules, findings, tally, keptWork, reopenedDone };
+  return {
+    ccItems, ruleResultsAll, ruleResults, disabledRules, blockedRules, findings, tally, keptWork, reopenedDone,
+    levels: priorLevelsFrom(levelDists),
+    part2: { applies: p2, redacted },
+    locality,
+  };
 }

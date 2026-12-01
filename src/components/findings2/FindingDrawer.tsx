@@ -7,9 +7,11 @@ import {
   priorityOf, realizationFor, refOf, tabOf, type FullFinding, type RuleSourceInfo,
 } from "./lib";
 import { Field, Info, Prio, StatusChip } from "./ui";
+import { whenLabel } from "./multi-analyst";
 
 export interface DrawerProps {
   auditId: string;
+  userId: string;
   finding: FullFinding;
   line: Record<string, any> | null;
   ruleSources: Record<string, RuleSourceInfo>;
@@ -17,22 +19,26 @@ export interface DrawerProps {
   locked: boolean;
   onClose: () => void;
   onChanged: (msg: string) => void;
+  /** Reload the page data (after a conflict). */
+  onReload: () => void;
 }
 
 const SOURCE_LABEL: Record<string, string> = { validated: "Validated", not_validated: "Not validated", not_started: "Not started" };
 
-export async function postUpdate(body: Record<string, any>): Promise<{ ok: boolean; error?: string; updated?: number; skipped?: number; message?: string }> {
+export async function postUpdate(body: Record<string, any>): Promise<{ ok: boolean; error?: string; conflict?: boolean; updated?: number; skipped?: number; message?: string }> {
   try {
     const res = await fetch("/api/findings2/update", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const j = await res.json().catch(() => ({}));
-    if (!res.ok) return { ok: false, error: j.error || `Request failed (${res.status})` };
+    if (!res.ok) return { ok: false, conflict: !!j.conflict, error: j.error || `Request failed (${res.status})` };
     return { ok: true, ...j };
   } catch (e: any) {
     return { ok: false, error: e?.message || "Network error" };
   }
 }
 
-export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, locked, onClose, onChanged }: DrawerProps) {
+const LOCK_REASON = "This engagement is completed and locked, so findings are read-only.";
+
+export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, rates, locked, onClose, onChanged, onReload }: DrawerProps) {
   const [tab, setTab] = useState<"decision" | "ref">("decision");
   const [disp, setDisp] = useState<"" | "ex" | "ask">("");
   const [reason, setReason] = useState("");
@@ -44,9 +50,10 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
   const [change, setChange] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [conflict, setConflict] = useState<string | null>(null);
 
   useEffect(() => {
-    setTab("decision"); setDisp(""); setReason(""); setNote(""); setErr(null);
+    setTab("decision"); setDisp(""); setReason(""); setNote(""); setErr(null); setConflict(null);
     setLevel(["$", "gate", "compliance"].includes(f.level || "") ? (f.level as string) : "$");
     setAnswerer(answererFor(f.owner_dept));
     setQuestion(defaultQuestion(f));
@@ -65,14 +72,26 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
   const tabName = tabOf(f);
   const code = line ? String(line.procedure_number || "") : "";
 
+  const otherAssignee = f.assigned_to && f.assigned_to !== userId ? (f.assigned_name || "another analyst") : null;
   const run = async (body: Record<string, any>, msg: string) => {
-    setBusy(true); setErr(null);
-    const r = await postUpdate({ auditId, findingIds: [f.id], ...body });
+    if (otherAssignee && !window.confirm(`This finding is assigned to ${otherAssignee}. Change it anyway?`)) return;
+    setBusy(true); setErr(null); setConflict(null);
+    const r = await postUpdate({ auditId, findingIds: [f.id], expectedUpdatedAt: f.updated_at || undefined, ...body });
     setBusy(false);
+    if (r.conflict) { setConflict(r.error || "Someone else changed this finding. Reload to see the latest."); return; }
     if (!r.ok) { setErr(r.error || "Could not save"); return; }
     if (r.updated === 0) { setErr(r.message || "Nothing changed."); return; }
     setDisp("");
     onChanged(msg);
+  };
+
+  const assign = async (action: "assign_me" | "unassign") => {
+    if (action === "assign_me" && otherAssignee && !window.confirm(`This finding is assigned to ${otherAssignee}. Take it over?`)) return;
+    setBusy(true); setErr(null);
+    const r = await postUpdate({ auditId, action, findingIds: [f.id] });
+    setBusy(false);
+    if (!r.ok) { setErr(r.error || "Could not save"); return; }
+    onChanged(action === "assign_me" ? "Assigned to you" : "Unassigned");
   };
 
   const money = (() => {
@@ -103,7 +122,7 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
   })();
 
   const choiceBtn = (k: "ex" | "ask", label: string) => (
-    <button key={k} disabled={locked} className={`f2btn flex-1 ${disp === k ? "sel" : "s"}`} onClick={() => setDisp(disp === k ? "" : k)}>{label}</button>
+    <button key={k} disabled={locked} title={locked ? LOCK_REASON : undefined} className={`f2btn flex-1 ${disp === k ? "sel" : "s"}`} onClick={() => setDisp(disp === k ? "" : k)}>{label}</button>
   );
 
   let stateBlock: React.ReactNode = null;
@@ -119,7 +138,7 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
       <>
         <div className="f2callout"><span className="ic">i</span><div>Question in the {dept} workbook{f.suggested_answerer ? ` for the ${f.suggested_answerer}` : ""}: &ldquo;{f.question || "No question text"}&rdquo; The line stays in the workbook; the answer updates it when the file comes back.</div></div>
         <div className="flex gap-2">
-          <button className="f2btn s flex-1" disabled={locked || busy} onClick={() => run({ action: "withdraw" }, "Question withdrawn")}>Withdraw question</button>
+          <button className="f2btn s flex-1" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => run({ action: "withdraw" }, "Question withdrawn")}>Withdraw question</button>
           {choiceBtn("ex", "Exclude")}
         </div>
       </>
@@ -129,7 +148,7 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
       <>
         <div className="f2callout att"><span className="ic">!</span><div>{dept} answered: &ldquo;{f.answer || "No answer text"}&rdquo; Update the wording below if the answer changes the fix, or exclude it.</div></div>
         <div className="flex gap-2">
-          <button className="f2btn s flex-1" disabled={locked || busy} onClick={() => run({ action: "keep" }, `Kept in the ${dept} workbook`)}>Keep in workbook</button>
+          <button className="f2btn s flex-1" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => run({ action: "keep" }, `Kept in the ${dept} workbook`)}>Keep in workbook</button>
           {choiceBtn("ex", "Exclude")}
         </div>
       </>
@@ -147,7 +166,7 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
     stateBlock = (
       <>
         <div className="f2callout"><span className="ic">i</span><div>Excluded: {f.exclude_reason || "No reason recorded"}{f.exclude_note ? `. ${f.exclude_note}` : ""}</div></div>
-        <div className="flex gap-2"><button className="f2btn s flex-1" disabled={locked || busy} onClick={() => run({ action: "include" }, "Included again")}>Include again</button></div>
+        <div className="flex gap-2"><button className="f2btn s flex-1" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => run({ action: "include" }, "Included again")}>Include again</button></div>
       </>
     );
   } else if (st === "internal_only") {
@@ -239,6 +258,23 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
               <Prio p={priorityOf(f.severity)} />
               <span className="tabular-nums font-semibold">{moneyLabel(f)}</span>
             </div>
+            <div className="flex items-center gap-2 text-[12px] text-[#475569] flex-wrap">
+              <span>{f.assigned_to ? (f.assigned_to === userId ? "Assigned to you" : `Assigned to ${f.assigned_name || "another analyst"}`) : "Not assigned"}</span>
+              {f.assigned_to === userId ? (
+                <button className="f2btn t sm" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => assign("unassign")}>Unassign</button>
+              ) : (
+                <button className="f2btn s sm" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => assign("assign_me")}>Assign to me</button>
+              )}
+              <span className="flex-1" />
+              {f.last_edited_by || f.last_edited_name ? (
+                <span className="text-[11px] text-[#64748B]">Last edited by {f.last_edited_by === userId ? "you" : f.last_edited_name || "another analyst"}, {whenLabel(f.updated_at)}</span>
+              ) : null}
+            </div>
+            {otherAssignee ? <div className="f2callout att"><span className="ic">!</span><div>{otherAssignee} is working on this finding. Check with them before you change it.</div></div> : null}
+            {conflict ? (
+              <div className="f2callout err"><span className="ic">!</span><div className="flex-1">{conflict}
+                <div className="mt-1.5"><button className="f2btn s sm" onClick={() => { setConflict(null); onReload(); }}>Reload</button></div></div></div>
+            ) : null}
             {lineCode}
             <div>
               <div className="f2lbl mb-1.5">Why it was flagged</div>
@@ -284,13 +320,13 @@ export function FindingDrawer({ auditId, finding: f, line, ruleSources, rates, l
                   {wordingDirty ? (
                     <>
                       <button className="f2btn t sm" onClick={() => { setIssue(f.client_issue || ""); setChange(f.client_change || ""); }}>Undo</button>
-                      <button className="f2btn s sm" disabled={locked || busy} onClick={() => run({ action: "wording", issue, change }, "Workbook wording saved")}>Save wording</button>
+                      <button className="f2btn s sm" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => run({ action: "wording", issue, change }, "Workbook wording saved")}>Save wording</button>
                     </>
                   ) : null}
                 </div>
               </div>
             ) : null}
-            {locked ? <div className="text-[11px] text-[#64748B]">This engagement is completed, so findings are read-only.</div> : null}
+            {locked ? <div className="text-[11px] text-[#64748B]">{LOCK_REASON}</div> : null}
             {err ? <div className="f2callout err"><span className="ic">!</span><div>{err}</div></div> : null}
           </>
         )}

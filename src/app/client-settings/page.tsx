@@ -4,6 +4,8 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { PageHead } from "@/components/layout/PageHead";
 import { ClientSettingsView } from "@/components/engagement/ClientSettingsView";
 import { DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES } from "@/lib/greg-model";
+import { getActor } from "@/lib/roles";
+import { canEditClientSettings } from "@/components/findings2/multi-analyst";
 
 // Client settings (per client, organizations.settings): department routing
 // overrides, realization rates and confidence weights.
@@ -21,9 +23,11 @@ export default async function ClientSettingsPage() {
     );
   }
   const s = ((org as any).settings || {}) as Record<string, any>;
+  const canEdit = canEditClientSettings(await getActor(admin, user!.id));
   return (
     <ClientSettingsView
       clientName={(org as any).name}
+      canEdit={canEdit}
       routing={(s.routing || {}) as Record<string, string>}
       rates={{ ...DEFAULT_REALIZATION_RATES, ...(s.realization_rates || {}) }}
       weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(s.confidence_weights || {}) }}

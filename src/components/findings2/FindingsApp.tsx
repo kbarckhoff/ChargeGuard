@@ -31,6 +31,8 @@ export interface FindingsMeta {
   departments: string[];
   initialReport: string | null;
   initialKeys?: string[];
+  /** Initial search (e.g. a charge code from the Summary changes view). */
+  initialQ?: string | null;
 }
 
 interface LineRow { item: Record<string, any>; findings: LightFinding[]; ruUnits: number | null; ruGross: number | null; hasNote: boolean }
@@ -52,6 +54,7 @@ const fmtDate = (s: string | null | undefined) => {
 };
 const fmtNum = (n: number | null | undefined) => (n == null ? "" : Number(n).toLocaleString("en-US", { maximumFractionDigits: 2 }));
 const RESOLVED = ["done", "excluded", "internal_only"];
+const LOCK_REASON = "This engagement is completed and locked, so findings are read-only.";
 
 async function postJson<T>(url: string, body: any): Promise<T & { error?: string; migrationMissing?: boolean }> {
   const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -63,8 +66,8 @@ async function postJson<T>(url: string, body: any): Promise<T & { error?: string
 export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const rapid = meta.tier === "rapid";
   const validReport = (r: string | null) => !!r && (r === NOT_TIED || meta.sections.some(([, tabs]) => tabs.some(([t]) => t === r)));
-  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All", keys: meta.initialKeys || [] });
-  const [qInput, setQInput] = useState("");
+  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All", keys: meta.initialKeys || [], q: meta.initialQ || "" });
+  const [qInput, setQInput] = useState(meta.initialQ || "");
   const [onlyFlag, setOnlyFlag] = useState(true);
   const [page, setPage] = useState(1);
   const [sort, setSort] = useState<SavedView["sort"]>(null);
@@ -258,6 +261,10 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           ) : null}
         </Field>
 
+        <label className="flex items-center gap-2 text-[12px] text-[#1E293B] cursor-pointer">
+          <input type="checkbox" checked={!!filters.mine} onChange={(e) => changeFilters({ mine: e.target.checked })} />
+          Assigned to me
+        </label>
         <Field label="Status">
           <select className="f2input" value={filters.status} onChange={(e) => changeFilters({ status: e.target.value })}>
             <option value="">All statuses</option>
@@ -384,6 +391,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
       <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none flex-wrap">
         <span className="text-[11px] text-[#64748B]">Line items selected: {sel.length}</span>
         {sel.length ? <button className="text-[11px] text-[#197FF9]" onClick={() => setSel([])}>Clear</button> : null}
+        {filters.mine ? <span className="f2tag">Assigned to me <button onClick={() => changeFilters({ mine: false })} aria-label="Clear assigned filter">✕</button></span> : null}
         {filters.keys.length ? <span className="f2tag">Findings: {filters.keys.length} selected <button onClick={() => changeFilters({ keys: [] })} aria-label="Clear findings filter">✕</button></span> : null}
         {Object.keys(colFilters).length ? <span className="f2tag">Column filters: {Object.keys(colFilters).length} <button onClick={() => { setColFilters({}); setPage(1); }} aria-label="Clear column filters">✕</button></span> : null}
         <div className="flex-1" />
@@ -506,7 +514,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           <button key={k} className={`f2tab !py-[7px] ${btab === k ? "on" : ""}`} onClick={() => setBtab(k)}>{l}</button>
         ))}
         <div className="flex-1" />
-        <button className="f2btn t sm" disabled={meta.locked} onClick={() => setNoteOpen(!noteOpen)}>Add note</button>
+        <button className="f2btn t sm" disabled={meta.locked} title={meta.locked ? LOCK_REASON : undefined} onClick={() => setNoteOpen(!noteOpen)}>Add note</button>
         <button className="f2btn t sm" disabled title="Coming soon">Attach file</button>
       </div>
     );
@@ -617,9 +625,9 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         <b>{sel.length} {byFinding ? "finding" : "line"}{sel.length > 1 ? "s" : ""} selected</b>
         <span className="text-[11px] text-[#64748B]">{byFinding ? "Applies to these findings" : "Applies to the findings on these lines"}</span>
         <div className="flex-1" />
-        <button className={`f2btn sm ${bulkForm === "ex" ? "sel" : "s"}`} disabled={meta.locked} onClick={() => setBulkForm(bulkForm === "ex" ? "" : "ex")}>Exclude…</button>
-        <button className={`f2btn sm ${bulkForm === "ask" ? "sel" : "s"}`} disabled={meta.locked} onClick={() => setBulkForm(bulkForm === "ask" ? "" : "ask")}>Ask in workbook…</button>
-        <button className="f2btn s sm" disabled={meta.locked || busy} onClick={() => runBulk("include")}>Include again</button>
+        <button className={`f2btn sm ${bulkForm === "ex" ? "sel" : "s"}`} disabled={meta.locked} title={meta.locked ? LOCK_REASON : undefined} onClick={() => setBulkForm(bulkForm === "ex" ? "" : "ex")}>Exclude…</button>
+        <button className={`f2btn sm ${bulkForm === "ask" ? "sel" : "s"}`} disabled={meta.locked} title={meta.locked ? LOCK_REASON : undefined} onClick={() => setBulkForm(bulkForm === "ask" ? "" : "ask")}>Ask in workbook…</button>
+        <button className="f2btn s sm" disabled={meta.locked || busy} title={meta.locked ? LOCK_REASON : undefined} onClick={() => runBulk("include")}>Include again</button>
         <button className="f2btn t sm" onClick={() => { setSel([]); setBulkForm(""); }}>Clear</button>
       </div>
       {bulkForm === "ex" ? (
@@ -690,8 +698,10 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           ruleSources={meta.ruleSources}
           rates={meta.rates}
           locked={meta.locked}
+          userId={meta.userId}
           onClose={() => setDrawer(null)}
           onChanged={onChanged}
+          onReload={() => { flash("Reloaded"); refresh(); }}
         />
       ) : null}
       <Toast msg={toast} />

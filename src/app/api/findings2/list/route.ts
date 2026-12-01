@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isMissingColumnError } from "@/lib/greg-model";
 import { auditContext, loadAllFindings } from "@/components/findings2/server";
+import { assignedIds, editMetaFor } from "@/components/findings2/multi-analyst";
 import {
   PAGE_SIZE, FULL_COLS, NOT_TIED, CDM_FIELD_SET, EMPTY_FILTERS, hasFindingFilter, isTied, matchFinding, safeTerm, tabOf,
   LINE_TAG_RE, type FindingFilters, type LightFinding,
@@ -32,6 +33,13 @@ export async function POST(request: Request) {
     if (all.missing) return NextResponse.json({ migrationMissing: true });
     if (all.error) return NextResponse.json({ error: all.error }, { status: 500 });
 
+    // "Assigned to me": keep only the signed-in analyst's findings.
+    if (filters.mine) {
+      const mine = await assignedIds(db, audit.id, ctx.userId);
+      if (!mine) return NextResponse.json({ error: "The Assigned to me filter needs supabase-multi-analyst-migration.sql. Run it in Supabase, then reload." }, { status: 409 });
+      all.rows = all.rows.filter((f) => mine.has(f.id));
+    }
+
     // ── One finding per row ──
     if (mode === "findings") {
       const rapid = audit.tier === "rapid";
@@ -49,6 +57,8 @@ export async function POST(request: Request) {
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         const byId = new Map((data || []).map((f: any) => [f.id, f]));
         full = ids.map((id) => byId.get(id)).filter(Boolean);
+        const em = await editMetaFor(db, ids);
+        full = full.map((f) => ({ ...f, ...(em.get(f.id) || {}) }));
       }
       return NextResponse.json({ mode, total, page, pageSize: PAGE_SIZE, findings: full });
     }

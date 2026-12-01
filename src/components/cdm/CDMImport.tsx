@@ -3,7 +3,7 @@
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import Papa from "papaparse";
-import * as XLSX from "xlsx";
+import { readWorkbook } from "@/lib/sheet";
 import { Upload, Loader2, Check, X } from "lucide-react";
 import { CDM_TARGETS, autoMapCdm, cdmSheetAsText, mapCdmRow } from "@/lib/import-mappers";
 import { buildControls, type FileFingerprint } from "@/lib/ingest-controls";
@@ -71,8 +71,8 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
       if (lower.endsWith(".csv")) {
         Papa.parse(file, { header: true, skipEmptyLines: true, complete: (r) => load(r.data as any[], r.meta.fields), error: (err) => { setMsg("Parse error: " + err.message); setBusy(false); } });
       } else if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
-        const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
-        load(sheetAsText(wb.Sheets[wb.SheetNames[0]]));
+        const wb = await readWorkbook(await file.arrayBuffer());
+        load(sheetAsText(wb.sheets[wb.sheetNames[0]]));
       } else { setMsg("Upload a .csv, .xlsx, or .xls file."); setBusy(false); }
     } catch (err: any) { setMsg("Failed: " + err.message); setBusy(false); }
     finally { if (fileRef.current) fileRef.current.value = ""; }

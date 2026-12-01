@@ -121,6 +121,11 @@ export interface FullFinding extends LightFinding {
   cadence: string | null;
   created_at: string | null;
   updated_at: string | null;
+  // Multi-analyst (merged in by the routes; absent before supabase-multi-analyst-migration.sql).
+  assigned_to?: string | null;
+  assigned_name?: string | null;
+  last_edited_by?: string | null;
+  last_edited_name?: string | null;
 }
 export const FULL_COLS = LIGHT_COLS +
   ", description, recommendation, financial_impact, exclude_reason, exclude_note, question, question_level, suggested_answerer, answer, hospital_note, gross_scope, confidence, cadence, created_at, updated_at";
@@ -137,11 +142,12 @@ export interface FindingFilters {
   dept: string;
   level: string;
   q: string;
+  mine?: boolean;      // only findings assigned to the signed-in analyst
 }
-export const EMPTY_FILTERS: FindingFilters = { report: "All", keys: [], status: "", dept: "", level: "", q: "" };
+export const EMPTY_FILTERS: FindingFilters = { report: "All", keys: [], status: "", dept: "", level: "", q: "", mine: false };
 
 export function hasFindingFilter(f: FindingFilters): boolean {
-  return f.report !== "All" || f.keys.length > 0 || !!f.status || !!f.dept || !!f.level;
+  return f.report !== "All" || f.keys.length > 0 || !!f.status || !!f.dept || !!f.level || !!f.mine;
 }
 
 export function matchFinding(f: LightFinding, flt: FindingFilters): boolean {

@@ -20,7 +20,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import Papa from "papaparse";
-import * as XLSX from "xlsx";
+import { readWorkbook } from "@/lib/sheet";
 import { mapCdmRow, mapRuRow, mapFormularyRow, autoMapCdm, cdmSheetAsText } from "@/lib/import-mappers";
 import { csvTable, claimsExtractMapper, itemMasterMapper, glDepartmentsMapper, parseClaimsExtract, parseItemMaster, parseGlDepartments } from "@/lib/converge-inputs-parser";
 import {
@@ -126,8 +126,8 @@ async function main() {
   const srcZero = (cdmPapa.rows as any[]).filter((r) => /^0\d{3}$/.test(String(r["Revenue Code"] ?? ""))).length;
   ok(`CDM CSV: 0450 stays '0450' (all ${srcZero} zero-led rev codes in the file)`, srcZero > 100 && revs.filter((r) => /^0\d{3}$/.test(r)).length === srcZero && revs.includes("0450"), revs.filter((r) => /^0\d{3}$/.test(r)).length);
   ok("CDM CSV: the 3 zero-dropped codes (450, 381, 278) are warnings, not errors", cdm.controls.warningRows === 3 && cdm.controls.errorRows === 0, [cdm.controls.warningRows, cdm.controls.errorRows]);
-  const wb = XLSX.read(fs.readFileSync(path.join(GOLDEN, "01_charge_master.xlsx")), { type: "buffer" });
-  const xRows = cdmSheetAsText(wb.Sheets[wb.SheetNames[0]]);
+  const wb = await readWorkbook(fs.readFileSync(path.join(GOLDEN, "01_charge_master.xlsx")));
+  const xRows = cdmSheetAsText(wb.sheets[wb.sheetNames[0]]);
   const xc = cdmControls(xRows, Object.keys(xRows[0] || {}));
   const xr = xc.keep.map((k) => String(k.record.revenue_code));
   ok("CDM xlsx: same rows, same rev codes as the CSV (no coercion)", xc.controls.rowsExpected === cdm.controls.rowsExpected && xr.join("|") === revs.join("|"), [xc.controls.rowsExpected, xr.slice(0, 3)]);

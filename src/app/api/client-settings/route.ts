@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { DEPARTMENTS, ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS } from "@/lib/greg-model";
 import { fail, sessionUser } from "@/lib/route-helpers";
+import { clientSettingsGate } from "@/components/findings2/multi-analyst";
 
 export const runtime = "nodejs";
 
@@ -12,10 +13,14 @@ export const runtime = "nodejs";
 //   realization_rates   { [RealizationKey]: 0..1 }
 //   confidence_weights  { High, Expected, Low: 0..1 }
 // They apply on the next run (routing, rates) and immediately on Summary (weights).
+// Only platform owners and Super Users (Admin role, src/lib/roles.ts) may save;
+// everyone else gets 403 and sees the page read-only.
 export async function POST(request: Request) {
   const user = await sessionUser();
   if (!user) return fail("Not authenticated", 401);
   const admin = createAdminClient();
+  const gate = await clientSettingsGate(admin, user.id);
+  if (!gate.ok) return fail(gate.error, gate.status);
   const { orgId } = await resolveActiveOrg(admin, user.id);
   if (!orgId) return fail("No client selected", 404);
   const body = await request.json().catch(() => ({}));

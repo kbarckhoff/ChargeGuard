@@ -8,6 +8,10 @@ import { BTN_P, BTN_S, BTN_SM, Callout, Card, Kpi, TD, TH, Toggle, Tag } from "@
 import { Modal, Info } from "@/components/portfolio/ui";
 import { LockedNote, MigrationNote, Toast, ValidationOffBanner, download, postJson } from "@/components/engagement/common";
 import { PHASES, money, type ActionOverride, type OppAction, type Opportunity } from "@/lib/opportunity";
+import { SinceLastRunCard } from "@/components/engagement/RunDiffView";
+import type { DiffHeadline } from "@/components/findings2/multi-analyst";
+
+const LOCK_REASON = "This engagement is completed and locked. It is read-only.";
 
 interface Props {
   auditId: string;
@@ -22,6 +26,7 @@ interface Props {
   grossReviewed: number;
   workbooksNotBack: number;
   validationOff: boolean;      // Rule library empty: every rule's findings are client-facing
+  diffHead: DiffHeadline | null; // latest re-run comparison (null before a second run)
 }
 
 const CONF_DOT: Record<string, string> = { High: "#15803d", Expected: "#475569", Low: "#b45309" };
@@ -102,7 +107,7 @@ export function SummaryView(p: Props) {
         <div className="flex gap-2">
           <Link className={BTN_S} href={`/reports?${q}`}>Reports</Link>
           <button className={BTN_S} disabled={noData || p.migrationMissing} onClick={() => setPhaseOpen(true)}>Scope next phase</button>
-          <button className={BTN_P} disabled={p.locked || p.migrationMissing} onClick={() => setCompleteOpen(true)}>{p.locked ? "Completed" : "Complete engagement"}</button>
+          <button className={BTN_P} disabled={p.locked || p.migrationMissing} title={p.locked ? LOCK_REASON : p.migrationMissing ? "Run the database update first." : undefined} onClick={() => setCompleteOpen(true)}>{p.locked ? "Completed" : "Complete engagement"}</button>
         </div>
       } />
       <div className="px-6 pb-8 flex flex-col gap-4">
@@ -119,9 +124,11 @@ export function SummaryView(p: Props) {
           <Kpi label="Open items" value={p.openItems} band="rules blocked until answered" onClick={() => router.push(`/workbooks?${q}#openitems`)} />
         </div>
         <div className="text-[12px] text-[#64748b] -mt-1">
-          <Info text="After realization rates per finding type. The band is a placeholder method until Greg sets it." />{" "}
+          <Info text="After realization rates per finding type. The band is a placeholder method until the method is finalized." />{" "}
           Analysis scope: {p.grossReviewed > 0 ? `${money(p.grossReviewed)} in gross charges reviewed` : `${money(opp.grossScope)} gross on the counted findings`}. That&apos;s the size of what was looked at, not a revenue figure. Every included finding counts; findings you excluded and internal-only findings don&apos;t. Count-only findings ({opp.judgment.toLocaleString("en-US")}) are never added to these dollars.
         </div>
+
+        {p.diffHead && !noData && <SinceLastRunCard auditId={p.auditId} head={p.diffHead} />}
 
         <div className="flex gap-4 items-stretch">
           <Card className="flex-[1.2]" title="Opportunity waterfall" cap="Net recurring by phase. The line on the target bar is the low-to-high band.">
@@ -136,7 +143,7 @@ export function SummaryView(p: Props) {
                 </tr>
               ))}
             </tbody></table>
-            <div className="px-4 py-2.5 text-[11px] text-[#64748b]">Phase assignment is a placeholder map by rule until Greg sets it.</div>
+            <div className="px-4 py-2.5 text-[11px] text-[#64748b]">Phase assignment is a placeholder map by rule until the method is finalized.</div>
           </Card>
         </div>
 

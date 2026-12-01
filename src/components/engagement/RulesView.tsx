@@ -70,13 +70,13 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Rule library" sub="Greg's Rule-to-Source Map. Each rule records its public source and when it was checked. Rules that aren't validated still run, but their findings stay internal and out of every client output." />
+      <PageHead title="Rule library" sub="The Rule-to-Source Map. Each rule records its public source and when it was checked. Rules that aren't validated still run, but their findings stay internal and out of every client output." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && rows.length === 0 && (
           <Callout>
             The rule library is empty, so validation isn&apos;t applied yet: every rule&apos;s findings can go to client outputs.
-            {p.isOwner ? <> Load the rule list (Greg&apos;s register plus the engine&apos;s checks) to start recording sources. <button className={`${BTN_P} ml-2`} disabled={busy === "load"} onClick={load}>{busy === "load" ? "Loading…" : "Load rule list"}</button></> : " An admin can load the rule list."}
+            {p.isOwner ? <> Load the rule list (the rule register plus the engine&apos;s checks) to start recording sources. <button className={`${BTN_P} ml-2`} disabled={busy === "load"} onClick={load}>{busy === "load" ? "Loading…" : "Load rule list"}</button></> : " An admin can load the rule list."}
           </Callout>
         )}
         {rows.length > 0 && (

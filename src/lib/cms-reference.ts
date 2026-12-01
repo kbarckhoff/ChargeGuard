@@ -13,6 +13,7 @@ import referenceData from "./cms-reference-data.json";
 // billing-unit descriptor, without which the pharmacy billing-unit and UOM rules
 // cannot run. This overlay backfills asp + dosage by normalized HCPCS.
 import aspDosageData from "./asp-dosage.json";
+import type { GpciRow } from "./locality";
 
 export interface CmsReference {
   short_desc?: string;
@@ -28,6 +29,14 @@ export interface CmsReference {
   retired?: string;     // "YES" if HCPCS retired / not in current CPT list
   mue?: number;         // NCCI Medically Unlikely Edit — max units of service
   mue_mai?: string;     // MUE Adjudication Indicator (1 line / 2 date / 3 clinical)
+  // MPFS RVU components (PPRRVU file), needed for locality-adjusted fees
+  // (src/lib/locality.ts). Columns added by supabase-locality-levels-migration.sql;
+  // NOT filled by the current MPFS refresher, so they are usually absent.
+  work_rvu?: string;
+  pe_rvu_nf?: string;   // non-facility PE RVU
+  pe_rvu_fac?: string;  // facility PE RVU
+  mp_rvu?: string;
+  conv_factor?: string; // MPFS conversion factor for the RVU file's year
 }
 
 const REF: Record<string, CmsReference> = referenceData as Record<string, CmsReference>;
@@ -44,6 +53,9 @@ let LIVE_AT = 0;
 const LIVE_TTL_MS = 10 * 60 * 1000; // 10 min — reference only changes quarterly
 
 const DB_COLUMNS = "hcpcs,short_desc,si,apc_payment,mc_fee,mc_rvu,pf_fee,pf_rvu,clfs,asp,dosage,retired,mue,mue_mai";
+// With the RVU components (supabase-locality-levels-migration.sql). Falls back to
+// DB_COLUMNS when the migration has not run.
+const DB_COLUMNS_RVU = `${DB_COLUMNS},work_rvu,pe_rvu_nf,pe_rvu_fac,mp_rvu,conv_factor`;
 
 /**
  * Load the reference table from Supabase into the in-memory overlay. Call once
@@ -51,12 +63,26 @@ const DB_COLUMNS = "hcpcs,short_desc,si,apc_payment,mc_fee,mc_rvu,pf_fee,pf_rvu,
  * loaded (0 = kept the bundled fallback). Never throws.
  */
 export async function loadReferenceFromDb(db: any): Promise<number> {
+  const n = await loadMainReference(db);
+  // Small side tables (GPCI, level benchmarks) are read on every call; they are
+  // tiny and must reflect an upload made a minute ago.
+  await loadAuxReference(db);
+  return n;
+}
+
+async function loadMainReference(db: any): Promise<number> {
   try {
     // Warm-container reuse: skip the reload if we loaded it very recently.
     if (LIVE && Date.now() - LIVE_AT < LIVE_TTL_MS) return Object.keys(LIVE).length;
     const map: Record<string, CmsReference> = {};
+    let cols = DB_COLUMNS_RVU;
     for (let off = 0; ; off += 1000) {
-      const { data, error } = await db.from("cms_reference").select(DB_COLUMNS).range(off, off + 999);
+      let { data, error } = await db.from("cms_reference").select(cols).range(off, off + 999);
+      if (error && cols === DB_COLUMNS_RVU && off === 0) {
+        // RVU component columns not there yet: read the base columns.
+        cols = DB_COLUMNS;
+        ({ data, error } = await db.from("cms_reference").select(cols).range(off, off + 999));
+      }
       if (error || !data || data.length === 0) break;
       for (const row of data) {
         const { hcpcs, ...rest } = row as any;
@@ -70,6 +96,48 @@ export async function loadReferenceFromDb(db: any): Promise<number> {
     return 0; // keep bundled fallback
   }
 }
+
+/** Forget the loaded overlay (tests that load a different reference set). */
+export function resetReferenceCache(): void { LIVE = null; LIVE_AT = 0; AUX = { gpci: [], levelBenchmarks: [], gpciTable: false, benchmarkTable: false }; }
+
+// ── Side reference tables: GPCI and level-distribution benchmarks ──
+// Loaded with the CMS reference so a scan step that has the reference also has
+// these. Empty when the tables are empty or the migration has not run.
+export interface LevelBenchmarkRow { service_line: string; level_code: string; share: number; source: string | null; year: number | null }
+let AUX: { gpci: GpciRow[]; levelBenchmarks: LevelBenchmarkRow[]; gpciTable: boolean; benchmarkTable: boolean } = { gpci: [], levelBenchmarks: [], gpciTable: false, benchmarkTable: false };
+
+async function readAll(db: any, table: string, cols: string): Promise<{ rows: any[]; ok: boolean }> {
+  const rows: any[] = [];
+  try {
+    for (let off = 0; ; off += 1000) {
+      const { data, error } = await db.from(table).select(cols).range(off, off + 999);
+      if (error) return { rows: [], ok: false };
+      if (!data || !data.length) break;
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
+    return { rows, ok: true };
+  } catch { return { rows: [], ok: false }; }
+}
+
+export async function loadAuxReference(db: any): Promise<void> {
+  const g = await readAll(db, "cms_gpci", "year,mac,locality_code,locality_name,state,pw_gpci,pe_gpci,mp_gpci");
+  const b = await readAll(db, "level_benchmarks", "service_line,level_code,share,source,year");
+  AUX = {
+    gpci: g.rows.map((r) => ({ year: Number(r.year) || 0, mac: String(r.mac), locality_code: String(r.locality_code), locality_name: r.locality_name ?? null, state: r.state ?? null, pw_gpci: Number(r.pw_gpci), pe_gpci: Number(r.pe_gpci), mp_gpci: Number(r.mp_gpci) }))
+      .filter((r) => r.pw_gpci > 0 && r.pe_gpci > 0 && r.mp_gpci > 0),
+    levelBenchmarks: b.rows.map((r) => ({ service_line: String(r.service_line), level_code: String(r.level_code), share: Number(r.share), source: r.source ?? null, year: r.year == null ? null : Number(r.year) }))
+      .filter((r) => Number.isFinite(r.share) && r.share >= 0),
+    gpciTable: g.ok, benchmarkTable: b.ok,
+  };
+}
+
+/** GPCI rows loaded with the reference (empty = not loaded). */
+export function gpciRows(): GpciRow[] { return AUX.gpci; }
+/** Level-distribution peer benchmark rows loaded with the reference (empty = not loaded). */
+export function levelBenchmarkRows(): LevelBenchmarkRow[] { return AUX.levelBenchmarks; }
+/** Whether the side tables exist (false = migration not run or unreadable). */
+export function auxReferenceState() { return { gpciTable: AUX.gpciTable, benchmarkTable: AUX.benchmarkTable, gpciRows: AUX.gpci.length, benchmarkRows: AUX.levelBenchmarks.length }; }
 
 /** Which reference set the lookups are currently using. */
 export function referenceSource(): "db" | "bundled" {

@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { isMissingColumnError } from "@/lib/greg-model";
 import { auditContext, logEvents } from "@/components/findings2/server";
+import { guardedFindingUpdate, hasEditColumns, isStale } from "@/components/findings2/multi-analyst";
 import {
   EXCLUDE_REASONS, answererFor, defaultQuestion, findingTag, lineTag, normStatus, type ClientStatus,
 } from "@/components/findings2/lib";
 
 export const runtime = "nodejs";
 
-type Action = "exclude" | "include" | "ask" | "withdraw" | "keep" | "wording" | "note";
-const ACTIONS: Action[] = ["exclude", "include", "ask", "withdraw", "keep", "wording", "note"];
+type Action = "exclude" | "include" | "ask" | "withdraw" | "keep" | "wording" | "note" | "assign_me" | "unassign";
+const ACTIONS: Action[] = ["exclude", "include", "ask", "withdraw", "keep", "wording", "note", "assign_me", "unassign"];
 
 // Which current statuses each action applies to.
 const ELIGIBLE: Partial<Record<Action, ClientStatus[]>> = {
@@ -28,14 +29,21 @@ const VERB: Record<Action, string> = {
   keep: "Kept in workbook",
   wording: "Edited workbook wording",
   note: "note",
+  assign_me: "Assigned",
+  unassign: "Unassigned",
 };
 
 const clip = (s: unknown, n = 2000) => String(s ?? "").trim().slice(0, n);
 
 // Findings actions, single or bulk. Body:
 //   { auditId, action, findingIds?: string[], chargeItemIds?: string[],
-//     reason?, note?, level?, answerer?, question?, issue?, change?, text? }
+//     reason?, note?, level?, answerer?, question?, issue?, change?, text?,
+//     expectedUpdatedAt? }
 // chargeItemIds applies the action to every eligible finding on those lines.
+// expectedUpdatedAt (single finding): the finding's updated_at when the caller
+// loaded it. If it changed since, nothing is written and the reply is 409
+// { conflict: true, error: "Changed by <name> at <time>. ..." }.
+// assign_me / unassign: soft assignment (findings.assigned_to) of the selected findings.
 // note: { chargeItemIds: [id], text } adds a line note (engagement_events only).
 export async function POST(request: Request) {
   try {
@@ -64,6 +72,24 @@ export async function POST(request: Request) {
     }
 
     if (!findingIds.length && !lineIds.length) return NextResponse.json({ error: "Nothing selected" }, { status: 400 });
+
+    // ── Soft assignment ──
+    if (action === "assign_me" || action === "unassign") {
+      if (!findingIds.length) return NextResponse.json({ error: "Choose the findings to assign" }, { status: 400 });
+      const patch = action === "assign_me"
+        ? { assigned_to: userId, assigned_by: userId, assigned_at: new Date().toISOString() }
+        : { assigned_to: null, assigned_by: null, assigned_at: null };
+      let updated = 0;
+      for (let i = 0; i < findingIds.length; i += 200) {
+        const { data, error } = await db.from("findings").update(patch).eq("audit_id", audit.id).in("id", findingIds.slice(i, i + 200)).select("id, title, client_issue, charge_item_id");
+        if (error) {
+          return NextResponse.json({ error: isMissingColumnError(error) ? "Assignment needs supabase-multi-analyst-migration.sql. Run it in Supabase, then try again." : error.message }, { status: isMissingColumnError(error) ? 409 : 500 });
+        }
+        updated += (data || []).length;
+        await logEvents(db, ((data || []) as any[]).slice(0, 50).map((t) => ev(VERB[action], `${t.client_issue || t.title || "Finding"}. ${findingTag(t.id)}${t.charge_item_id ? " " + lineTag(t.charge_item_id) : ""}`)));
+      }
+      return NextResponse.json({ ok: true, updated, skipped: 0 });
+    }
     if (action === "wording" && findingIds.length !== 1) return NextResponse.json({ error: "Edit wording one finding at a time" }, { status: 400 });
 
     let reason = "";
@@ -73,7 +99,7 @@ export async function POST(request: Request) {
     }
 
     // Load the targeted findings (scoped to this engagement).
-    const cols = "id, charge_item_id, client_status, client_issue, title, owner_dept, level";
+    const cols = "id, charge_item_id, client_status, client_issue, title, owner_dept, level, updated_at";
     const targets: any[] = [];
     const load = async (field: "id" | "charge_item_id", ids: string[]) => {
       for (let i = 0; i < ids.length; i += 200) {
@@ -89,6 +115,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: lErr.message }, { status: 500 });
     }
     const uniq = [...new Map(targets.map((t) => [t.id, t])).values()];
+    // A stale single-finding edit is a conflict even if the new status makes the action ineligible.
+    const expectedTok = typeof b.expectedUpdatedAt === "string" && b.expectedUpdatedAt ? b.expectedUpdatedAt : null;
+    if (expectedTok && findingIds.length === 1 && uniq.length === 1 && isStale(uniq[0].updated_at, expectedTok)) {
+      const g = await guardedFindingUpdate(db, { auditId: audit.id, findingId: uniq[0].id, expected: expectedTok, patch: {} });
+      if ("conflict" in g) return NextResponse.json({ error: g.message, conflict: true, changedBy: g.changedBy, changedAt: g.changedAt }, { status: 409 });
+    }
     const ok = ELIGIBLE[action] || [];
     const eligible = uniq.filter((t) => ok.includes(normStatus(t.client_status)));
     const skipped = uniq.length - eligible.length;
@@ -98,6 +130,9 @@ export async function POST(request: Request) {
 
     // Build the patch (per finding for ask, since questions default per finding).
     const now = new Date().toISOString();
+    const editCols = await hasEditColumns(db);
+    const stamp: Record<string, any> = editCols ? { updated_at: now, last_edited_by: userId } : { updated_at: now };
+    const expected = typeof b.expectedUpdatedAt === "string" && b.expectedUpdatedAt ? b.expectedUpdatedAt : null;
     const single = findingIds.length === 1 && eligible.length === 1;
     const patchFor = (t: any): Record<string, any> => {
       switch (action) {
@@ -122,14 +157,20 @@ export async function POST(request: Request) {
     let updated = 0;
     const errors: string[] = [];
     const perFinding = action === "ask" || action === "wording";
-    if (perFinding) {
+    if (expected && single) {
+      // One finding with a concurrency token: conditional write, 409 when stale.
+      const g = await guardedFindingUpdate(db, { auditId: audit.id, findingId: eligible[0].id, expected, patch: { ...patchFor(eligible[0]), ...stamp } });
+      if ("conflict" in g) return NextResponse.json({ error: g.message, conflict: true, changedBy: g.changedBy, changedAt: g.changedAt }, { status: 409 });
+      if (!g.ok) return NextResponse.json({ error: g.missing ? "Run supabase-greg-model-migration.sql in Supabase first." : g.error }, { status: 500 });
+      updated = 1;
+    } else if (perFinding) {
       for (let i = 0; i < eligible.length; i += 20) {
         const res = await Promise.all(eligible.slice(i, i + 20).map((t) =>
-          db.from("findings").update({ ...patchFor(t), updated_at: now }).eq("id", t.id).eq("audit_id", audit.id)));
+          db.from("findings").update({ ...patchFor(t), ...stamp }).eq("id", t.id).eq("audit_id", audit.id)));
         for (const r of res) { if (r.error) errors.push(r.error.message); else updated++; }
       }
     } else {
-      const patch = { ...patchFor(eligible[0]), updated_at: now };
+      const patch = { ...patchFor(eligible[0]), ...stamp };
       const ids = eligible.map((t) => t.id);
       for (let i = 0; i < ids.length; i += 200) {
         const { error } = await db.from("findings").update(patch).eq("audit_id", audit.id).in("id", ids.slice(i, i + 200));

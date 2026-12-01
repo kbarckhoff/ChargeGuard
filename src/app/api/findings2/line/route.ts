@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isMissingColumnError } from "@/lib/greg-model";
 import { auditContext } from "@/components/findings2/server";
+import { editMetaFor } from "@/components/findings2/multi-analyst";
 import { FULL_COLS, STATUS_LABEL, lineTag, normStatus, stripTags, type FullFinding } from "@/components/findings2/lib";
 
 export const runtime = "nodejs";
@@ -28,7 +29,8 @@ export async function POST(request: Request) {
       if (isMissingColumnError(fErr)) return NextResponse.json({ migrationMissing: true });
       return NextResponse.json({ error: fErr.message }, { status: 500 });
     }
-    const findings = (fData || []) as FullFinding[];
+    const em = await editMetaFor(db, ((fData || []) as any[]).map((f) => f.id));
+    const findings = ((fData || []) as FullFinding[]).map((f) => ({ ...f, ...(em.get(f.id) || {}) }));
 
     const code = String((item as any).procedure_number || "").trim();
     let ruUnits: number | null = null, ruGross: number | null = null;

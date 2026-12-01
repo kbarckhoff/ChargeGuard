@@ -8,8 +8,16 @@
 // as an open item. Only questions in the engagement's tier are asked, so a gate
 // only applies through questions that tier asks (Rapid asks the 8 flagged ones).
 // Only rules that exist in the engine are gated; register rules not built yet
-// (340B modifiers #26, QW waived tests, ED level distribution X1) list no engine
-// ids, so they never block anything.
+// (340B modifiers #26, QW waived tests #1 QW, drug waste JW/JZ #24, skin
+// substitutes and invoice-priced products #45, cost-center routing of
+// dual-assigned items) list no engine ids, so they never block anything. They
+// stay here so the questionnaire shows what each answer will unlock.
+//
+// Besides a missing answer, two rules can block on reference data the platform
+// has not loaded (the engine adds these, see scan-engine.ts): the MPFS-priced
+// pricing rules wait for the locality-adjusted fee schedule (CMS GPCI file +
+// MPFS RVU components), and surgery levels by APC level wait for an APC
+// assignment reference.
 //
 // Pure module: no I/O, safe for client components and the scan.
 
@@ -51,7 +59,8 @@ export const SETUP_QUESTIONS: SetupQuestion[] = [
   Q(2, "Engagement", "Facility type (OPPS hospital, REH, ASC, SNF, HHA)", "Determines which rules apply.", "Revenue integrity", "Which rules apply", true,
     ["OPPS hospital", "Rural emergency hospital (REH)", "Ambulatory surgery center (ASC)", "Skilled nursing facility (SNF)", "Home health agency (HHA)", "Other"]),
   Q(3, "Engagement", "Reporting period of the data files", "Scopes R&U weighting and claims matching.", "Data / IT", "R&U weighting, claims matching", true),
-  Q(4, "Pricing and pharmacy", "340B covered-entity status and 340B ID", "Shifts drug payment from ASP+6% to ASP-22.5%. A seven-figure swing.", "Pharmacy", "#26 340B modifiers, drug payment basis"),
+  Q(4, "Pricing and pharmacy", "340B covered-entity status (and 340B ID)", "Sets the Medicare payment basis for drugs (ASP plus 6% or the 340B rate) and the JG/TB modifiers.", "Pharmacy", "#26 340B modifiers, drug payment basis", false,
+    ["340B covered entity", "Not a 340B covered entity"]),
   Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "#24 drug waste JW/JZ"),
   Q(6, "Pricing and pharmacy", "Formulary source of truth (NDC, package size, UOM, status)", "Billing-unit and inactive-line findings.", "Pharmacy", "#12, #18"),
   Q(7, "Pricing and pharmacy", "MAC-priced or invoice-priced products (for example, certain skin substitutes)", "These need the actual invoice cost on the claim. No file shows this.", "Revenue integrity", "Invoice-cost findings"),
@@ -66,7 +75,7 @@ export const SETUP_QUESTIONS: SetupQuestion[] = [
   Q(16, "Facility and levels", "Facility profile", "Selects which rules run and which files are required.", "CFO / revenue cycle", "Rule set, required files", true,
     ["Acute general hospital", "Critical access hospital", "Psychiatric hospital", "Hospital-based behavioral health (PHP/IOP)", "Residential / substance use treatment", "Professional (pro-fee) practice"]),
   Q(17, "Facility and levels", "Does the facility treat substance use disorder (42 CFR Part 2 applies)?", "Triggers the patient-data privacy gate.", "Compliance", "Patient-data privacy gate", true, YES_NO),
-  Q(18, "Facility and levels", "ED level source (CDM level codes, claim APC level or internal acuity points) and is the leveling criteria document available?", "Needed for ED level distribution (X1).", "ED director / HIM", "X1 ED level distribution"),
+  Q(18, "Facility and levels", "ED level source (CDM level codes, claim APC level or internal acuity points) and is the leveling criteria document available?", "Needed for ED level distribution (X1).", "ED director / HIM", "X1 ED level distribution", true),
   Q(19, "Facility and levels", "Which clinics assign E/M levels, and which payers pay by level?", "Needed for X2 valuation.", "Revenue integrity", "X2"),
   Q(20, "Facility and levels", "Surgery levels: OR-time tiers in the CDM, APC level or other? Is an OR log (minutes) available?", "Needed for X3.", "Perioperative", "X3"),
   Q(21, "Facility and levels", "Endoscopy levels: CDM tiers, APC level or other?", "Needed for X4.", "GI services", "X4"),
@@ -108,9 +117,18 @@ export interface SetupGate {
 }
 
 export const SETUP_GATES: SetupGate[] = [
+  { rule: "Locality", what: "Fee-schedule pricing at the facility's locality (markup band, SI=A)", questions: ["q1"], engineIds: ["U", "MK.high", "SIA"] },
+  { rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis (340B or ASP plus 6%)", questions: ["q4"], engineIds: ["15.ASP", "PBU"] },
   { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: [] },          // not built in the engine yet
+  { rule: "#24", what: "Drug waste modifiers (JW, JZ)", questions: ["q5"], engineIds: [] },         // not built in the engine yet
+  { rule: "#12/#18", what: "Formulary billing-unit and inactive-drug checks", questions: ["q6"], engineIds: ["UOM", "PBU", "INF"] },
+  { rule: "#45", what: "Skin substitutes and invoice-priced products", questions: ["q7"], engineIds: [] }, // not built in the engine yet
   { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: [] },          // not built in the engine yet
-  { rule: "X1", what: "ED level distribution", questions: ["q18"], engineIds: [] },                 // not built in the engine yet
+  { rule: "Cost-center routing", what: "Routing of dual-assigned items (IOLs, skin substitutes)", questions: ["q10"], engineIds: [] }, // not built in the engine yet
+  { rule: "X1", what: "ED level distribution", questions: ["q18"], engineIds: ["X1.over", "X1.under", "X1.dist"] },
+  { rule: "X2", what: "Outpatient clinic E/M level distribution", questions: ["q19"], engineIds: ["X2.over", "X2.under", "X2.dist"] },
+  { rule: "X3", what: "Surgery level distribution", questions: ["q20"], engineIds: ["X3.over", "X3.under", "X3.dist"] },
+  { rule: "X4", what: "Endoscopy level distribution", questions: ["q21"], engineIds: ["X4.over", "X4.under", "X4.dist"] },
   { rule: "CC-2", what: "OR anesthesia and recovery companions", questions: ["q24"], engineIds: ["CC2.or_no_anesthesia", "CC2.or_no_recovery"] },
   { rule: "CC-6", what: "Specimen collection companions", questions: ["q25", "q26", "q27"], engineIds: ["CC.coll_no_lab"] },
   { rule: "CC-5", what: "Vaccine companions", questions: ["q28"], engineIds: ["CC2.imm_product_no_admin"] },
@@ -122,9 +140,42 @@ export const SETUP_GATES: SetupGate[] = [
 export interface BlockedRule {
   rule: string;
   what: string;
-  question_id: string;   // first unanswered question that blocks it
+  question_id: string;   // first unanswered question that blocks it ("" when reference data, not an answer, is missing)
   owner: string;
   engine_ids: string[];
+}
+
+/** Owner shown on a block that waits on reference data the platform loads. */
+export const REFERENCE_DATA_OWNER = "Platform admin (reference data)";
+
+// ── Facts read by the engine ────────────────────────────────
+const YES_RE = /^\s*(yes|y|true)\b/i;
+const NO_RE = /^\s*(no|n|false|none)\b|\bnot\b/i;
+
+/** q4: true = 340B covered entity, false = not, null = answer does not say. */
+export function is340B(facts: SetupFacts | null | undefined): boolean | null {
+  const v = String(facts?.q4 ?? "").trim();
+  if (!isAnswered(v)) return null;
+  if (/not\s+a?\s*340b|^\s*no\b/i.test(v)) return false;
+  if (/340b|covered entity|^\s*yes\b/i.test(v)) return true;
+  return null;
+}
+
+/** q17: does 42 CFR Part 2 apply (the facility treats substance use disorder)? */
+export function part2Applies(facts: SetupFacts | null | undefined): boolean {
+  const v = String(facts?.q17 ?? "").trim();
+  return YES_RE.test(v) && !NO_RE.test(v.replace(YES_RE, ""));
+}
+
+/** q16 says the whole facility is a substance use treatment program. */
+export function isSudProgram(facts: SetupFacts | null | undefined): boolean {
+  return /substance use/i.test(String(facts?.q16 ?? ""));
+}
+
+/** q20 / q21 name APC level as the only level source (no CDM tiers). */
+export function apcLevelOnly(answer: unknown): boolean {
+  const a = String(answer ?? "");
+  return /\bAPC\b/i.test(a) && !/\b(CDM|chargemaster|tier|tiers|OR[- ]time|minutes|charge)\b/i.test(a);
 }
 
 /**

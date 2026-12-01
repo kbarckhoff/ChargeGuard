@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { CDMColorDot, CDM_COLORS, Badge, EmptyState } from "@/components/ui/shared";
 import { Search, Upload, Download, X, Check, CheckCircle2, FileSpreadsheet, ChevronLeft, Loader2 } from "lucide-react";
 import Papa from "papaparse";
-import * as XLSX from "xlsx";
+import { readWorkbook, sheetToObjects } from "@/lib/sheet";
 import { CDM_TARGET_COLUMNS } from "@/types";
 
 export function CDMTable({
@@ -268,16 +268,13 @@ function CSVImportModal({ auditId, onClose }: { auditId: string; onClose: () => 
       });
     } else if (ext === "xlsx" || ext === "xls" || ext === "xlsm") {
       const reader = new FileReader();
-      reader.onload = (evt) => {
+      reader.onload = async (evt) => {
         try {
-          const data = evt.target?.result;
-          const workbook = XLSX.read(data, { type: "array" });
-          const sheetName = workbook.SheetNames[0];
-          const sheet = workbook.Sheets[sheetName];
-          const jsonData = XLSX.utils.sheet_to_json<Record<string, string>>(sheet, {
-            raw: false,
-            defval: "",
-          });
+          const data = evt.target?.result as ArrayBuffer;
+          const workbook = await readWorkbook(data);
+          const sheetName = workbook.sheetNames[0];
+          const sheet = workbook.sheets[sheetName];
+          const jsonData = sheetToObjects(sheet, { raw: false, defval: "" }) as Record<string, string>[];
           if (jsonData.length === 0) {
             alert("No data found in the spreadsheet.");
             return;

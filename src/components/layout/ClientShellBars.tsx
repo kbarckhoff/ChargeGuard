@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronDown, Check, Settings } from "lucide-react";
 import { pickEngagement } from "@/lib/active-engagement";
 import { engagementTitle, periodLabel } from "@/lib/greg-model";
+import { PresenceHint } from "@/components/layout/PresenceHint";
 
 export interface ShellEngagement {
   id: string;
@@ -20,9 +21,11 @@ export interface ShellEngagement {
 const TABS: [string, string][] = [
   ["/setup", "Setup"], ["/summary", "Summary"], ["/findings", "Findings"], ["/workbooks", "Workbooks"], ["/reports", "Reports"],
 ];
+// Pages that show "Also open: <names>" for other analysts on the engagement.
+const PRESENCE_PAGES = ["/findings", "/summary", "/workbooks"];
 const GEAR: [string, string, string][] = [
   ["/history", "History", "Every import, run, exclusion and workbook"],
-  ["/client-settings", "Client settings", "Routing, realization rates, confidence"],
+  ["/client-settings", "Client settings", "Routing, realization rates, confidence (admins edit)"],
 ];
 
 function useCurrent(engagements: ShellEngagement[]) {
@@ -118,6 +121,7 @@ export function ClientTabBar({ engagements }: { engagements: ShellEngagement[] }
         );
       })}
       <div className="flex-1" />
+      {cur && PRESENCE_PAGES.find((p) => pathname.startsWith(p)) ? <PresenceHint auditId={cur.id} page={PRESENCE_PAGES.find((p) => pathname.startsWith(p))!.slice(1)} /> : null}
       <div className="relative self-center">
         <button onClick={() => setGear((v) => !v)} title="History and settings"
           className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-[12px] font-semibold border ${gearOn ? "bg-[#0f172a] text-white border-[#0f172a]" : "bg-white text-[#0f172a] border-[#cbd5e1] hover:border-[#94a3b8]"}`}>

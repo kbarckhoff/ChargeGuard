@@ -3,23 +3,17 @@
 // Shared by the import routes (server), the CDM upload component (browser) and
 // the offline harness, so all three read a file the same way. Pure; no I/O.
 
-import * as XLSX from "xlsx";
+import { sheetToObjects, type SheetData } from "./sheet";
 
 // Read a sheet as text, cell by cell, the way the file shows it: a code formatted
 // "00123" stays "00123". Long whole numbers in General format are kept in full
-// (Excel would show 1.23457E+11). Every row is sent as text and the import
+// (the adapter never writes 1.23457E+11). Every row is sent as text and the import
 // stores it as the line's original row (charge_items.raw_data).
-export function cdmSheetAsText(ws: XLSX.WorkSheet): Record<string, string>[] {
-  const shown = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false }) as Record<string, any>[];
-  const values = XLSX.utils.sheet_to_json(ws, { defval: "" }) as Record<string, any>[];
-  const same = values.length === shown.length;
-  return shown.map((r, i) => {
+export function cdmSheetAsText(ws: SheetData): Record<string, string>[] {
+  const shown = sheetToObjects(ws, { raw: false, defval: "" });
+  return shown.map((r) => {
     const out: Record<string, string> = {};
-    for (const k of Object.keys(r)) {
-      const f = r[k] == null ? "" : String(r[k]);
-      const v = same ? values[i]?.[k] : undefined;
-      out[k] = typeof v === "number" && /e[+-]?\d/i.test(f) ? String(v) : f;
-    }
+    for (const k of Object.keys(r)) out[k] = r[k] == null ? "" : String(r[k]);
     return out;
   });
 }

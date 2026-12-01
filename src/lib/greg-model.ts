@@ -116,10 +116,10 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("#47", "FLAG – PBD Location Modifiers", "cdm", "Denials", "F"),
   R("HY-2", "FLAG – Missing or Invalid HCPCS", "cdm", "Denials", "F"),
   R("HY-4", "FLAG – Description Quality", "cdm", "Compliance", "F", false),
-  R("X1", "FLAG – ED Level Distribution", "ed_op", "Leveling", "R/F", false),
-  R("X2", "FLAG – OP E/M Level Distribution", "ed_op", "Leveling", "F", false),
-  R("X3", "FLAG – Surgery Level Distribution", "surgery", "Leveling", "F", false),
-  R("X4", "FLAG – Endoscopy Level Distribution", "surgery", "Leveling", "F", false),
+  R("X1", "FLAG – ED Level Distribution", "ed_op", "Leveling", "R/F"),
+  R("X2", "FLAG – OP E/M Level Distribution", "ed_op", "Leveling", "F"),
+  R("X3", "FLAG – Surgery Level Distribution", "surgery", "Leveling", "F"),
+  R("X4", "FLAG – Endoscopy Level Distribution", "surgery", "Leveling", "F"),
   R("CC-1", "FLAG – ED Companion Charges", "ed_op", "Charge capture", "R"),
   R("CC-2", "FLAG – OR Companion Charges", "surgery", "Charge capture", "R"),
   R("CC-3", "FLAG – Blood Companion Charges", "lab", "Charge capture", "R"),
@@ -159,6 +159,7 @@ const ENGINE_EXACT: Record<string, string> = {
 };
 const ENGINE_PREFIX: [string, string][] = [
   ["CC10.", "CC-10"], ["CC11.", "CC-11"], ["CC12.", "CC-12"], ["CC13.", "CC-13"],
+  ["X1.", "X1"], ["X2.", "X2"], ["X3.", "X3"], ["X4.", "X4"],
   ["NCCI.ptp", "#35"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
 ];
 
@@ -257,7 +258,8 @@ export function routeFinding(
 
 /** Greg's internal report tab. Findings with no CDM line land on NOT_TIED. */
 export function reportTabFor(ruleId?: string | null, category?: string | null, lineTied = true): string {
-  if (!lineTied) return NOT_TIED;
+  // Level distributions (X1 to X4) are never tied to one CDM line; they keep their own tab.
+  if (!lineTied) { const r = gregRuleFor(ruleId, category); return r?.cat === "Leveling" ? r.tab : NOT_TIED; }
   return gregRuleFor(ruleId, category)?.tab ?? "49 Hospital CDM + All Flags";
 }
 
@@ -274,6 +276,15 @@ export type Level = "$" | "gate" | "compliance" | "none";
 export function levelFor(args: { ruleId?: string | null; category?: string | null; amount?: number | null; blocked?: boolean }): Level {
   if (args.blocked) return "gate";
   const rule = gregRuleFor(args.ruleId, args.category);
+  // Level distribution: a review prompt in both directions. The distribution
+  // itself is reference only; a skew is compliance-relevant exposure, and an
+  // under-leveling skew valued at the facility's own paid amounts carries $.
+  if (rule?.cat === "Leveling") {
+    const id = String(args.ruleId || "");
+    if (/\.dist$/.test(id)) return "none";
+    if (/\.under$/.test(id) && Number(args.amount) > 0) return "$";
+    return "compliance";
+  }
   if (rule?.cat === "Compliance") return "compliance";
   if (rule?.ref === "#20" || rule?.ref === "HY-2") return "gate"; // auto-deny: blocks billing
   if ((rule ? rule.dollars : true) && Number(args.amount) > 0) return "$";
@@ -372,7 +383,7 @@ export const TIERS: Record<Tier, TierInfo> = {
   rapid: {
     name: "Rapid Assessment", short: "Rapid",
     files: "Claims extract only",
-    setup: "8 setup questions",
+    setup: "9 setup questions",
     runs: "Claims rules: companion charges, denials, NCCI, add-on codes, drug waste, NDC, ED levels",
     out: "Opportunity summary and the claims-side action list",
     time: "About 1 week",
@@ -442,10 +453,10 @@ export function periodLabel(start?: string | null, end?: string | null): string 
 // ── Tier scoping for the engine (scan) ──────────────────────
 // Rapid runs on the claims extract alone, so only claims-based engine rules run:
 // charge-capture companions (CC, CC2 and CC10 to CC13), denials, NCCI PTP / MUE,
-// and the 837 claim-line checks. Full runs everything except remediation-only
+// ED level distribution (X1) and the 837 claim-line checks. Full runs everything except remediation-only
 // rules; Remediation runs everything. The engine has no remediation-only
 // (chart-review) rules yet, so Full and Remediation currently run the same set.
-const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|C25$|C59$|CNIC$|CUNIT$)/;
+const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$)/;
 const REMEDIATION_ONLY_RE = /^CHART\./; // reserved for the chart-review protocol
 
 /** Is this engine rule id built from the claims extract (runs in Rapid)? */
@@ -485,7 +496,7 @@ export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
     items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_followon", "cc_admin_family", "cc_payer_codes", "cc_ed_dx"] },
   { key: "claims_edits", name: "Denials, NCCI, add-on, drug waste, NDC", tier: "R", needs: "Claims extract",
     items: ["denials", "ncci_ptp", "ncci_mue"] },
-  { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: [] },
+  { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: ["ed_levels"] },
   { key: "modifiers", name: "Modifiers and coding edits", tier: "F", needs: "CDM",
     items: ["modifier_valid", "hardcoded_mod", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },
   { key: "status", name: "Status indicators and packaging", tier: "F", needs: "CDM",
@@ -498,7 +509,7 @@ export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
     items: ["no_rev", "missing_hcpcs", "vague_desc", "zero_price", "price_var", "dupe", "rev_cpt", "dme_rev", "blood_rev", "implant_rev", "multi_rev", "non_billable", "device_cpt", "device_rev278", "item_master"] },
   { key: "dormancy", name: "Dormancy, charge capture completeness", tier: "F", needs: "CDM, R&U, claims",
     items: ["low_volume", "pricing_vs_paid"] },
-  { key: "levels", name: "Level distribution (X2 to X4)", tier: "F", needs: "CDM, R&U", items: [] },
+  { key: "levels", name: "Level distribution (X2 to X4)", tier: "F", needs: "Claims extract, CDM, R&U", items: ["clinic_levels", "surgery_levels", "endo_levels"] },
   { key: "chart", name: "Chart-review protocol", tier: "M", needs: "Chart samples", items: [] },
 ];
 

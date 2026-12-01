@@ -1,9 +1,9 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import * as XLSX from "xlsx";
+import { readWorkbook, sheetToObjects, downloadWorkbook } from "@/lib/sheet";
 import { TIERS } from "@/lib/greg-model";
 import { SETUP_SECTIONS, QUESTION_BY_ID, questionsForTier, isAnswered, gatesForQuestion, type SetupQuestion } from "@/lib/setup-questions";
 import { setupRuleView } from "@/lib/setup-rules";
@@ -22,6 +22,13 @@ export function QuestionsStep({ data, go }: StepProps) {
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const savedRef = useRef<Record<string, string>>({ ...data.facts });
+  // Question 1 (MAC and locality): a select list from the loaded CMS GPCI file, free text until it is loaded.
+  const [localities, setLocalities] = useState<{ label: string }[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    fetch("/api/admin/gpci").then((r) => (r.ok ? r.json() : null)).then((j) => { if (live) setLocalities(Array.isArray(j?.localities) ? j.localities : []); }).catch(() => { if (live) setLocalities([]); });
+    return () => { live = false; };
+  }, []);
 
   const asked = questionsForTier(data.tier);
   const rapid = data.tier === "rapid";
@@ -49,33 +56,24 @@ export function QuestionsStep({ data, go }: StepProps) {
   };
 
   // ── Download for the client: an .xlsx the hospital fills in and returns ──
-  const download = () => {
-    const rows = asked.map((q) => ({
-      "ID": q.id,
-      "#": q.n,
-      "Section": q.section,
-      "Question": q.question,
-      "Why it matters": q.why,
-      "Usually answered by": q.owner,
-      "Choices": q.options ? q.options.join(" / ") : "",
-      "Answer": facts[q.id] || "",
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
-    ws["!cols"] = [{ wch: 6 }, { wch: 4 }, { wch: 22 }, { wch: 70 }, { wch: 50 }, { wch: 24 }, { wch: 40 }, { wch: 50 }];
-    const intro = XLSX.utils.aoa_to_sheet([
+  const download = async () => {
+    const header = ["ID", "#", "Section", "Question", "Why it matters", "Usually answered by", "Choices", "Answer"];
+    const rows = asked.map((q) => [q.id, q.n, q.section, q.question, q.why, q.owner, q.options ? q.options.join(" / ") : "", facts[q.id] || ""]);
+    const intro = [
       [`Setup questions for ${data.clientName || "your facility"}`],
       [`${TIERS[data.tier].name}. ${asked.length} questions.`],
       [""],
       ["How the facility is set up, which no data file can tell us. Please fill in the Answer column on the Questions sheet and send the file back."],
       ["Leave a question blank if you don't know. An unanswered question holds back the rules that depend on it; it never turns into a guess."],
       ["Please don't change the ID column: it is how your answers are matched when the file comes back."],
-    ]);
-    intro["!cols"] = [{ wch: 120 }];
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, intro, "Read me");
-    XLSX.utils.book_append_sheet(wb, ws, "Questions");
+    ];
     const safe = (data.clientName || "Client").replace(/[^A-Za-z0-9 _-]+/g, "").trim().replace(/\s+/g, "_") || "Client";
-    XLSX.writeFile(wb, `${safe}_Setup_Questions.xlsx`);
+    try {
+      await downloadWorkbook([
+        { name: "Read me", rows: intro, cols: [120] },
+        { name: "Questions", rows: [header, ...rows], cols: [6, 4, 22, 70, 50, 24, 40, 50], header: true },
+      ], `${safe}_Setup_Questions.xlsx`);
+    } catch (e: any) { setMsg({ tone: "err", text: `Could not build the file: ${e?.message || "unknown error"}` }); }
   };
 
   // ── Import returned answers: the same workbook, merged by ID (or #) ──
@@ -85,9 +83,9 @@ export function QuestionsStep({ data, go }: StepProps) {
     if (!f) return;
     setBusy(true); setMsg(null);
     try {
-      const wb = XLSX.read(await f.arrayBuffer(), { type: "array" });
-      const sheetName = wb.SheetNames.find((n) => /question/i.test(n)) || wb.SheetNames[0];
-      const rows = XLSX.utils.sheet_to_json<Record<string, any>>(wb.Sheets[sheetName], { defval: "", raw: false });
+      const wb = await readWorkbook(await f.arrayBuffer());
+      const sheetName = wb.sheetNames.find((n) => /question/i.test(n)) || wb.sheetNames[0];
+      const rows = sheetToObjects(wb.sheets[sheetName], { raw: false, defval: "" });
       const patch: Record<string, string> = {};
       let skipped = 0;
       for (const r of rows) {
@@ -115,6 +113,28 @@ export function QuestionsStep({ data, go }: StepProps) {
 
   const input = (q: SetupQuestion) => {
     const v = facts[q.id] || "";
+    if (q.id === "q1") {
+      if (localities && localities.length) {
+        const opts = localities.map((l) => l.label);
+        return (
+          <select className={INPUT} value={v} disabled={locked}
+            onChange={(e) => { const nv = e.target.value; setFacts((p) => ({ ...p, q1: nv })); commit("q1", nv); }}>
+            <option value="">Not answered</option>
+            {v && !opts.includes(v) && <option value={v}>{v}</option>}
+            {opts.map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+        );
+      }
+      return (
+        <div>
+          <input className={INPUT} value={v} placeholder="MAC number and locality, e.g. MAC 01112, locality 26" disabled={locked}
+            onChange={(e) => setFacts((p) => ({ ...p, q1: e.target.value }))}
+            onBlur={(e) => commit("q1", e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter") (e.target as HTMLInputElement).blur(); }} />
+          {localities && <div className="text-[11px] text-[#64748b] mt-1">The locality list appears here once the CMS locality file is loaded. Until then, fee-schedule pricing waits.</div>}
+        </div>
+      );
+    }
     if (q.input === "select" && q.options) {
       const opts = v && !q.options.includes(v) ? [v, ...q.options] : q.options;
       return (
@@ -140,7 +160,7 @@ export function QuestionsStep({ data, go }: StepProps) {
       actions={<>
         <button className={BTN_S} onClick={download}>Download for the client</button>
         <button className={BTN_S} onClick={() => fileRef.current?.click()} disabled={busy || locked}>{busy ? "Importing..." : "Import returned answers"}</button>
-        <input ref={fileRef} type="file" accept=".xlsx,.xls" className="hidden" onChange={onImport} />
+        <input ref={fileRef} type="file" accept=".xlsx" className="hidden" onChange={onImport} />
       </>}
       footer={<StepFooter prev="engagement" next="imports" go={go} />}>
       {msg && <Callout tone={msg.tone}>{msg.text}</Callout>}

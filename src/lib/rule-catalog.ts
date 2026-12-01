@@ -68,8 +68,8 @@ export const RULE_CATALOG: RuleGroup[] = [
   {
     group: "Pricing",
     items: [
-      { key: "markup_band", name: "Underpriced vs Medicare (2.75x–3.25x)", desc: "Priced below 2.75x the MC Fee Schedule, or far above the 3.25x band.", ids: ["U", "MK.high"], facilities: OPPS },
-      { key: "si_a", name: "SI=A below fee schedule", desc: "An SI=A code priced below its MPFS/CLFS rate.", ids: ["SIA"], facilities: OPPS },
+      { key: "markup_band", name: "Underpriced vs Medicare (2.75x–3.25x)", desc: "Priced below 2.75x the Medicare fee schedule for the facility's locality, or far above the 3.25x band. Waits for the MAC and locality answer and the locality fee schedule.", ids: ["U", "MK.high"], facilities: OPPS },
+      { key: "si_a", name: "SI=A below fee schedule", desc: "An SI=A code priced below its fee-schedule rate for the facility's locality.", ids: ["SIA"], facilities: OPPS },
       { key: "cms_bench", name: "Below/above CMS peer average", desc: "Charge far below or above what peer hospitals charge (CMS data).", ids: ["BM.low", "BM.high"], facilities: OPPS },
       { key: "peer", name: "Below/above competitor prices", desc: "Charge below or above the competitors' prices for the code.", ids: ["PC.low", "PC.high", "PC.packaged"], facilities: OPPS },
       { key: "peer_multiline", name: "Same code, multiple lines (peer)", desc: "One code on several lines at different prices; confirm coding.", ids: ["PC.multiline"], facilities: OPPS },
@@ -174,6 +174,15 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "denials", name: "Denial analysis", desc: "Recurring denial reasons by code, CARC and payer from the claims extract, with denied dollars.", ids: ["DEN"] },
       { key: "pricing_vs_paid", name: "Pricing vs paid", desc: "CDM charge priced below the average payer-allowed amount from the claims extract (reimbursement capped by the charge).", ids: ["PVP.low"] },
       { key: "item_master", name: "Item-master reconciliation", desc: "Device / C-code items not set up as devices in the CDM, and revenue-code mismatches between the item master and the chargemaster.", ids: ["IM.device", "IM.rev"] },
+    ],
+  },
+  {
+    group: "Level distribution",
+    items: [
+      { key: "ed_levels", name: "ED level distribution (X1)", desc: "Share of ED visits at each level 1 to 5 and critical care, against the peer benchmark and the facility's last engagement, in both directions. A review prompt, never an error.", ids: ["X1.over", "X1.under", "X1.dist"], facilities: OPPS },
+      { key: "clinic_levels", name: "Clinic E/M level distribution (X2)", desc: "Level mix of clinic E/M visits by clinic revenue code. Valued only for payers that pay by level.", ids: ["X2.over", "X2.under", "X2.dist"], facilities: OPPS },
+      { key: "surgery_levels", name: "Surgery level distribution (X3)", desc: "Mix of OR time or case tiers built in the CDM, from R&U volume.", ids: ["X3.over", "X3.under", "X3.dist"], facilities: OPPS },
+      { key: "endo_levels", name: "Endoscopy level distribution (X4)", desc: "Diagnostic vs therapeutic endoscopy mix by family, and CDM procedure tiers, from R&U volume.", ids: ["X4.over", "X4.under", "X4.dist"], facilities: OPPS },
     ],
   },
   {
