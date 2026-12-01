@@ -26,6 +26,7 @@ import { diffRuns, diffPage } from "@/lib/run-diff";
 import { indexPrevious, carryKey } from "@/lib/finding-carry";
 import { loadRelevantPtp } from "@/lib/ncci";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
+import { gregRefFor } from "@/lib/greg-model";
 import { GOLDEN, loadInputs, papaRows } from "./golden-load";
 
 let pass = 0, fail = 0;
@@ -455,6 +456,13 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
     const need = ["claim_id", "line_control", "service_date", "place_of_service", "hcpcs", "rev_code", "units", "mod1", "mod2", "dx_code", "billed_amount", "allowed_amount", "paid_amount", "denial_code", "payer"];
     const missing = need.filter((c) => !cols.includes(c));
     check("live claims select reads every field the rules use", missing.length === 0, missing);
+  }
+  // Validation looks rules up by id alone (no category), so every engine rule id
+  // must resolve to a register ref, or turning validation on hides its findings.
+  {
+    const ids = new Set<string>([...Object.keys(EXP.full_baseline), ...Object.keys(EXP.rapid_baseline)]);
+    const unmapped = [...ids].filter((id) => !gregRefFor(id, null));
+    check("every engine rule id maps to a register ref without a category", unmapped.length === 0, unmapped);
   }
   check("every rule family has a stage and runs once", new Set(RULE_FAMILIES.map((f) => f.id)).size === RULE_FAMILIES.length);
   console.log("\n--------------------------------------------------------");

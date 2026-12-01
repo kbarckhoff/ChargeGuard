@@ -152,6 +152,8 @@ const ENGINE_EXACT: Record<string, string> = {
   "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "PBU": "#12", "L1": "#38", "L2": "#38",
   "L3.low": "CLFS", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
   "IM.device": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
+  "C59": "#2", "CUNIT": "#27",
+  "13": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
   // Register rules (register-rules.ts) and the legacy 837 claim-line rules.
   "SIA.above": "#9", "637.paid": "#15", "637.exception": "#16", "BNC": "#29", "CNIC": "#29", "C25": "#34",
   "GOV.log": "#28", "BLOOD.none": "#46",
@@ -165,7 +167,7 @@ const ENGINE_EXACT: Record<string, string> = {
 const ENGINE_PREFIX: [string, string][] = [
   ["CC10.", "CC-10"], ["CC11.", "CC-11"], ["CC12.", "CC-12"], ["CC13.", "CC-13"],
   ["X1.", "X1"], ["X2.", "X2"], ["X3.", "X3"], ["X4.", "X4"],
-  ["NCCI.ptp", "#35"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
+  ["NCCI.ptp", "#35"], ["DEN.", "#37"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
   ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "#24"], ["B340.", "#26"], ["QW.", "#1 QW"],
   ["MN.", "#30"], ["COB.", "#23"], ["DAH.", "#39"], ["SHC.", "#42"], ["SKIN.", "#45"], ["PBD.", "#47"], ["CC9.", "CC-9"],
 ];
