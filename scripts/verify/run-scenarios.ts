@@ -25,6 +25,10 @@ import { buildOpportunity, isClientFacing, type OppFinding } from "@/lib/opportu
 import { indexPrevious, type CarryRow } from "@/lib/finding-carry";
 import { buildDepartmentWorkbook, parseReturnedWorkbook, lineStatusFrom, hasClientViolation, resolveWorkbookRows, decodeRowKey, ROW_ID } from "@/lib/workbook-builder";
 import { runDenialRules } from "@/lib/converge-rules";
+import { runRegisterClaimsRules, runRegisterCdmRules } from "@/lib/register-rules";
+import { runReferenceRules, mpfsResultFor } from "@/lib/cdm-reference-rules";
+import { rapidStandInItems } from "@/lib/scan-engine";
+import { gregRefFor, reportTabFor } from "@/lib/greg-model";
 import { GOLDEN, loadInputs, loadCdm, loadGl, fakeDb, cdmMappingFor } from "./golden-load";
 
 /** The hospital edits a returned workbook in Excel: load, change cells, save (exceljs). */
@@ -58,6 +62,7 @@ const REVIEW_DATE = new Date("2026-10-01");
 const ALL_FACTS = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q.options ? q.options[0] : "Answered for the golden test"]));
 const FACILITIES = FACILITY_TYPES.map((f) => f.value);
 const OPPS_ONLY = new Set(RULE_CATALOG.flatMap((g) => g.items).filter((i) => i.facilities && !i.facilities.includes("pro_fee")).flatMap((i) => i.ids));
+const routeOf = (id: string) => require("@/lib/greg-model").routeFinding(id, null) as string;
 const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id || "").replace(/^claims:/, "");
 const isLevel = (f: EngineFinding) => /^X[1-4]\./.test(f.rule_id);
 const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M Level Distribution", "FLAG – Surgery Level Distribution", "FLAG – Endoscopy Level Distribution"]);
@@ -66,8 +71,10 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
   const EXP_PATH = path.join(GOLDEN, "expected.json");
   const full = await loadInputs({ cdm: "01_charge_master.csv" });
   const rapid = await loadInputs({ cdm: null, claims: "rapid_bundle/04_claims_extract.csv" });
+  // The GL / department list is a Full side file (cost-center routing of dual-assigned items, q10).
+  const GL = loadGl();
   const run = (tier: Tier, fac: string, answered: boolean, inputs = tier === "rapid" ? rapid : full, extra: any = {}) =>
-    runEngine(inputs, { tier, facilityType: fac, setupFacts: answered ? ALL_FACTS : {}, reviewDate: REVIEW_DATE, ...extra });
+    runEngine(inputs, { tier, facilityType: fac, setupFacts: answered ? ALL_FACTS : {}, reviewDate: REVIEW_DATE, glDepartments: tier === "rapid" ? null : GL, ...extra });
 
   // ── Freeze (writes counts + per-rule metadata from the reviewed baseline runs) ──
   if (process.env.FREEZE) {
@@ -86,7 +93,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     exp.full_baseline = meta(run("full", "short_term_acute", true).findings);
     exp.rapid_baseline = meta(run("rapid", "short_term_acute", true).findings);
     const afterIn = await loadInputs({ cdm: "01b_charge_master_after_fixes.csv" });
-    exp.after_fixes.counts = countBy(runEngine(afterIn, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE }).findings);
+    exp.after_fixes.counts = countBy(runEngine(afterIn, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, glDepartments: GL }).findings);
     const bf = run("full", "short_term_acute", true).findings;
     exp.opportunity = { net_recurring: Math.round(buildOpportunity(bf.map((f, i) => ({ id: "F" + i, rule_id: f.rule_id, category: f.result.category, title: f.result.title, client_issue: f.client_issue, client_change: f.client_change, owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null, confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id }))).netRecurring * 100) / 100 };
     fs.writeFileSync(EXP_PATH, JSON.stringify(exp, null, 1));
@@ -115,7 +122,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("claims extract: CARC + RARC + CAS group parsed", full.claimsExtract.some((r) => r.denial_code === "97" && r.rarc_code === "M15" && r.cas_group === "CO"));
     check("claims extract: no identifier values transformed (already de-identified)", full.claimsExtract.every((r) => !String(r.claim_id).startsWith("REF-")));
     check("item master rows (inactive kept, ignored by the rule)", full.itemMaster.length === 6, full.itemMaster.length);
-    check("GL rows", loadGl().length === 12);
+    check("GL rows (incl. the wound care clinic used for cost-center routing)", loadGl().length === 13);
     check("peer rows from two competitor MRFs", new Set(full.peerRows.map((r) => r.competitor)).size === 2 && full.peerRows.length === 18, full.peerRows.length);
     check("NCCI PTP fixture loaded (deleted edit skipped)", full.ptpMap.get("80053|82947") === "0" && !full.ptpMap.has("93306|93880"));
   }
@@ -386,7 +393,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const after = await loadInputs({ cdm: "01b_charge_master_after_fixes.csv" });
     // re-import replaces charge_items rows: new ids, same charge codes
     after.items = after.items.map((i: any) => ({ ...i, id: "re_" + i.id }));
-    const r2 = runEngine(after, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, prevByKey: indexPrevious(prev) });
+    const r2 = runEngine(after, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, prevByKey: indexPrevious(prev), glDepartments: GL });
     const get = (rule: string, code: string) => r2.findings.find((f) => f.rule_id === rule && f.charge_code === code);
     check("answered question + answer carried", get("DEN.97", "26096375")?.client_status === "answered" && get("DEN.97", "26096375")?.answer === "Payer bundles it; appeal in progress");
     check("exclusion + reason carried", get("NDC", "63600690")?.client_status === "excluded" && get("NDC", "63600690")?.exclude_reason === "Contract carve-out");
@@ -412,6 +419,156 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const den = runDenialRules(cdm as any, ["CO-97", "97", "CO97", "co 97", "097"].map(claim) as any);
     check("CO-97, 97, CO97, co 97 and 097 are one finding DEN.97", den.length === 1 && den[0].rule_id === "DEN.97" && /5 claim/.test(den[0].description), den.map((d) => d.rule_id));
     check("golden run: no denial rule id keeps a group prefix (DEN.CO-97)", base.findings.every((f) => !/^DEN\.(CO|PR|OA|PI|CR)/i.test(f.rule_id)), base.findings.filter((f) => /^DEN\.\D/.test(f.rule_id)).map((f) => f.rule_id));
+  }
+
+  // ── (7) Register rules: the remaining register refs ──
+  console.log("\n(7) Register rules");
+  {
+    let n = 0;
+    const cl = (claim: string, h: string, o: any = {}) => ({ id: `t${n++}`, claim_id: claim, line_control: `${claim}-${n}`, service_date: o.date ?? "2026-03-01", hcpcs: h || null, mod1: o.m1 ?? null, mod2: o.m2 ?? null, mod3: null, mod4: null, rev_code: o.rev ?? null, units: o.units ?? 1, dx_code: o.dx ?? "R69", place_of_service: o.pos ?? "22", billed_amount: o.billed ?? 100, allowed_amount: 50, paid_amount: o.paid ?? 40, denial_code: null, payer: o.payer ?? "Medicare" });
+    const fired = (claims: any[], items: any[] = []) => runRegisterClaimsRules(items, rapidStandInItems(claims), claims);
+    const ids = (rs: any[]) => rs.map((r) => `${r.rule_id}@${String(r.charge_item_id).replace(/^claims:/, "")}`).sort();
+    const has = (rs: any[], id: string, anchor?: string) => rs.some((r) => r.rule_id === id && (!anchor || String(r.charge_item_id).replace(/^claims:/, "") === anchor));
+    const none = (rs: any[], prefix: string) => !rs.some((r) => r.rule_id.startsWith(prefix));
+
+    // #34 modifier 25 (both directions)
+    check("M25.missing fires: clinic visit + debridement, no 25", has(fired([cl("A", "G0463", { rev: "0510" }), cl("A", "11042", { rev: "0761" })]), "M25.missing", "G0463"));
+    check("M25 clean: visit with 25 + procedure", none(fired([cl("A", "G0463", { rev: "0510", m1: "25" }), cl("A", "11042", { rev: "0761" })]), "M25."));
+    check("M25.unsupported fires: 25 on a visit with no procedure", has(fired([cl("A", "G0463", { m1: "25" }), cl("A", "71046")]), "M25.unsupported", "G0463"));
+    check("M25 clean: visit + x-ray (packaged), no 25", none(fired([cl("A", "G0463"), cl("A", "71046")]), "M25."));
+    check("M25 clean: critical care with trauma activation G0390", none(fired([cl("A", "99291"), cl("A", "G0390")]), "M25."));
+    // #33 observation
+    check("OBS.under8 fires on 5 hours", has(fired([cl("A", "G0463"), cl("A", "G0378", { units: 5 })]), "OBS.under8", "G0378"));
+    check("OBS clean: 10 hours with a qualifying visit", none(fired([cl("A", "G0463"), cl("A", "G0378", { units: 10 })]), "OBS."));
+    check("OBS.no_visit fires: 10 hours, no visit", has(fired([cl("A", "G0378", { units: 10 })]), "OBS.no_visit", "G0378"));
+    check("OBS.no_hours fires: direct referral with no hours", has(fired([cl("A", "G0379")]), "OBS.no_hours", "G0379"));
+    const obsRev = fired([cl("A", "", { rev: "0762" })]).find((r) => r.rule_id === "OBS.no_hours");
+    check("OBS.no_hours on a revenue-code-only line is not tied (REV0762)", obsRev?.charge_item_id === "claims:REV0762" && /code REV0762\./.test(String(obsRev?.payload?.basis)), obsRev);
+    // #25 inpatient-only
+    const ipo = fired([cl("A", "44140", { paid: 2500 })]).find((r) => r.rule_id === "IPO.claim");
+    check("IPO.claim fires on an outpatient claim, exposure = paid", ipo?.financial_impact === 2500, ipo);
+    check("IPO.claim clean: inpatient claim (POS 21)", none(fired([cl("A", "44140", { pos: "21" })]), "IPO."));
+    check("IPO.claim clean: modifier CA", none(fired([cl("A", "44140", { m1: "CA" })]), "IPO."));
+    check("IPO.claim clean: a procedure not on the inpatient-only list", none(fired([cl("A", "47562")]), "IPO."));
+    // #15 / #16 self-administered drugs
+    check("637.paid fires: Medicare paid a 0637 line", has(fired([cl("A", "", { rev: "0637", paid: 5 })]), "637.paid", "REV0637"));
+    check("637.paid clean: nebulizer exception, commercial payer, nothing paid", none(fired([cl("A", "J7613", { rev: "0637", paid: 5 }), cl("B", "", { rev: "0637", paid: 5, payer: "BCBS" }), cl("C", "", { rev: "0637", paid: 0 })]), "637."));
+    // #24 / #26 drug waste and 340B
+    const jw = fired([cl("A", "J9312", { paid: 3000 }), cl("A", "96413")]);
+    check("JWZ.missing and B340.missing fire on Medicare J9312 with no modifiers", has(jw, "JWZ.missing", "J9312") && has(jw, "B340.missing", "J9312"), ids(jw));
+    check("JW/JZ + 340B clean: JZ and TB present", none(fired([cl("A", "J9312", { m1: "JZ", m2: "TB" })]), "JWZ.") && none(fired([cl("A", "J9312", { m1: "JZ", m2: "TB" })]), "B340."));
+    check("JW/JZ clean: administered line plus a JW waste line on the claim", none(fired([cl("A", "J9312", { m1: "TB" }), cl("A", "J9312", { m1: "JW", m2: "TB" })]), "JWZ."));
+    check("JW/JZ clean: packaged drug (ondansetron) and commercial payer", none(fired([cl("A", "J2405"), cl("B", "J9312", { payer: "Aetna" })]), "JWZ."));
+    // #1 QW
+    check("QW.missing fires: Medicare strep test without QW", has(fired([cl("A", "87880")]), "QW.missing", "87880"));
+    check("QW clean: with QW, or a test not on the waived list", none(fired([cl("A", "87880", { m1: "QW" }), cl("B", "85025")]), "QW."));
+    // #30 medical necessity
+    check("MN.review fires: TSH on a routine exam diagnosis", has(fired([cl("A", "84443", { dx: "Z00.00" })]), "MN.review", "84443"));
+    check("MN clean: TSH on hypothyroidism", none(fired([cl("A", "84443", { dx: "E03.9" })]), "MN."));
+    // #23 co-billing
+    check("COB.colon_pair fires: G0121 + 45380", has(fired([cl("A", "G0121"), cl("A", "45380")]), "COB.colon_pair", "45380"));
+    check("COB.colon_no_pt fires: 45385 on a screening diagnosis without PT", has(fired([cl("A", "45385", { dx: "Z12.11" })]), "COB.colon_no_pt", "45385"));
+    check("COB clean: 45385-PT on a screening diagnosis; 45385 on a diagnostic diagnosis", none(fired([cl("A", "45385", { dx: "Z12.11", m1: "PT" }), cl("B", "45385", { dx: "K63.5" })]), "COB."));
+    check("COB.mammo_no_gg fires: same-day 77067 + 77066 without GG", has(fired([cl("A", "77067"), cl("A", "77066")]), "COB.mammo_no_gg", "77066"));
+    check("COB clean: with GG, or diagnostic mammogram alone", none(fired([cl("A", "77067"), cl("A", "77066", { m1: "GG" }), cl("B", "77066")]), "COB."));
+    // #39 drug administration hierarchy
+    check("DAH.multi_initial fires on the lower-ranked initial (96374)", has(fired([cl("A", "96365"), cl("A", "96374")]), "DAH.multi_initial", "96374"));
+    check("DAH clean: XU separate site; different dates", none(fired([cl("A", "96365"), cl("A", "96374", { m1: "XU" }), cl("B", "96365"), cl("B", "96374", { date: "2026-03-02" })]), "DAH."));
+    // CC-9 room and board
+    const rb = (u: number, off: string) => [cl("A", "", { rev: "0120", units: u, pos: "21" }), cl("A", "85025", { pos: "21" }), cl("A", "80048", { pos: "21", date: off })];
+    check("CC9.rb_over fires: 5 units on a 2-day span", has(fired(rb(5, "2026-03-03")), "CC9.rb_over", "REV0120"));
+    check("CC9.rb_under fires: 1 unit on a 3-day span", has(fired(rb(1, "2026-03-04")), "CC9.rb_under", "REV0120"));
+    check("CC9 clean: 3 units on a 3-day span; single-date claim not judged", none(fired(rb(3, "2026-03-04")), "CC9.") && none(fired([cl("A", "", { rev: "0120", units: 4, pos: "21" })]), "CC9."));
+    // #45 skin substitutes (claims) and #29 billed not in CDM
+    check("SKIN.claim_no_product fires: application with no product", has(fired([cl("A", "15271"), cl("A", "15272")]), "SKIN.claim_no_product", "15271"));
+    check("SKIN clean: application with a product", none(fired([cl("A", "15271"), cl("A", "Q4101")]), "SKIN."));
+    const cdm1 = [{ id: "L1", procedure_number: "1", hcpcs_cpt_code: "99213", revenue_code: "0510", gross_charge: 100 }];
+    const bnc = runRegisterClaimsRules(cdm1 as any, cdm1 as any, [cl("A", "88305"), cl("A", "99213")]);
+    check("BNC fires for a billed code not in the CDM (88305), not for one in it", bnc.filter((r) => r.rule_id === "BNC").length === 1 && /88305/.test(bnc.find((r) => r.rule_id === "BNC")!.title));
+    check("BNC does not run without a real CDM (Rapid stand-ins)", none(fired([cl("A", "88305")]), "BNC"));
+
+    // CDM rules
+    const L = (id: string, h: string, rev: string, o: any = {}) => ({ id, procedure_number: id, charge_description: o.desc ?? `line ${h}`, hcpcs_cpt_code: h || null, revenue_code: rev, gross_charge: o.price ?? 100, modifier_1: o.m1 ?? null, modifier_2: null, modifier_3: null });
+    const ru = (codes: string[]) => new Map(codes.map((c) => [c, { units: 10 }]));
+    const cdmRun = (items: any[], u = ru(items.map((i) => i.procedure_number))) => runRegisterCdmRules(items as any, u);
+    const one = (rs: any[], id: string, line?: string) => rs.filter((r) => r.rule_id === id && (!line || r.charge_item_id === line)).length === 1;
+    check("IPO.cdm fires on 44140 with volume; not on 47562 (not inpatient-only) or 44140 with no volume", one(cdmRun([L("a", "44140", "0360"), L("b", "47562", "0360")]), "IPO.cdm", "a") && !runRegisterCdmRules([L("a", "44140", "0360")] as any, new Map([["a", { units: 0 }], ["zz", { units: 1 }]])).some((r) => r.rule_id === "IPO.cdm"));
+    check("637.exception fires: nebulizer drug under 0637; not a no-HCPCS 0637 line", one(cdmRun([L("a", "J7620", "0637"), L("b", "", "0637")]), "637.exception", "a"));
+    const ref637 = runReferenceRules([L("a", "J7620", "0637"), L("b", "", "0637")], ru(["a", "b"]));
+    check("637 (self-administered) skips the payable exception and keeps the true one", ref637.filter((r) => r.rule_id === "637").map((r) => r.charge_item_id).join() === "b");
+    const shc = cdmRun([L("a", "29881", "0360"), L("b", "29881", "0761"), L("c", "99213", "0510"), L("d", "99284", "0450"), L("e", "36415", "0300")]);
+    check("SHC.hardcoded fires: surgical code under OR, visit code outside the ED; not treatment room, ED visit or venipuncture", shc.filter((r) => r.rule_id === "SHC.hardcoded").map((r) => r.charge_item_id).sort().join() === "a,c");
+    check("SKIN.no_product fires with no product line; not when a product is built", one(cdmRun([L("a", "15271", "0360")]), "SKIN.no_product", "a") && !cdmRun([L("a", "15271", "0360"), L("p", "Q4101", "0636")]).some((r) => r.rule_id === "SKIN.no_product"));
+    check("SKIN.addon_zero fires at $0, not when priced", one(cdmRun([L("a", "15272", "0360", { price: 0 })]), "SKIN.addon_zero", "a") && !cdmRun([L("a", "15272", "0360")]).some((r) => r.rule_id === "SKIN.addon_zero"));
+    check("PBD.missing fires on a clinic line with no PO/PN; not with PO", one(cdmRun([L("a", "G0463", "0510"), L("b", "G0463", "0510", { m1: "PO" })]), "PBD.missing", "a"));
+    check("BLOOD.none fires once on a CDM with no blood lines; not with P9016", cdmRun([L("a", "99213", "0510")]).filter((r) => r.rule_id === "BLOOD.none").length === 1 && !cdmRun([L("a", "99213", "0510"), L("b", "P9016", "0381")]).some((r) => r.rule_id === "BLOOD.none"));
+    check("GOV.log: exactly one per CDM", cdmRun([L("a", "99213", "0510"), L("b", "P9016", "0381")]).filter((r) => r.rule_id === "GOV.log").length === 1);
+    // #9: the at-or-above side of the SI=A fee-schedule check
+    const c9 = (price: number) => ({ kind: "sia" as const, itemId: "x", code: "97110", procNum: "1", desc: "PT", price, units: 10, national: 30, setting: "facility" as const, comp: null });
+    check("SI=A: below the schedule stays SIA; at or above is SIA.above; no rate on file stays SIA", mpfsResultFor(c9(20), 30)?.rule_id === "SIA" && mpfsResultFor(c9(90), 30)?.rule_id === "SIA.above" && mpfsResultFor(c9(90), 0)?.rule_id === "SIA");
+
+    // Register mapping (ref, tab, owner)
+    const MAP: [string, string, string][] = [
+      ["M25.missing", "#34", "7 Modifier 25 Same-Day EM"], ["OBS.under8", "#33", "14 Observation SI=N"], ["IPO.claim", "#25", "15 Inpatient-Only IPO"], ["IPO.cdm", "#25", "15 Inpatient-Only IPO"],
+      ["SIA.above", "#9", "17 SI=A Non-OPPS"], ["637.paid", "#15", "30 Self-Admin Drugs Rev637"], ["637.exception", "#16", "30 Self-Admin Drugs Rev637"], ["JWZ.missing", "#24", "31 Drug Waste JW-JZ"],
+      ["B340.missing", "#26", "32 340B Modifiers JG-TB"], ["QW.missing", "#1 QW", "6 Modifier Issues"], ["MN.review", "#30", "36 Medical Necessity"], ["COB.mammo_no_gg", "#23", "37 Co-Billing Patterns"],
+      ["DAH.multi_initial", "#39", "44 Drug Admin Hierarchy"], ["SHC.hardcoded", "#42", "47 Soft vs Hard Code"], ["GOV.log", "#28", "Governance Log (proposed)"], ["BNC", "#29", "Charge Capture Completeness (proposed)"],
+      ["CNIC", "#29", "Charge Capture Completeness (proposed)"], ["C25", "#34", "7 Modifier 25 Same-Day EM"], ["SKIN.no_product", "#45", "FLAG – Skin Substitutes (CTP)"], ["BLOOD.none", "#46", "FLAG – Blood Products (P9xxx)"],
+      ["PBD.missing", "#47", "FLAG – PBD Location Modifiers"], ["CC9.rb_over", "CC-9", "FLAG – Room and Board Units"],
+    ];
+    const badMap = MAP.filter(([id, ref, tab]) => gregRefFor(id, null) !== ref || reportTabFor(id, null, true) !== tab);
+    check("every register engine id maps to its register ref and report tab", badMap.length === 0, badMap);
+    check("QW routes to Laboratory; #47 to Chargemaster / Finance; #33 to Emergency / Outpatient", routeOf("QW.missing") === "Laboratory" && routeOf("PBD.missing") === "Chargemaster / Finance" && routeOf("OBS.under8") === "Emergency / Outpatient");
+
+    // Golden baseline: not-tied findings, exposure, governance log
+    const b = base.findings;
+    const paid637 = b.filter((f) => f.rule_id === "637.paid");
+    check("637.paid (golden): one not-tied finding on revenue code 0637 lines, exposure only", paid637.length === 1 && !paid637[0].line_tied && /REV0637/.test(paid637[0].basis || "") && paid637[0].level === "compliance" && Number(paid637[0].result.financial_impact) > 0 && paid637[0].net_realizable == null);
+    const expo = b.filter((f) => ["IPO.claim", "637.paid", "JWZ.missing", "B340.missing"].includes(f.rule_id));
+    check("exposure rules (inpatient-only, 0637 paid, JW/JZ, 340B) carry paid amounts as compliance exposure, never net", expo.length === 4 && expo.every((f) => f.level === "compliance" && f.client_status === "included" && Number(f.result.financial_impact) > 0 && f.gross_scope == null && f.net_realizable == null), expo.map((f) => [f.rule_id, f.level, f.result.financial_impact]));
+    const NEW_IDS = /^(M25\.|OBS\.|IPO\.|SIA\.above|637\.(paid|exception)|JWZ\.|B340\.|QW\.|MN\.|COB\.|DAH\.|SHC\.|GOV\.|BNC$|SKIN\.|BLOOD\.|PBD\.|CC9\.)/;
+    check("no register rule adds dollars to the net recurring headline (no '$' level)", b.filter((f) => NEW_IDS.test(f.rule_id)).every((f) => f.level !== "$" && f.net_realizable == null));
+    check("CC9 room and board (golden): over and under, not tied (revenue code 0120)", ["CC9.rb_over", "CC9.rb_under"].every((id) => b.some((f) => f.rule_id === id && !f.line_tied && /REV0120/.test(f.basis || ""))));
+    check("BNC (golden): 88305, A9585, G0121 billed but not in the CDM, not tied, internal", JSON.stringify(b.filter((f) => f.rule_id === "BNC").map((f) => f.result.title.split(": ")[1]).sort()) === JSON.stringify(["88305", "A9585", "G0121"]) && b.filter((f) => f.rule_id === "BNC").every((f) => !f.line_tied && f.client_status === "internal_only"));
+    const gov = b.filter((f) => f.rule_id === "GOV.log");
+    check("governance log: one per engagement, internal only, built from the setup answers", gov.length === 1 && gov[0].client_status === "internal_only" && gov[0].level === "none" && !gov[0].line_tied && /Setup answers on file: Reporting period/.test(gov[0].result.description), gov.map((f) => f.result.description));
+    const gov0 = run("full", "short_term_acute", false).findings.find((f) => f.rule_id === "GOV.log");
+    check("governance log with no answers says so", !!gov0 && /No governance-related setup answers on file/.test(gov0.result.description));
+    // Rapid scoping (R vs F)
+    const rIds = new Set(run("rapid", "short_term_acute", true).findings.map((f) => f.rule_id));
+    check("Rapid runs the claims-only register rules (modifier 25, observation, inpatient-only, 0637 paid, JW/JZ, drug admin, room and board)", ["M25.missing", "M25.unsupported", "OBS.under8", "OBS.no_visit", "OBS.no_hours", "IPO.claim", "637.paid", "JWZ.missing", "DAH.multi_initial", "CC9.rb_over", "CC9.rb_under"].every((id) => rIds.has(id)), [...rIds]);
+    check("Rapid does not run the Full register rules (340B, QW, medical necessity, co-billing, billed not in CDM, skin substitutes, CDM rules)", ![...rIds].some((id) => /^(B340|QW|MN|COB|BNC|SKIN|SHC|GOV|BLOOD|PBD|IPO\.cdm|637\.exception|SIA)/.test(id)), [...rIds]);
+    // Gates: an unanswered question blocks (no guess)
+    const minus = (q: string) => { const f: Record<string, any> = { ...ALL_FACTS }; delete f[q]; return f; };
+    for (const [q, rule, gid, tier] of [["q4", "#26", "B340.missing", "full"], ["q5", "#24", "JWZ.missing", "full"], ["q5", "#24", "JWZ.missing", "rapid"], ["q7", "#45", "SKIN.no_product", "full"], ["q8", "#1 QW", "QW.missing", "full"], ["q13", "#30", "MN.review", "full"], ["q16", "#46", "BLOOD.none", "full"], ["q19", "#47", "PBD.missing", "full"]] as [string, string, string, Tier][]) {
+      const o = run(tier, "short_term_acute", true, undefined, { setupFacts: minus(q) });
+      const bl = o.blockedRules.find((x) => x.rule === rule);
+      check(`${tier}: unanswered ${q} blocks ${rule} (${gid}) with its question, no findings`, !!bl && bl.question_id === q && bl.engine_ids.includes(gid) && !o.findings.some((f) => bl.engine_ids.includes(f.rule_id)), bl);
+    }
+    // Answers that rule a finding out, or in
+    const withF = (facts: Record<string, any>, inputs = full) => run("full", "short_term_acute", true, inputs, { setupFacts: { ...ALL_FACTS, ...facts } });
+    const not340 = withF({ q4: "Not a 340B covered entity" });
+    check("q4 not a 340B covered entity: no 340B modifier finding and no block", !not340.findings.some((f) => f.rule_id === "B340.missing") && !not340.blockedRules.some((x) => x.engine_ids.includes("B340.missing")));
+    const unclear340 = withF({ q4: "We think so" });
+    check("q4 unclear: 340B modifiers blocked on q4 (Drug basis), not guessed", !unclear340.findings.some((f) => f.rule_id === "B340.missing") && unclear340.blockedRules.some((x) => x.rule === "Drug basis" && x.question_id === "q4" && x.engine_ids.includes("B340.missing")));
+    check("generic q19 answer (no off-campus departments named): PBD rule silent", !base.findings.some((f) => f.rule_id === "PBD.missing"));
+    const pbd = withF({ q19: "Clinics under 0510 include an off-campus provider-based department (excepted)" });
+    check("q19 names off-campus provider-based departments: PBD fires on the clinic lines without PO/PN", JSON.stringify(pbd.findings.filter((f) => f.rule_id === "PBD.missing").map((f) => f.charge_code).sort()) === JSON.stringify(["51000463", "51099213"]), pbd.findings.filter((f) => f.rule_id === "PBD.missing").map((f) => f.charge_code));
+    check("q19 says no off-campus departments: PBD silent", !withF({ q19: "All clinics are on-campus; no off-campus departments" }).findings.some((f) => f.rule_id === "PBD.missing"));
+    check("q8 certificate of compliance only: no QW finding", !withF({ q8: "Certificate of compliance, core lab only" }).findings.some((f) => f.rule_id === "QW.missing"));
+    check("q5 all multi-dose: no JW/JZ finding", !withF({ q5: "All multi-dose vials" }).findings.some((f) => f.rule_id === "JWZ.missing"));
+    const noBlood = { ...full, items: full.items.filter((i: any) => !/^P9\d{3}$/.test(String(i.hcpcs_cpt_code || "")) && !/^0?38\d$/.test(String(i.revenue_code || "")) && String(i.hcpcs_cpt_code || "") !== "36430") };
+    const bl1 = withF({}, noBlood).findings.filter((f) => f.rule_id === "BLOOD.none");
+    check("blood-less CDM, acute profile: one blood completeness finding, not tied", bl1.length === 1 && !bl1[0].line_tied && bl1[0].owner_dept === "Laboratory");
+    check("golden CDM has blood lines: no blood completeness finding", !base.findings.some((f) => f.rule_id === "BLOOD.none"));
+    check("blood-less CDM, psychiatric profile: no blood finding", !withF({ q16: "Psychiatric hospital" }, noBlood).findings.some((f) => f.rule_id === "BLOOD.none"));
+    // Cost-center routing (q10): dual-assigned skin substitute lines route by the GL list
+    const skinOwners = (o: any) => [...new Set(o.findings.filter((f: EngineFinding) => f.rule_id.startsWith("SKIN.")).map((f: EngineFinding) => f.owner_dept))];
+    check("q10 answered + GL: skin substitute findings route to the wound care clinic's department", JSON.stringify(skinOwners(base)) === JSON.stringify(["Emergency / Outpatient"]), skinOwners(base));
+    check("q10 unanswered: default routing (Surgery / OR / Endoscopy), not blocked", JSON.stringify(skinOwners(run("full", "short_term_acute", true, full, { setupFacts: minus("q10") }))) === JSON.stringify(["Surgery / OR / Endoscopy"]));
+    check("no GL list loaded: default routing", JSON.stringify(skinOwners(run("full", "short_term_acute", true, full, { glDepartments: null }))) === JSON.stringify(["Surgery / OR / Endoscopy"]));
+    check("client routing override wins over the GL list", JSON.stringify(skinOwners(run("full", "short_term_acute", true, full, { routing: { surgery: "Compliance" } }))) === JSON.stringify(["Compliance"]));
+    check("items that are not dual-assigned keep the default owner (inpatient-only colectomy: Surgery)", base.findings.filter((f) => f.rule_id === "IPO.cdm").every((f) => f.owner_dept === "Surgery / OR / Endoscopy"));
   }
 
   console.log("\nScenario matrix:");

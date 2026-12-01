@@ -633,7 +633,13 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
   const prevRows = await readPrevious(ctx);
   const priorExclusionFor = await priorExclusions(ctx);
   const prior = await priorLevelsFor(db, job.audit_id, job.org_id);
-  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null });
+  // GL / department list for cost-center routing of dual-assigned items (q10). Optional: an error or no table means default routing.
+  let glDepartments: any[] = [];
+  try {
+    const { data, error } = await db.from("gl_departments").select("gl_number, department_name, charge_prefix, cost_center").eq("audit_id", job.audit_id).limit(5000);
+    if (!error) glDepartments = (data as any[]) || [];
+  } catch { /* table not there: default routing */ }
+  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments });
 
   // Legacy department ids (owner_department_id) are still filled for the older pages.
   let deptFor: (category: string, chargeItemId: string | null) => string | null = () => null;

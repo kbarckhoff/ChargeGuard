@@ -39,6 +39,8 @@ import { runItemMasterRules } from "./item-master-rules";
 import { runPtpUnbundlingRules, runMueRules } from "./ncci-rules";
 import type { PtpMap } from "./ncci";
 import { runPeerCompetitorRules } from "./peer-rules";
+import { runRegisterCdmRules, runRegisterClaimsRules, governanceText, GOV_ID } from "./register-rules";
+import { glRouteFor, type GlRow } from "./gl-routing";
 import { normalizeHcpcs, gpciRows, levelBenchmarkRows } from "./cms-reference";
 import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
@@ -46,7 +48,7 @@ import {
   engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, netFor, realizationKeyFor, clientSafeText,
   type Tier, type RuleFamily, type RealizationKey,
 } from "./greg-model";
-import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
+import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, factKeep, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
 import { carryKey, inheritFields, hadClientWork, reopensDone, type CarryRow } from "./finding-carry";
 
 /** Prefix of the stand-in line ids used when Rapid runs with no CDM. */
@@ -58,7 +60,7 @@ export const SYNTH = "claims:";
  * code attaches them to the first CDM line only as a placeholder; the engine
  * stores them with no CDM line ("Not tied to a CDM line").
  */
-export const CDM_WIDE_RULES = new Set(["NC", "PT.drg", "PT.missing", "L2"]);
+export const CDM_WIDE_RULES = new Set(["NC", "PT.drg", "PT.missing", "L2", "BNC", "BLOOD.none", GOV_ID]);
 
 export interface EngineInputs {
   items: any[];                                  // charge_items rows (CDM)
@@ -102,6 +104,8 @@ export interface EngineOptions {
   /** Level-distribution flag band in percentage points (default 5) and minimum volume (default 30). */
   levelBandPp?: number;
   levelMinVisits?: number;
+  /** The engagement's GL / department list (gl_departments). Used for cost-center routing of dual-assigned items when q10 is answered. */
+  glDepartments?: GlRow[] | null;
 }
 
 export interface GregFields {
@@ -217,6 +221,9 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
+  // Remaining register rules (register-rules.ts): CDM-side and claims-side.
+  { id: "register_cdm", stage: "cdm", evidence: ["ru"], run: (i) => runRegisterCdmRules(i.items, i.usageByCode) },
+  { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c) => runRegisterClaimsRules(i.items, c, i.claimsExtract) },
   // Level distribution (X1 to X4): counts only here; the findings are built in finishEngine.
   { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers(measureCdmLevels(i.items, i.usageByCode)) },
   { id: "levels_claims", stage: "claims", evidence: [], run: (i) => levelCarriers(measureClaimsLevels(i.claimsExtract)) },
@@ -461,8 +468,16 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const locality = resolveLocality(facts.q1, gpci, year);
   const answered340B = is340B(facts);
   const ruleResultsAll: ScanResult[] = [];
-  let heldLocality = 0, heldNoComponents = 0, evaluated = 0, unclear340B = 0;
-  for (const r of rest) {
+  let heldLocality = 0, heldNoComponents = 0, evaluated = 0, unclear340B = 0, unclearB340 = 0;
+  for (const r0 of rest) {
+    let r = r0;
+    // Setup answers that rule a finding out (not a 340B covered entity, no
+    // off-campus clinics, ...). Unanswered questions are handled by the gates.
+    if (!factKeep(r.rule_id, facts)) {
+      if (r.rule_id.startsWith("B340.") && answered340B === null && isAnswered(facts.q4)) unclearB340++;
+      continue;
+    }
+    if (r.rule_id === GOV_ID) r = { ...r, description: governanceText(r.payload?.gov, facts) };
     if (r.rule_id === MPFS_CANDIDATE) {
       const c = r.payload?.mpfs as MpfsCandidate;
       if (!c) continue;
@@ -485,7 +500,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
     }
     ruleResultsAll.push(r);
   }
-  const LOC_IDS = ["U", "MK.high", "SIA"];
+  const LOC_IDS = ["U", "MK.high", "SIA", "SIA.above"];
   const locActive = LOC_IDS.filter(isActiveRule);
   if (locActive.length && isAnswered(facts.q1) && (heldLocality || heldNoComponents)) {
     refBlocks.push({
@@ -498,8 +513,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       engine_ids: !locality.ok || evaluated === 0 ? locActive : [],
     });
   }
-  if (unclear340B) {
-    refBlocks.push({ rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis: the 340B answer does not say whether the facility is a covered entity", question_id: "q4", owner: "Pharmacy", engine_ids: ["15.ASP", "PBU"].filter(isActiveRule) });
+  if (unclear340B || unclearB340) {
+    refBlocks.push({ rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis: the 340B answer does not say whether the facility is a covered entity", question_id: "q4", owner: "Pharmacy", engine_ids: [...(unclear340B ? ["15.ASP", "PBU"] : []), ...(unclearB340 ? ["B340.missing"] : [])].filter(isActiveRule) });
   }
 
   // ── Level distribution (q18 to q22) ──
@@ -556,7 +571,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
     return {
       rule_id: r.rule_id,
       report_tab: reportTabFor(r.rule_id, r.category, lineTied),
-      owner_dept: routeFinding(r.rule_id, r.category, opts.routing as any),
+      owner_dept: glRouteFor({ ruleId: r.rule_id, category: r.category, item: realId ? itemById.get(realId) : null, facts, gl: opts.glDepartments, routing: opts.routing as any })
+        ?? routeFinding(r.rule_id, r.category, opts.routing as any),
       level,
       client_status: excl ? "excluded" : condense({ level, validated }),
       exclude_reason: excl ? (excl.reason || "Excluded on a prior engagement") : null,

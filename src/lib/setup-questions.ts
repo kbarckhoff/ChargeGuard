@@ -6,12 +6,15 @@
 // false result"): a rule whose required question is unanswered produces NO
 // finding. It is listed on audits.metadata.blocked_rules instead, so it shows up
 // as an open item. Only questions in the engagement's tier are asked, so a gate
-// only applies through questions that tier asks (Rapid asks the 8 flagged ones).
-// Only rules that exist in the engine are gated; register rules not built yet
-// (340B modifiers #26, QW waived tests #1 QW, drug waste JW/JZ #24, skin
-// substitutes and invoice-priced products #45, cost-center routing of
-// dual-assigned items) list no engine ids, so they never block anything. They
-// stay here so the questionnaire shows what each answer will unlock.
+// only applies through questions that tier asks (Rapid asks the 10 flagged ones;
+// q5 is asked in Rapid because the drug waste check #24 runs there).
+// Cost-center routing (q10) lists no engine ids: it changes the owning
+// department of dual-assigned items (gl-routing.ts), so an unanswered q10 keeps
+// the default routing instead of blocking.
+//
+// Besides the gates, factKeep() drops findings that an ANSWER rules out (not a
+// 340B covered entity, no off-campus clinics, ...); the engine applies it after
+// the rule run.
 //
 // Besides a missing answer, two rules can block on reference data the platform
 // has not loaded (the engine adds these, see scan-engine.ts): the MPFS-priced
@@ -61,7 +64,7 @@ export const SETUP_QUESTIONS: SetupQuestion[] = [
   Q(3, "Engagement", "Reporting period of the data files", "Scopes R&U weighting and claims matching.", "Data / IT", "R&U weighting, claims matching", true),
   Q(4, "Pricing and pharmacy", "340B covered-entity status (and 340B ID)", "Sets the Medicare payment basis for drugs (ASP plus 6% or the 340B rate) and the JG/TB modifiers.", "Pharmacy", "#26 340B modifiers, drug payment basis", false,
     ["340B covered entity", "Not a 340B covered entity"]),
-  Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "#24 drug waste JW/JZ"),
+  Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "#24 drug waste JW/JZ", true),
   Q(6, "Pricing and pharmacy", "Formulary source of truth (NDC, package size, UOM, status)", "Billing-unit and inactive-line findings.", "Pharmacy", "#12, #18"),
   Q(7, "Pricing and pharmacy", "MAC-priced or invoice-priced products (for example, certain skin substitutes)", "These need the actual invoice cost on the claim. No file shows this.", "Revenue integrity", "Invoice-cost findings"),
   Q(8, "Lab, devices, routing", "CLIA certificate type and point-of-care test list", "Governs which waived-test (QW) billing is allowed.", "Laboratory", "#1 waived-test (QW) modifiers"),
@@ -119,12 +122,15 @@ export interface SetupGate {
 export const SETUP_GATES: SetupGate[] = [
   { rule: "Locality", what: "Fee-schedule pricing at the facility's locality (markup band, SI=A)", questions: ["q1"], engineIds: ["U", "MK.high", "SIA"] },
   { rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis (340B or ASP plus 6%)", questions: ["q4"], engineIds: ["15.ASP", "PBU"] },
-  { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: [] },          // not built in the engine yet
-  { rule: "#24", what: "Drug waste modifiers (JW, JZ)", questions: ["q5"], engineIds: [] },         // not built in the engine yet
+  { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: ["B340.missing"] },
+  { rule: "#24", what: "Drug waste modifiers (JW, JZ)", questions: ["q5"], engineIds: ["JWZ.missing"] },
   { rule: "#12/#18", what: "Formulary billing-unit and inactive-drug checks", questions: ["q6"], engineIds: ["UOM", "PBU", "INF"] },
-  { rule: "#45", what: "Skin substitutes and invoice-priced products", questions: ["q7"], engineIds: [] }, // not built in the engine yet
-  { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: [] },          // not built in the engine yet
-  { rule: "Cost-center routing", what: "Routing of dual-assigned items (IOLs, skin substitutes)", questions: ["q10"], engineIds: [] }, // not built in the engine yet
+  { rule: "#45", what: "Skin substitutes and invoice-priced products", questions: ["q7"], engineIds: ["SKIN.no_product", "SKIN.addon_zero", "SKIN.claim_no_product"] },
+  { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: ["QW.missing"] },
+  { rule: "Cost-center routing", what: "Routing of dual-assigned items (IOLs, skin substitutes)", questions: ["q10"], engineIds: [] }, // routing only: unanswered keeps the default owner
+  { rule: "#30", what: "Medical necessity review list", questions: ["q13"], engineIds: ["MN.review"] },
+  { rule: "#46", what: "Blood product completeness", questions: ["q16"], engineIds: ["BLOOD.none"] },
+  { rule: "#47", what: "Off-campus clinic location modifiers (PO, PN)", questions: ["q19"], engineIds: ["PBD.missing"] },
   { rule: "X1", what: "ED level distribution", questions: ["q18"], engineIds: ["X1.over", "X1.under", "X1.dist"] },
   { rule: "X2", what: "Outpatient clinic E/M level distribution", questions: ["q19"], engineIds: ["X2.over", "X2.under", "X2.dist"] },
   { rule: "X3", what: "Surgery level distribution", questions: ["q20"], engineIds: ["X3.over", "X3.under", "X3.dist"] },
@@ -166,6 +172,45 @@ export function is340B(facts: SetupFacts | null | undefined): boolean | null {
   if (/not\s+a?\s*340b|^\s*no\b/i.test(v)) return false;
   if (/340b|covered entity|^\s*yes\b/i.test(v)) return true;
   return null;
+}
+
+/** q19 says the facility has off-campus provider-based departments (clinics). No setup question asks this directly; q19 (which clinics assign levels) is the closest. */
+export function hasOffCampusPbd(answer: unknown): boolean {
+  const a = String(answer ?? "");
+  if (/\bno\s+off[- ]?campus|\bnone\s+(are\s+)?off[- ]?campus|on[- ]campus only|all\s+(clinics\s+)?(are\s+)?on[- ]campus/i.test(a)) return false;
+  return /off[- ]?campus|provider[- ]based|\bPBDs?\b/i.test(a);
+}
+
+/** q8: waived-test (QW) billing applies unless the answer says the lab holds only a certificate of compliance or accreditation (no waived-test sites). */
+export function qwApplies(answer: unknown): boolean {
+  const a = String(answer ?? "");
+  if (/waiv|point[- ]of[- ]care|\bPOC\b|\bPPM\b/i.test(a)) return true;
+  return !/certificate of (compliance|accreditation)|\bcompliance\b|\baccreditation\b/i.test(a);
+}
+
+/** q5: drug waste modifiers apply unless the answer says no single-dose containers are billed. */
+export function singleDoseApplies(answer: unknown): boolean {
+  return !/\b(all|only)\s+multi[- ]?dose\b|\bno\s+single[- ]?dose\b|\bnone\b.*single[- ]?dose/i.test(String(answer ?? ""));
+}
+
+/** q16: a full-service hospital profile (acute general or critical access), where blood products are expected. */
+export function fullServiceProfile(answer: unknown): boolean {
+  const a = String(answer ?? "");
+  return !/psychiatric|behavioral|substance use|professional|pro-fee|residential/i.test(a);
+}
+
+/**
+ * Does the setup answer keep this finding? Unanswered questions are handled by
+ * the gates (blockedRulesFor); this drops findings that an answer rules out.
+ */
+export function factKeep(ruleId: string, facts: SetupFacts | null | undefined): boolean {
+  const f = facts || {};
+  if (ruleId.startsWith("B340.")) return is340B(f) === true;
+  if (ruleId.startsWith("PBD.")) return hasOffCampusPbd(f.q19);
+  if (ruleId.startsWith("QW.")) return !isAnswered(f.q8) || qwApplies(f.q8);
+  if (ruleId.startsWith("JWZ.")) return !isAnswered(f.q5) || singleDoseApplies(f.q5);
+  if (ruleId === "BLOOD.none") return !isAnswered(f.q16) || fullServiceProfile(f.q16);
+  return true;
 }
 
 /** q17: does 42 CFR Part 2 apply (the facility treats substance use disorder)? */

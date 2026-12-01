@@ -13,6 +13,7 @@ import { getProcDevice, classifyDevice, getVaccine, NEW_CODES } from "./device-c
 import ptData from "./price-transparency-data.json";
 import { getBenchmark } from "./pricing-benchmark";
 import { isPharmacyLine } from "./pharmacy";
+import { isSadException } from "./register-rules";
 
 export interface RuleResult {
   title: string;
@@ -63,8 +64,10 @@ export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fe
     const belowFs = rate > 0 && price < rate;
     const siaUnits = c.units;
     const fs = rateLabel === "MC Fee Schedule" ? "the fee schedule" : `the ${rateLabel}`;
+    // At or above a known schedule amount is the over side of the fee-schedule
+    // check (SIA.above); below it, or with no amount on file, stays SIA.
     return {
-      rule_id: "SIA", charge_item_id: c.itemId,
+      rule_id: !belowFs && rate > 0 ? "SIA.above" : "SIA", charge_item_id: c.itemId,
       title: belowFs
         ? `SI=A code priced below non-OPPS rate - ${code} - ${procNum}`
         : `SI=A non-OPPS fee-schedule line - ${code} - ${procNum}`,
@@ -212,7 +215,10 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
     // CMS generally does not cover "usually self-administered" drugs billed by
     // a hospital outpatient department under Part B. Checked before the HCPCS
     // guard because many Rev 637 lines carry no HCPCS.
-    if (rev === "637" || rev === "0637") {
+    // Payable exceptions (nebulizer inhalation drugs, payment status M) are left
+    // to the 637.exception check (register-rules.ts), so only true non-payable
+    // lines are flagged here.
+    if ((rev === "637" || rev === "0637") && !isSadException(normalizeHcpcs(item.hcpcs_cpt_code || ""))) {
       // Only flag ACTIVE lines (billed in the R&U period) — the report screens
       // the ~700 Rev-637 lines down to the ~392 with 2025 activity.
       const u637 = usageByCode?.get(String(item.procedure_number ?? "").trim());

@@ -209,6 +209,16 @@ add({ code: "36062323", desc: "Lumbar epidural injection", hcpcs: "62323", rev: 
 add({ code: "42097161", desc: "PT evaluation low complexity", hcpcs: "97161", rev: "0424", dept: "Physical Therapy", tag: "SIA inventory (internal)", units: 900 });
 add({ code: "41094760", desc: "Pulse oximetry single", hcpcs: "94760", rev: "0410", dept: "Respiratory", tag: "clean", units: 4000 });
 
+// Register rules (Dec 2026): lines for the remaining register checks (appended so earlier ids and prices are unchanged)
+add({ code: "36044140", desc: "Partial colectomy", hcpcs: "44140", rev: "0360", dept: "Surgery", tag: "D-IPO-CDM (IPO.cdm) D-SOFT-HARD (SHC.hardcoded); claims: IPO.claim", units: 30 });
+add({ code: "76200378", desc: "Observation per hour", hcpcs: "G0378", rev: "0762", price: 60, dept: "Observation", tag: "clean; claims: OBS.under8, OBS.no_visit", units: 4000 });
+add({ code: "76200379", desc: "Direct referral for observation", hcpcs: "G0379", rev: "0762", price: 400, dept: "Observation", tag: "clean; claims: OBS.no_hours", units: 120 });
+add({ code: "40377067", desc: "Screening mammography with CAD", hcpcs: "77067", rev: "0403", dept: "Mammography", tag: "clean", units: 1500 });
+add({ code: "40177066", desc: "Diagnostic mammography with CAD", hcpcs: "77066", rev: "0401", dept: "Mammography", tag: "clean; claims: COB.mammo_no_gg", units: 300 });
+add({ code: "63707620", desc: "Albuterol ipratropium inhalation solution", hcpcs: "J7620", rev: "0637", price: 6, dept: "Pharmacy", tag: "D-SAD-EXCEPTION (637.exception)", units: 200 });
+add({ code: "51915271", desc: "Skin substitute application trunk first 25 sq cm", hcpcs: "15271", rev: "0360", dept: "Wound Care", tag: "D-SKIN-NO-PRODUCT (SKIN.no_product) D-SOFT-HARD (SHC.hardcoded); claims: SKIN.claim_no_product; GL routing (q10)", units: 40 });
+add({ code: "51915272", desc: "Skin substitute application trunk each addl 25 sq cm", hcpcs: "15272", rev: "0360", price: 0, dept: "Wound Care", tag: "D-SKIN-ADDON-ZERO (SKIN.addon_zero, 6.5) D-SOFT-HARD (SHC.hardcoded)", units: 30 });
+
 // prices
 for (const l of L) {
   if (l.price === undefined || l.price === "auto") l.price = cleanPrice(l.hcpcs || "", l.fb ?? 100);
@@ -274,7 +284,7 @@ const CE_HEADER = ["Claim Number", "Line Control Number", "Service Date", "HCPCS
 const ce: any[][] = [];
 let claimNo = 700000;
 const priceOf = (h: string) => { const l = L.find((x) => x.hcpcs === h && !x.m1); return l ? (l.price as number) : 150; };
-interface CL { h?: string; rev: string; units?: number; mod1?: string; billed?: number; denial?: { carc: string; rarc?: string; group: string } }
+interface CL { h?: string; rev: string; units?: number; mod1?: string; mod2?: string; dOff?: number; billed?: number; denial?: { carc: string; rarc?: string; group: string } }
 function claim(lines: CL[], o: { payer?: string; dx: string; pos?: string; allowedPct?: number; contractualCarc?: string }) {
   const id = `GV${claimNo++}`;
   const payer = o.payer || pickOne(PAYERS);
@@ -293,7 +303,8 @@ function claim(lines: CL[], o: { payer?: string; dx: string; pos?: string; allow
       carc = o.contractualCarc ?? (rnd() < 0.15 ? "CO-45" : "45"); group = "CO";
       if (rnd() < 0.2) { pr = r2(allowed * 0.2); paid = r2(allowed - pr); carc = rnd() < 0.5 ? "1" : "2"; group = "PR"; }
     }
-    ce.push([id, `${id}-${i + 1}`, date, l.h || "", l.mod1 || "", "", l.rev, units, o.dx, o.pos || "22", billed.toFixed(2), allowed.toFixed(2), paid.toFixed(2), contractual.toFixed(2), pr.toFixed(2), carc, rarc, group, payer]);
+    const lineDate = l.dOff ? new Date(Date.parse(date + "T00:00:00Z") + l.dOff * 86400000).toISOString().slice(0, 10) : date;
+    ce.push([id, `${id}-${i + 1}`, lineDate, l.h || "", l.mod1 || "", l.mod2 || "", l.rev, units, o.dx, o.pos || "22", billed.toFixed(2), allowed.toFixed(2), paid.toFixed(2), contractual.toFixed(2), pr.toFixed(2), carc, rarc, group, payer]);
   });
 }
 const rep = (n: number, f: (i: number) => void) => { for (let i = 0; i < n; i++) f(i); };
@@ -389,6 +400,50 @@ rep(20, () => claim([{ h: "99283", rev: "0450" }, { h: "70450", rev: "0351" }, {
 rep(20, () => claim([{ h: "99285", rev: "0450" }, { h: "93005", rev: "0730" }, { h: "80048", rev: "0301" }, { h: "36415", rev: "0300" }, { h: "71045", rev: "0324" }], { dx: "I21.4" }));
 rep(15, () => claim([{ h: "47562", rev: "0360" }, { rev: "0370", billed: 1200 }, { rev: "0710", billed: 900 }, { rev: "0272", billed: 80 }], { dx: "K80.20" }));
 
+// ── Register rules (Dec 2026). Appended last so the seeded random draws of every earlier claim are unchanged. ──
+const MCR = "Medicare", COM = "BCBS Commercial";
+// Modifier 25: clinic visit + debridement without 25 (M25.missing, anchor G0463); with 25 (clean); 25 with no procedure (M25.unsupported, anchor G0463)
+rep(3, () => claim([{ h: "G0463", rev: "0510" }, { h: "11042", rev: "0761" }], { dx: "L97.412", payer: MCR }));
+rep(2, () => claim([{ h: "G0463", rev: "0510", mod1: "25" }, { h: "11042", rev: "0761" }], { dx: "L97.412", payer: MCR }));
+rep(3, () => claim([{ h: "G0463", rev: "0510", mod1: "25" }, { h: "71046", rev: "0324" }], { dx: "J18.9", payer: COM }));
+// Observation: under 8 hours (OBS.under8), 12 hours with no qualifying visit (OBS.no_visit), referral with no hours (OBS.no_hours), clean 14 hours with a visit
+rep(3, () => claim([{ h: "G0463", rev: "0510" }, { h: "G0378", rev: "0762", units: 5 }], { dx: "R55", payer: MCR }));
+rep(2, () => claim([{ h: "G0378", rev: "0762", units: 12 }], { dx: "R55", payer: MCR }));
+rep(2, () => claim([{ h: "G0379", rev: "0762" }], { dx: "R55", payer: MCR }));
+rep(3, () => claim([{ h: "G0463", rev: "0510" }, { h: "G0378", rev: "0762", units: 14 }], { dx: "R55", payer: MCR }));
+// Inpatient-only colectomy on outpatient claims (IPO.claim, exposure = paid); the same procedure on an inpatient claim is clean
+rep(3, () => claim([{ h: "44140", rev: "0360" }, { rev: "0370", billed: 1500 }, { rev: "0710", billed: 1100 }], { dx: "C18.7", payer: MCR }));
+rep(1, () => claim([{ h: "44140", rev: "0360" }, { rev: "0120", units: 1, billed: 2400 }, { rev: "0370", billed: 1500 }, { rev: "0710", billed: 1100 }], { dx: "C18.7", payer: MCR, pos: "21" }));
+// Self-administered drug lines paid by Medicare (637.paid, not tied: revenue code 0637 with no HCPCS); nebulizer exception and commercial payer are clean
+rep(3, () => claim([{ h: "G0463", rev: "0510" }, { rev: "0637", billed: 9 }], { dx: "I10", payer: MCR }));
+rep(2, () => claim([{ h: "J7613", rev: "0637", units: 3 }, { h: "94640", rev: "0410" }], { dx: "J44.1", payer: MCR }));
+rep(1, () => claim([{ h: "G0463", rev: "0510" }, { rev: "0637", billed: 9 }], { dx: "I10", payer: COM }));
+// Rituximab to Medicare: no JW/JZ and no 340B modifier (JWZ.missing, B340.missing, anchor J9312); JZ + TB clean
+rep(3, () => claim([{ h: "J9312", rev: "0636", units: 50, billed: 9000 }, { h: "96413", rev: "0335" }], { dx: "C83.30", payer: MCR }));
+rep(2, () => claim([{ h: "J9312", rev: "0636", units: 50, billed: 9000, mod1: "JZ", mod2: "TB" }, { h: "96413", rev: "0335" }], { dx: "C83.30", payer: MCR }));
+// Waived strep test to Medicare without QW (QW.missing, anchor 87880); with QW clean
+rep(3, () => claim([{ h: "87880", rev: "0306" }], { dx: "J02.9", payer: MCR }));
+rep(2, () => claim([{ h: "87880", rev: "0306", mod1: "QW" }], { dx: "J02.9", payer: MCR }));
+// Medical necessity review: TSH on a routine exam diagnosis (MN.review, anchor 84443); on hypothyroidism clean
+rep(3, () => claim([{ h: "36415", rev: "0300" }, { h: "84443", rev: "0301" }], { dx: "Z00.00", payer: MCR }));
+rep(2, () => claim([{ h: "36415", rev: "0300" }, { h: "84443", rev: "0301" }], { dx: "E03.9", payer: MCR }));
+// Co-billing: screening + diagnostic colonoscopy (COB.colon_pair, anchor 45380); screening turned therapeutic without PT (COB.colon_no_pt, anchor 45385), with PT clean
+rep(2, () => claim([{ h: "G0121", rev: "0750" }, { h: "45380", rev: "0750" }, { h: "88305", rev: "0312" }], { dx: "Z12.11", payer: MCR }));
+rep(2, () => claim([{ h: "45385", rev: "0750" }, { h: "88305", rev: "0312" }], { dx: "Z12.11", payer: MCR }));
+rep(2, () => claim([{ h: "45385", rev: "0750", mod1: "PT" }, { h: "88305", rev: "0312" }], { dx: "Z12.11", payer: MCR }));
+// Same-day screening and diagnostic mammogram without GG (COB.mammo_no_gg, anchor 77066); with GG clean
+rep(2, () => claim([{ h: "77067", rev: "0403" }, { h: "77066", rev: "0401" }], { dx: "N63.10", payer: MCR }));
+rep(2, () => claim([{ h: "77067", rev: "0403" }, { h: "77066", rev: "0401", mod1: "GG" }], { dx: "N63.10", payer: MCR }));
+// Two initial administrations on one date (DAH.multi_initial, anchor 96374, the lower in the hierarchy); with XU (separate site) clean
+rep(3, () => claim([{ h: "96365", rev: "0260" }, { h: "96374", rev: "0260" }, { h: "J1100", rev: "0636", units: 4 }], { dx: "R11.2", payer: COM }));
+rep(2, () => claim([{ h: "96365", rev: "0260" }, { h: "96374", rev: "0260", mod1: "XU" }, { h: "J1100", rev: "0636", units: 4 }], { dx: "R11.2", payer: COM }));
+// Room and board: 5 units on a 2-day span (CC9.rb_over), 1 unit on a 3-day span (CC9.rb_under), 3 units on a 3-day span clean
+rep(2, () => claim([{ rev: "0120", units: 5, billed: 2000 }, { h: "85025", rev: "0305" }, { h: "71046", rev: "0324", dOff: 2 }], { dx: "J18.9", payer: MCR, pos: "21" }));
+rep(2, () => claim([{ rev: "0120", units: 1, billed: 400 }, { h: "85025", rev: "0305" }, { h: "80048", rev: "0301", dOff: 3 }], { dx: "J18.9", payer: MCR, pos: "21" }));
+rep(2, () => claim([{ rev: "0120", units: 3, billed: 1200 }, { h: "85025", rev: "0305" }, { h: "80048", rev: "0301", dOff: 3 }], { dx: "J18.9", payer: MCR, pos: "21" }));
+// Skin substitute application with no product on the claim (SKIN.claim_no_product, anchor 15271)
+rep(3, () => claim([{ h: "15271", rev: "0360" }, { h: "15272", rev: "0360" }, { rev: "0370", billed: 600 }, { rev: "0710", billed: 500 }], { dx: "L97.412", payer: MCR }));
+
 writeCsv("04_claims_extract.csv", CE_HEADER, ce);
 fs.copyFileSync(path.join(OUT, "04_claims_extract.csv"), path.join(OUT, "rapid_bundle", "04_claims_extract.csv"));
 
@@ -408,6 +463,7 @@ writeCsv("06_gl_departments.csv", ["GL Number", "Department", "Charge Prefix", "
   ["6100-350", "CT Scan", "3500", "350"], ["6100-610", "MRI", "6100", "610"], ["6100-360", "Surgery", "3600", "360"],
   ["6100-250", "Pharmacy", "6360", "250"], ["6100-260", "Infusion Center", "2600", "260"], ["6100-270", "Central Supply", "2700", "270"],
   ["6100-420", "Physical Therapy", "4200", "420"], ["6100-510", "Clinic", "5100", "510"], ["6100-410", "Respiratory Therapy", "4100", "410"],
+  ["6100-519", "Wound Care Clinic", "5191", "519"],   // dual-assigned skin substitutes route here when q10 is answered
 ]);
 
 // ── Peer MRF (CMS standard-charge CSV shape) ──

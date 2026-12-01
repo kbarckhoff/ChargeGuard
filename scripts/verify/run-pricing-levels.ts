@@ -94,10 +94,10 @@ const TEST_BENCH = [
   {
     const noGpci = run(full, LOC_A, { gpci: [] });
     const b = noGpci.blockedRules.find((x) => x.rule === "Locality");
-    check("GPCI empty: blocked 'awaiting locality-adjusted fee schedule', no U / MK.high / SIA", !!b && /awaiting locality-adjusted fee schedule/.test(b.what) && /GPCI/.test(b.what) && !noGpci.findings.some((f) => ["U", "MK.high", "SIA"].includes(f.rule_id)), b);
+    check("GPCI empty: blocked 'awaiting locality-adjusted fee schedule', no U / MK.high / SIA", !!b && /awaiting locality-adjusted fee schedule/.test(b.what) && /GPCI/.test(b.what) && !noGpci.findings.some((f) => ["U", "MK.high", "SIA", "SIA.above"].includes(f.rule_id)), b);
     const noComp = run(full, LOC_A, { gpci });
     const b2 = noComp.blockedRules.find((x) => x.rule === "Locality");
-    check("GPCI loaded but RVU components absent: still blocked (never the national amount)", !!b2 && /RVU components/.test(b2.what) && !noComp.findings.some((f) => ["U", "MK.high", "SIA"].includes(f.rule_id)), b2);
+    check("GPCI loaded but RVU components absent: still blocked (never the national amount)", !!b2 && /RVU components/.test(b2.what) && !noComp.findings.some((f) => ["U", "MK.high", "SIA", "SIA.above"].includes(f.rule_id)), b2);
     const noMatch = run(full, { ...ALL_FACTS, q1: "MAC 99999, locality 09" }, { gpci });
     check("q1 names a locality not in the file: blocked, says which", /locality 09 is not in the loaded GPCI file/.test(noMatch.blockedRules.find((x) => x.rule === "Locality")?.what || ""));
     check("OPPS / CLFS comparisons never wait on the locality", by(noGpci.findings, "L3.low").length > 0 && by(noGpci.findings, "15").length > 0);
@@ -114,11 +114,12 @@ const TEST_BENCH = [
   await loadReferenceFromDb(fakeDb({ cms_reference: rows }));
   {
     const a = run(full, LOC_A, { gpci });
-    const counts = (fs: EngineFinding[]) => ({ U: by(fs, "U").length, "MK.high": by(fs, "MK.high").length, SIA: by(fs, "SIA").length });
-    check("GPCI 1.000 locality reproduces the pre-locality national results (U 1, MK.high 2, SIA 4)", JSON.stringify(counts(a.findings)) === JSON.stringify(EXP.locality_test.gpci_1_counts), counts(a.findings));
+    // SIA.above: the at-or-above side of the SI=A check (was part of SIA before the register rules split it out).
+    const counts = (fs: EngineFinding[]) => ({ U: by(fs, "U").length, "MK.high": by(fs, "MK.high").length, SIA: by(fs, "SIA").length, "SIA.above": by(fs, "SIA.above").length });
+    check("GPCI 1.000 locality reproduces the national results (locality_test.gpci_1_counts)", JSON.stringify(counts(a.findings)) === JSON.stringify(EXP.locality_test.gpci_1_counts), counts(a.findings));
     check("no Locality block once GPCI + components are loaded", !a.blockedRules.some((x) => x.rule === "Locality"), a.blockedRules);
     for (const s of EXP.locality_seeded as { code: string; rules: string[]; what: string }[]) check(`seeded ${s.what} fires on ${s.code} (${s.rules.join(", ")}) at the TEST locality A fee`, s.rules.every((r) => a.findings.some((f) => f.rule_id === r && f.charge_code === s.code)));
-    check("locality findings name the locality in their text", a.findings.filter((f) => ["U", "MK.high", "SIA"].includes(f.rule_id) && (f.result as any).payload?.locality).every((f) => /TEST LOCALITY A/.test(f.result.description)));
+    check("locality findings name the locality in their text", a.findings.filter((f) => ["U", "MK.high", "SIA", "SIA.above"].includes(f.rule_id) && (f.result as any).payload?.locality).every((f) => /TEST LOCALITY A/.test(f.result.description)));
     // Locality B: every decision recomputed by hand from the price, units and the hand-computed local fee
     const bRun = run(full, LOC_B, { gpci });
     let checked = 0, wrong: string[] = [];
@@ -158,7 +159,7 @@ const TEST_BENCH = [
     const answered = run(full, ALL_FACTS);
     check("all answered: only reference-data blocks remain (Locality)", answered.blockedRules.every((b) => b.question_id === "" && b.rule === "Locality"), answered.blockedRules.map((b) => b.rule));
     const notBuilt = SETUP_GATES.filter((g) => !g.engineIds.length).map((g) => g.rule).sort();
-    check("gates for rules not in the engine (#26 340B modifiers, #24 JW/JZ, #45 invoice-priced, #1 QW, cost-center routing) never block", JSON.stringify(notBuilt) === JSON.stringify(["#1 QW", "#24", "#26", "#45", "Cost-center routing"].sort()) && !blockedRulesFor({}, "full").some((b) => notBuilt.includes(b.rule)), notBuilt);
+    check("the only gate with no engine rules is cost-center routing (it changes the owner, never blocks)", JSON.stringify(notBuilt) === JSON.stringify(["Cost-center routing"]) && !blockedRulesFor({}, "full").some((b) => notBuilt.includes(b.rule)), notBuilt);
     // 340B drug payment basis
     const yes = run(full, { ...ALL_FACTS, q4: "340B covered entity" }), no = run(full, { ...ALL_FACTS, q4: "Not a 340B covered entity" });
     check("CY 2026: 340B and non-340B use the same basis (CMS pays ASP + 6% from CY 2023)", by(yes.findings, "15.ASP").length === by(no.findings, "15.ASP").length && by(yes.findings, "PBU").length === by(no.findings, "PBU").length && drugPaymentBasis(true, 2026, "K").factor === 1);

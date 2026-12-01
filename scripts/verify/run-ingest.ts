@@ -78,18 +78,18 @@ async function main() {
   console.log("\n(A) CONTROL TOTALS (golden files)");
   const claimsText = read("04_claims_extract.csv");
   const cl = cellControls("claims_extract", claimsText);
-  ok("claims: 1768 rows expected, none skipped, no halt", cl.controls.rowsExpected === 1768 && cl.controls.skipped.length === 0 && !cl.controls.halt, [cl.controls.rowsExpected, cl.controls.skipped.length, cl.controls.halt]);
-  ok("claims: parser refactor keeps parseClaimsExtract at 1768 rows", parseClaimsExtract(claimsText).rows.length === 1768, parseClaimsExtract(claimsText).rows.length);
+  ok("claims: 1917 rows expected, none skipped, no halt", cl.controls.rowsExpected === 1917 && cl.controls.skipped.length === 0 && !cl.controls.halt, [cl.controls.rowsExpected, cl.controls.skipped.length, cl.controls.halt]);
+  ok("claims: parser refactor keeps parseClaimsExtract at 1917 rows", parseClaimsExtract(claimsText).rows.length === 1917, parseClaimsExtract(claimsText).rows.length);
   for (const [f, col] of [["billed_amount", "Billed Amount"], ["allowed_amount", "Allowed Amount"], ["paid_amount", "Paid Amount"], ["units", "Units"]] as const) {
     ok(`claims: ${f} total == independent cents sum`, toCents(cl.controls.loadedTotals[f]) === centsOf(claimsText, col), [cl.controls.loadedTotals[f], String(centsOf(claimsText, col))]);
   }
   console.log(`        ${totalsPhrase("claims_extract", cl.controls.rowsExpected, cl.controls.loadedTotals)} · ${trailerPhrase(cl.controls.trailer)}`);
   const ruText = read("02_revenue_usage.csv");
   const ru = papaControls("ru", ruText);
-  ok("R&U: 151 rows, gross == independent cents sum", ru.controls.rowsExpected === 151 && toCents(ru.controls.loadedTotals.gross) === centsOf(ruText, "Gross Charges"), [ru.controls.rowsExpected, ru.controls.loadedTotals.gross]);
+  ok("R&U: 159 rows, gross == independent cents sum", ru.controls.rowsExpected === 159 && toCents(ru.controls.loadedTotals.gross) === centsOf(ruText, "Gross Charges"), [ru.controls.rowsExpected, ru.controls.loadedTotals.gross]);
   const cdmText = read("01_charge_master.csv");
   const cdm = cdmControls(papaCdm(cdmText).rows, papaCdm(cdmText).headers);
-  ok("CDM: 151 rows, gross == independent cents sum, no halt", cdm.controls.rowsExpected === 151 && toCents(cdm.controls.loadedTotals.gross_charge) === centsOf(cdmText, "Price") && !cdm.controls.halt, [cdm.controls.rowsExpected, cdm.controls.loadedTotals.gross_charge, cdm.controls.halt]);
+  ok("CDM: 159 rows, gross == independent cents sum, no halt", cdm.controls.rowsExpected === 159 && toCents(cdm.controls.loadedTotals.gross_charge) === centsOf(cdmText, "Price") && !cdm.controls.halt, [cdm.controls.rowsExpected, cdm.controls.loadedTotals.gross_charge, cdm.controls.halt]);
   // float drift: 10,000 x $0.10 must be exactly $1,000.00
   ok("sum has no float drift (10,000 x 0.10 = 1000.00)", sumFields("ru", Array.from({ length: 10000 }, () => ({ gross: 0.1, units: 0.1 }))).gross === 1000, sumFields("ru", Array.from({ length: 10000 }, () => ({ gross: 0.1 }))).gross);
   const im = cellControls("item_master", read("05_item_master.csv"));
@@ -103,15 +103,15 @@ async function main() {
   const ruSum = ru.controls.loadedTotals;
   const ruWithTotal = ruText.trimEnd() + `\n,,,TOTAL,${ruSum.units},"$${ruSum.gross.toLocaleString("en-US", { minimumFractionDigits: 2 })}",,,,\n`;
   const ruT = papaControls("ru", ruWithTotal);
-  ok("R&U + TOTAL row: trailer found, excluded from data (151 rows)", !!ruT.controls.trailer && ruT.controls.rowsInFile === 151 && ruT.controls.rowsExpected === 151, [ruT.controls.trailer, ruT.controls.rowsInFile]);
+  ok("R&U + TOTAL row: trailer found, excluded from data (159 rows)", !!ruT.controls.trailer && ruT.controls.rowsInFile === 159 && ruT.controls.rowsExpected === 159, [ruT.controls.trailer, ruT.controls.rowsInFile]);
   ok("R&U + TOTAL row: reconciles to the file's own total", ruT.controls.trailer?.matches === true, ruT.controls.trailer);
   ok("R&U + TOTAL row: the TOTAL row is not counted as skipped", ruT.controls.skipped.length === 0, ruT.controls.skipped);
   const ruBad = ruText.trimEnd() + `\n,,,Grand Total,${ruSum.units},${(ruSum.gross + 100).toFixed(2)},,,,\n`;
   const ruB = papaControls("ru", ruBad);
   ok("R&U + wrong Grand Total: mismatch reported with the difference", ruB.controls.trailer?.matches === false && ruB.controls.trailer.differences.some((d) => d.field === "gross"), ruB.controls.trailer);
   ok("R&U + wrong Grand Total: phrase says does not match", /does not match the file's total row/.test(trailerPhrase(ruB.controls.trailer)), trailerPhrase(ruB.controls.trailer));
-  const clT = cellControls("claims_extract", claimsText.trimEnd() + `\nTOTAL,,,,,,,,,,${cl.controls.loadedTotals.billed_amount.toFixed(2)},${cl.controls.loadedTotals.allowed_amount.toFixed(2)},${cl.controls.loadedTotals.paid_amount.toFixed(2)},,,,,,\nRecord count: 1768 rows,,,,,,,,,,,,,,,,,,\n`);
-  ok("claims + TOTAL + record-count rows: both excluded, 1768 rows, matches", clT.controls.rowsInFile === 1768 && clT.controls.trailer?.matches === true && clT.controls.trailer.rowCount === 1768, [clT.controls.rowsInFile, clT.controls.trailer]);
+  const clT = cellControls("claims_extract", claimsText.trimEnd() + `\nTOTAL,,,,,,,,,,${cl.controls.loadedTotals.billed_amount.toFixed(2)},${cl.controls.loadedTotals.allowed_amount.toFixed(2)},${cl.controls.loadedTotals.paid_amount.toFixed(2)},,,,,,\nRecord count: 1917 rows,,,,,,,,,,,,,,,,,,\n`);
+  ok("claims + TOTAL + record-count rows: both excluded, 1917 rows, matches", clT.controls.rowsInFile === 1917 && clT.controls.trailer?.matches === true && clT.controls.trailer.rowCount === 1917, [clT.controls.rowsInFile, clT.controls.trailer]);
   const clWrongCount = cellControls("claims_extract", claimsText.trimEnd() + `\nRecord count: 1770 rows,,,,,,,,,,,,,,,,,,\n`);
   ok("claims + wrong record count: row-count mismatch reported", clWrongCount.controls.trailer?.matches === false && clWrongCount.controls.trailer.differences[0]?.field === "rows", clWrongCount.controls.trailer);
   const knee = splitTrailer([{ code: "1001", d: "Knee" }, { code: "1002", d: "Total knee arthroplasty" }], ["code"]);
@@ -119,7 +119,7 @@ async function main() {
   ok("golden files have no total row (phrase says so)", cl.controls.trailer === null && trailerPhrase(null) === "file has no total row");
   const cdmPapa = papaCdm(cdmText);
   const cdmT = cdmControls([...cdmPapa.rows, { ...Object.fromEntries(cdmPapa.headers.map((h) => [h, ""])), Description: "TOTAL", Price: cdm.controls.loadedTotals.gross_charge.toFixed(2) }], cdmPapa.headers);
-  ok("CDM + TOTAL row (blank code): excluded and reconciled", cdmT.controls.rowsExpected === 151 && cdmT.controls.trailer?.matches === true, [cdmT.controls.rowsExpected, cdmT.controls.trailer]);
+  ok("CDM + TOTAL row (blank code): excluded and reconciled", cdmT.controls.rowsExpected === 159 && cdmT.controls.trailer?.matches === true, [cdmT.controls.rowsExpected, cdmT.controls.trailer]);
 
   console.log("\n(C) CODES ROUND-TRIP AS TEXT (leading zeros)");
   const revs = cdm.keep.map((k) => String(k.record.revenue_code));
@@ -147,9 +147,9 @@ async function main() {
   ok("codeIssues: a number-typed code is an error", codeIssues("cdm", { procedure_number: 45000281 }, 2)[0]?.severity === "error");
   const coerce = (n: number) => cdmPapa.rows.map((r: any, i: number) => (i < n ? { ...r, "Charge Code": `${(Number(r["Charge Code"]) / 1e7).toFixed(4)}E+7` } : r));
   const one = cdmControls(coerce(1), cdmPapa.headers);
-  ok(`1 coerced code in 151 rows (0.7%) is under the ${MAX_BAD_ROW_PCT}% limit: listed, not halted`, !one.controls.halt && one.controls.errorRows === 1, [one.controls.halt, one.controls.errorRows]);
+  ok(`1 coerced code in 159 rows (0.6%) is under the ${MAX_BAD_ROW_PCT}% limit: listed, not halted`, !one.controls.halt && one.controls.errorRows === 1, [one.controls.halt, one.controls.errorRows]);
   const many = cdmControls(coerce(12), cdmPapa.headers);
-  ok("12 coerced codes in 151 rows (7.9%): load halts with reason bad_codes", many.controls.halt?.reason === "bad_codes", many.controls.halt);
+  ok("12 coerced codes in 159 rows (7.5%): load halts with reason bad_codes", many.controls.halt?.reason === "bad_codes", many.controls.halt);
   const diag = diagnosticCsv(topIssues(many.controls.issues), "test");
   const lines = diag.trim().split("\n");
   ok("diagnostic CSV: header + column row + up to 20 rows, each with a reason", lines.length === 2 + Math.min(20, many.controls.issues.length) && /scientific notation/.test(lines[2]), lines.slice(0, 3));
@@ -183,7 +183,7 @@ async function main() {
   sim.stage(b1, recs.slice(500, 1000), 500); // retry: same seq keys
   ok("while staging, readers still see only the old 100 rows", sim.live(audit, "claims_extract").length === 100);
   const c1 = sim.commit(b1);
-  ok("commit: 1768 rows live, totals match to the cent, retried chunk not doubled", c1.ok && sim.live(audit, "claims_extract").length === 1768, c1);
+  ok("commit: 1917 rows live, totals match to the cent, retried chunk not doubled", c1.ok && sim.live(audit, "claims_extract").length === 1917, c1);
   ok("commit: old batch marked superseded, new committed, staging emptied", sim.batches.get(b0)!.status === "superseded" && sim.batches.get(b1)!.status === "committed" && sim.stagedCount(b1) === 0);
   ok("live rows carry import_batch_id of the new batch", sim.live(audit, "claims_extract").every((r) => r.import_batch_id === b1));
 
@@ -193,14 +193,14 @@ async function main() {
   sim.stageAll(b2, recs, 1000);
   const c2 = sim.commit(b2);
   ok("totals off by one cent: commit fails with reason totals", !c2.ok && c2.reason === "totals" && c2.mismatches.some((m) => m.field === "billed_amount"), c2);
-  ok("after the failed commit the previous 1768 rows are untouched", sim.live(audit, "claims_extract").length === 1768 && sim.live(audit, "claims_extract").every((r) => r.import_batch_id === b1));
+  ok("after the failed commit the previous 1917 rows are untouched", sim.live(audit, "claims_extract").length === 1917 && sim.live(audit, "claims_extract").every((r) => r.import_batch_id === b1));
   ok("failed batch: staged rows deleted, status failed, diagnostic stored", sim.stagedCount(b2) === 0 && sim.batches.get(b2)!.status === "failed" && !!sim.batches.get(b2)!.diagnostic);
 
   // Mismatch 2: a chunk never arrived.
   const b3 = sim.create(audit, "claims_extract", cl.controls, sha);
   for (let s = 0; s < recs.length; s += 500) if (s !== 1000) sim.stage(b3, recs.slice(s, s + 500), s);
   const c3 = sim.commit(b3);
-  ok("missing chunk: commit fails with reason row_count, nothing changes", !c3.ok && c3.reason === "row_count" && sim.live(audit, "claims_extract").length === 1768, c3);
+  ok("missing chunk: commit fails with reason row_count, nothing changes", !c3.ok && c3.reason === "row_count" && sim.live(audit, "claims_extract").length === 1917, c3);
 
   // Abandoned staging (> 1 hour) is cleaned on the next upload.
   const b4 = sim.create(audit, "ru", ru.controls, sha);

@@ -66,6 +66,8 @@ const R = (ref: string, tab: string, family: RuleFamily, cat: GregCategory, tier
 //   Rules Part D does not list (#29, #40, #44, #46, CC-3, CC-5, CC-8, CC-9) use the nearest owner below.
 export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("#1", "6 Modifier Issues", "cdm", "Denials", "F"),
+  // Waived-test (QW) part of #1: Part D routes QW modifiers to Laboratory.
+  R("#1 QW", "6 Modifier Issues", "lab", "Denials", "F"),
   R("#2", "6 Modifier Issues", "pfs_him", "Denials", "F", false),
   R("#34", "7 Modifier 25 Same-Day EM", "pfs_him", "Denials", "R"),
   R("#35", "8 NCCI PTP Unbundling", "pfs_him", "Denials", "R/F"),
@@ -150,6 +152,9 @@ const ENGINE_EXACT: Record<string, string> = {
   "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "PBU": "#12", "L1": "#38", "L2": "#38",
   "L3.low": "CLFS", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
   "IM.device": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
+  // Register rules (register-rules.ts) and the legacy 837 claim-line rules.
+  "SIA.above": "#9", "637.paid": "#15", "637.exception": "#16", "BNC": "#29", "CNIC": "#29", "C25": "#34",
+  "GOV.log": "#28", "BLOOD.none": "#46",
   "CC.drug_no_admin": "CC-1", "CC.admin_no_drug": "CC-1", "CC.addon_no_initial": "CC-1", "CC.coll_no_lab": "CC-6",
   "CC2.img_nucmed_no_radiopharm": "CC-7", "CC2.inf_inhale_no_treatment": "CC-8", "CC2.inf_hydration_plus_fluid": "CC-8",
   "CC2.dev_proc_no_ccode": "CC-4", "CC2.imm_product_no_admin": "CC-5",
@@ -161,6 +166,8 @@ const ENGINE_PREFIX: [string, string][] = [
   ["CC10.", "CC-10"], ["CC11.", "CC-11"], ["CC12.", "CC-12"], ["CC13.", "CC-13"],
   ["X1.", "X1"], ["X2.", "X2"], ["X3.", "X3"], ["X4.", "X4"],
   ["NCCI.ptp", "#35"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
+  ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "#24"], ["B340.", "#26"], ["QW.", "#1 QW"],
+  ["MN.", "#30"], ["COB.", "#23"], ["DAH.", "#39"], ["SHC.", "#42"], ["SKIN.", "#45"], ["PBD.", "#47"], ["CC9.", "CC-9"],
 ];
 
 // ── Category string → Greg ref (for findings stored without a rule id) ──
@@ -285,6 +292,8 @@ export function levelFor(args: { ruleId?: string | null; category?: string | nul
     if (/\.under$/.test(id) && Number(args.amount) > 0) return "$";
     return "compliance";
   }
+  // Governance log (#28 / #36): a record for the analyst, not a client finding.
+  if (rule?.ref === "#28" || rule?.ref === "#36") return "none";
   if (rule?.cat === "Compliance") return "compliance";
   if (rule?.ref === "#20" || rule?.ref === "HY-2") return "gate"; // auto-deny: blocks billing
   if ((rule ? rule.dollars : true) && Number(args.amount) > 0) return "$";
@@ -339,7 +348,7 @@ export function realizationKeyFor(ruleId?: string | null, category?: string | nu
   const rule = gregRuleFor(ruleId, category);
   if (!rule) return "price_variance";
   if (rule.ref === "#20" || rule.ref === "HY-2") return "auto_deny";
-  if (rule.ref === "#1" || rule.ref === "#47") return "modifier_hardcode";
+  if (rule.ref === "#1" || rule.ref === "#1 QW" || rule.ref === "#47") return "modifier_hardcode";
   if (rule.ref === "#12") return "billing_unit";
   if (rule.ref === "#37") return "denial_root_cause";
   if (rule.ref === "#7" || rule.ref === "#9" || rule.ref === "#17" || rule.ref === "CLFS") return "below_fee_schedule";
@@ -383,8 +392,8 @@ export const TIERS: Record<Tier, TierInfo> = {
   rapid: {
     name: "Rapid Assessment", short: "Rapid",
     files: "Claims extract only",
-    setup: "9 setup questions",
-    runs: "Claims rules: companion charges, denials, NCCI, add-on codes, drug waste, NDC, ED levels",
+    setup: "10 setup questions",
+    runs: "Claims rules: companion charges, denials, NCCI, add-on codes, modifier 25, observation, drug waste and administration, inpatient-only, ED levels",
     out: "Opportunity summary and the claims-side action list",
     time: "About 1 week",
     ruleTiers: ["R", "R/F"], requiredFiles: ["claims_extract"], optionalFiles: [], questions: "subset",
@@ -452,11 +461,16 @@ export function periodLabel(start?: string | null, end?: string | null): string 
 
 // ── Tier scoping for the engine (scan) ──────────────────────
 // Rapid runs on the claims extract alone, so only claims-based engine rules run:
-// charge-capture companions (CC, CC2 and CC10 to CC13), denials, NCCI PTP / MUE,
-// ED level distribution (X1) and the 837 claim-line checks. Full runs everything except remediation-only
+// charge-capture companions (CC, CC2, CC9 and CC10 to CC13), denials, NCCI PTP / MUE,
+// ED level distribution (X1), the 837 claim-line checks, and the claims-only
+// register rules: modifier 25 (M25), observation (OBS), inpatient-only on
+// outpatient claims (IPO.claim), payments on self-administered drug lines
+// (637.paid), drug waste (JWZ) and drug administration hierarchy (DAH). Claims
+// rules that need the CDM or a Full-only setup fact (billed not in the CDM,
+// 340B, QW, medical necessity, co-billing, skin substitutes) run in Full. Full runs everything except remediation-only
 // rules; Remediation runs everything. The engine has no remediation-only
 // (chart-review) rules yet, so Full and Remediation currently run the same set.
-const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$)/;
+const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$|M25\.|OBS\.|IPO\.claim$|637\.paid$|JWZ\.|DAH\.)/;
 const REMEDIATION_ONLY_RE = /^CHART\./; // reserved for the chart-review protocol
 
 /** Is this engine rule id built from the claims extract (runs in Rapid)? */
@@ -493,20 +507,22 @@ export interface SetupRuleGroup {
 
 export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
   { key: "companions", name: "Companion charges (CC-1 to CC-13)", tier: "R", needs: "Claims extract",
-    items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_followon", "cc_admin_family", "cc_payer_codes", "cc_ed_dx"] },
+    items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_followon", "cc_admin_family", "cc_payer_codes", "cc_ed_dx", "cc_room_board"] },
   { key: "claims_edits", name: "Denials, NCCI, add-on, drug waste, NDC", tier: "R", needs: "Claims extract",
-    items: ["denials", "ncci_ptp", "ncci_mue"] },
+    items: ["denials", "ncci_ptp", "ncci_mue", "mod25", "observation", "ipo_claims", "sad_paid", "drug_waste", "drug_admin_order"] },
+  { key: "claims_full", name: "Coverage, co-billing, 340B, waived tests, completeness", tier: "F", needs: "Claims extract, CDM",
+    items: ["med_necessity", "cobilling", "b340", "qw", "billed_not_in_cdm", "skin_subs"] },
   { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: ["ed_levels"] },
   { key: "modifiers", name: "Modifiers and coding edits", tier: "F", needs: "CDM",
     items: ["modifier_valid", "hardcoded_mod", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },
   { key: "status", name: "Status indicators and packaging", tier: "F", needs: "CDM",
-    items: ["si_e", "si_b", "si_q", "passthrough"] },
+    items: ["si_e", "si_b", "si_q", "passthrough", "ipo_cdm"] },
   { key: "pricing", name: "Pricing and fee schedules", tier: "F", needs: "CDM, R&U",
     items: ["markup_band", "si_a", "cms_bench", "peer", "peer_multiline", "bilateral_price", "lab_clfs", "shoppable"] },
   { key: "pharmacy", name: "Pharmacy", tier: "F", needs: "CDM, formulary",
-    items: ["self_admin", "inactive_form", "ndc", "uom", "pbu", "multiplier"] },
+    items: ["self_admin", "sad_exception", "inactive_form", "ndc", "uom", "pbu", "multiplier"] },
   { key: "hygiene", name: "CDM hygiene (HY-1 to HY-5)", tier: "F", needs: "CDM",
-    items: ["no_rev", "missing_hcpcs", "vague_desc", "zero_price", "price_var", "dupe", "rev_cpt", "dme_rev", "blood_rev", "implant_rev", "multi_rev", "non_billable", "device_cpt", "device_rev278", "item_master"] },
+    items: ["no_rev", "missing_hcpcs", "vague_desc", "zero_price", "price_var", "dupe", "rev_cpt", "dme_rev", "blood_rev", "implant_rev", "multi_rev", "non_billable", "device_cpt", "device_rev278", "item_master", "soft_hard", "pbd_mods", "blood_complete", "governance_log"] },
   { key: "dormancy", name: "Dormancy, charge capture completeness", tier: "F", needs: "CDM, R&U, claims",
     items: ["low_volume", "pricing_vs_paid"] },
   { key: "levels", name: "Level distribution (X2 to X4)", tier: "F", needs: "Claims extract, CDM, R&U", items: ["clinic_levels", "surgery_levels", "endo_levels"] },

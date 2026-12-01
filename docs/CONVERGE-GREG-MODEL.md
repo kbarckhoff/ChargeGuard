@@ -54,3 +54,8 @@ Old routes (`/departments`, `/queue`, `/change-log`, `/audit-log`) stay in the r
 - `levelFor(...)`, `condense(finding)` → included vs internal_only (actionable AND ($ OR gate OR compliance); unvalidated rule → internal_only).
 - `DEFAULT_REALIZATION_RATES`, `DEFAULT_CONFIDENCE_WEIGHTS` (High 1, Expected 0.75, Low 0.5), `netFor(gross, rateKey)`.
 - `TIERS` metadata and which rule groups/files each tier needs.
+
+## Register rules (Dec 2026): `src/lib/register-rules.ts`, `src/lib/gl-routing.ts`
+- The register refs that had no engine rule: #34 (M25.*), #33 (OBS.*), #25 (IPO.claim, IPO.cdm), #9 (SIA.above, split out of SIA), #15 (637.paid), #16 (637.exception), #24 (JWZ.missing), #26 (B340.missing), #1 QW (QW.missing, routed to Laboratory), #30 (MN.review), #23 (COB.*), #39 (DAH.multi_initial), #42 (SHC.hardcoded), #28/#36 (GOV.log, always internal only), #29 (BNC; the legacy 837 CNIC also maps here), #45 (SKIN.*), #46 (BLOOD.none), #47 (PBD.missing), CC-9 (CC9.rb_over / rb_under).
+- Rapid runs the claims-only ones (M25, OBS, IPO.claim, 637.paid, JWZ, DAH, CC9); q5 is now asked in Rapid for JW/JZ. Gates: q4 (#26), q5 (#24), q7 (#45), q8 (QW), q13 (#30), q16 (#46), q19 (#47, the closest question to off-campus provider-based departments). `factKeep` (setup-questions.ts) drops findings an answer rules out.
+- Cost-center routing (q10): when answered and the GL list is loaded, clinical findings on dual-assigned lines (IOLs, skin substitutes) route to the department of the line's GL entry (charge prefix, else cost center = revenue code family). Client routing overrides win; functional findings keep their owner.
