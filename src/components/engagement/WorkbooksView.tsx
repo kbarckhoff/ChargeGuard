@@ -10,6 +10,7 @@ import { LockedNote, MigrationNote, Toast, ValidationExportGate, download, postJ
 import { DEPARTMENTS, type ValidationAck } from "@/lib/greg-model";
 import { money } from "@/lib/opportunity";
 import { SentVersions } from "@/components/engagement/ReportsView";
+import { referenceNeedFor } from "@/lib/setup-questions";
 
 export interface DeptWorkbook {
   dept: string;
@@ -254,7 +255,7 @@ export function WorkbooksView(p: {
                 <tr key={o.rule + o.qid}>
                   <td className={`${TD} font-mono text-[12px]`}>{o.rule}</td>
                   <td className={`${TD} font-semibold text-[#0f172a]`}>{o.what}</td>
-                  <td className={TD}>{o.qn ? `Question ${o.qn}` : o.qid}</td>
+                  <td className={TD}>{o.qn ? `Question ${o.qn}` : o.qid || `Needs reference data: ${referenceNeedFor(o.rule)}`}</td>
                   <td className={TD}>{o.owner}</td>
                   <td className={TD}>
                     {o.answeredNow ? <Chip tone="done">Answered, re-run to unblock</Chip>

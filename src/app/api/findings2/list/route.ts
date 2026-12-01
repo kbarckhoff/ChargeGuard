@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { isMissingColumnError } from "@/lib/greg-model";
-import { auditContext, loadAllFindings } from "@/components/findings2/server";
+import { auditContext, loadAllFindings, selectFindingsPart2Safe } from "@/components/findings2/server";
 import { assignedIds, editMetaFor } from "@/components/findings2/multi-analyst";
 import {
   PAGE_SIZE, FULL_COLS, NOT_TIED, CDM_FIELD_SET, EMPTY_FILTERS, hasFindingFilter, isTied, matchFinding, safeTerm, tabOf,
@@ -53,7 +53,7 @@ export async function POST(request: Request) {
       const ids = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE).map((f) => f.id);
       let full: any[] = [];
       if (ids.length) {
-        const { data, error } = await db.from("findings").select(FULL_COLS).in("id", ids);
+        const { data, error } = await selectFindingsPart2Safe(db, FULL_COLS, (qb) => qb.in("id", ids));
         if (error) return NextResponse.json({ error: error.message }, { status: 500 });
         const byId = new Map((data || []).map((f: any) => [f.id, f]));
         full = ids.map((id) => byId.get(id)).filter(Boolean);

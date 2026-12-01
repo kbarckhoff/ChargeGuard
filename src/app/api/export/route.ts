@@ -1,3 +1,4 @@
+import { part2SafeAll } from "@/lib/part2";
 import { NextResponse } from "next/server";
 import { grossReviewed, logEvent, openItemsFor, opportunityFor } from "@/lib/engagement-data";
 import { buildInternalReport, type IrFinding, type IrItem, type IrUsage } from "@/lib/decide/internal-report";
@@ -37,7 +38,8 @@ export async function GET(request: Request) {
     const auditId = ctx.audit.id;
 
     if (format === "xlsx" || format === "report") {
-      const findings: IrFinding[] = await pageAll((from, to) => admin.from("findings").select("*").eq("audit_id", auditId).order("id").range(from, to));
+      // 42 CFR Part 2: flagged findings lose their claim references before they reach the report.
+      const findings: IrFinding[] = part2SafeAll(await pageAll((from, to) => admin.from("findings").select("*").eq("audit_id", auditId).order("id").range(from, to)));
       const itemsRaw = await pageAll((from, to) => admin.from("charge_items")
         .select("id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department")
         .eq("audit_id", auditId).order("procedure_number").range(from, to));
@@ -65,9 +67,9 @@ export async function GET(request: Request) {
     }
 
     // ── CSV ──
-    const findings = await pageAll((from, to) => admin.from("findings")
+    const findings = part2SafeAll(await pageAll((from, to) => admin.from("findings")
       .select("*, charge_items(procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department)")
-      .eq("audit_id", auditId).order("severity").range(from, to));
+      .eq("audit_id", auditId).order("severity").range(from, to)));
     const q = (v: any) => `"${String(v ?? "").replace(/"/g, '""')}"`;
     const headers = ["Severity", "Status", "Category", "Finding", "Description", "Recommendation", "Est. Financial Impact", "Procedure #", "Charge Description", "HCPCS/CPT", "Revenue Code", "Gross Charge", "Department"];
     const rows = findings.map((f: any) => [f.severity, f.status, f.category || "", f.title, f.description || "", f.recommendation || "", f.financial_impact ?? "", f.charge_items?.procedure_number || "", f.charge_items?.charge_description || "", f.charge_items?.hcpcs_cpt_code || "", f.charge_items?.revenue_code || "", f.charge_items?.gross_charge ?? "", f.charge_items?.department || ""]);

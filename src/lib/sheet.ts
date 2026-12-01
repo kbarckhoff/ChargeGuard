@@ -188,6 +188,10 @@ export interface SimpleSheet {
   header?: boolean;
   /** 0-based columns shown as $#,##0. */
   money?: number[];
+  /** 0-based column -> Excel number format (e.g. "$#,##0.00", "0%"). */
+  formats?: Record<number, string>;
+  /** Header fill colour (ARGB); default navy. */
+  headerFill?: string;
 }
 
 /** Write plain sheets (array of arrays) to .xlsx bytes. */
@@ -199,10 +203,11 @@ export async function writeWorkbook(sheets: SimpleSheet[], props: WorkbookProps 
     for (const r of s.rows) ws.addRow(r.map((v) => (v === null ? null : v)));
     if (s.cols) s.cols.forEach((w, i) => { ws.getColumn(i + 1).width = w; });
     for (const c of s.money || []) ws.getColumn(c + 1).numFmt = '"$"#,##0';
+    for (const [c, fmt] of Object.entries(s.formats || {})) ws.getColumn(Number(c) + 1).numFmt = fmt;
     if (s.header && s.rows.length) {
       const hr = ws.getRow(1);
       hr.font = { bold: true, color: { argb: "FFFFFFFF" } };
-      hr.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F3864" } }; c.alignment = { vertical: "middle", wrapText: true }; });
+      hr.eachCell((c) => { c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: s.headerFill || "FF1F3864" } }; c.alignment = { vertical: "middle", wrapText: true }; c.numFmt = "General"; });
       ws.views = [{ state: "frozen", ySplit: 1 }];
       ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: Math.max(1, s.rows[0].length) } };
     }

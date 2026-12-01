@@ -20,7 +20,7 @@
 //
 // Pure module: no I/O.
 
-import Papa from "papaparse";
+import { csvGrid, parseGpciGrid } from "./cms-rvu";
 
 export interface GpciRow {
   year: number;
@@ -43,58 +43,14 @@ export const LOCALITY_BLOCK_TEXT = "awaiting locality-adjusted fee schedule";
 // ── Parsing the CMS GPCI file ───────────────────────────────
 const normMac = (v: any) => { const d = String(v ?? "").replace(/\D/g, ""); return d ? d.padStart(5, "0") : ""; };
 const normLoc = (v: any) => { const s = String(v ?? "").trim(); const d = s.replace(/\D/g, ""); return d ? d.padStart(2, "0") : ""; };
-const numOr = (v: any) => { const n = parseFloat(String(v ?? "").replace(/[^0-9.\-]/g, "")); return Number.isFinite(n) ? n : NaN; };
 
 /**
- * Parse a CMS GPCI file (CSV, as published: a few title lines, then a header row
- * with "Medicare Administrative Contractor (MAC)", "State", "Locality Number",
- * "Locality Name", "<year> PW GPCI (with 1.0 Floor)", "<year> PE GPCI",
- * "<year> MP GPCI"; footnote lines at the end). Header names are matched loosely
- * so small wording changes between years still load. Rows that are not data
- * (footnotes, blank lines) are skipped and counted.
+ * Parse a CMS GPCI file (CSV). The parser itself (header matching, the 1.0-floor
+ * PW column, footnotes skipped) lives in cms-rvu.ts so the RVU zip loader and the
+ * GitHub Action use the same code.
  */
 export function parseGpciCsv(text: string, opts: { year?: number } = {}): { rows: GpciRow[]; year: number | null; skipped: number; errors: string[] } {
-  const grid = (Papa.parse(String(text || "").replace(/^﻿/, ""), { skipEmptyLines: true }).data as string[][]).map((r) => r.map((c) => String(c ?? "").trim()));
-  const errors: string[] = [];
-  // The header row has a Locality column and several GPCI columns (a title line may mention both in one cell).
-  const h = grid.findIndex((r) => r.some((c) => /locality/i.test(c) && !/gpci/i.test(c)) && r.filter((c) => /gpci/i.test(c)).length >= 2);
-  if (h < 0) return { rows: [], year: opts.year ?? null, skipped: grid.length, errors: ["No header row with a Locality column and GPCI columns was found. Upload the CMS GPCI file (CSV)."] };
-  const head = grid[h].map((c) => c.toLowerCase().replace(/\s+/g, " "));
-  const col = (re: RegExp, not?: RegExp) => head.findIndex((c) => re.test(c) && !(not && not.test(c)));
-  const iMac = col(/contractor|\bmac\b/);
-  const iState = col(/^state$|\bstate\b/, /locality/);
-  const iLoc = col(/locality (number|no|code|#)|^locality$/);
-  const iName = col(/locality name|name/);
-  // Prefer the PW GPCI "with 1.0 floor" column when both are published.
-  let iPw = col(/(pw|work) gpci.*\bwith 1(\.0)? floor/, /without/);
-  if (iPw < 0) iPw = col(/(pw|work) gpci/, /without/);
-  if (iPw < 0) iPw = col(/(pw|work) gpci/);
-  const iPe = col(/pe gpci|practice expense gpci/);
-  const iMp = col(/mp gpci|malpractice gpci|pli gpci/);
-  const missing = [["MAC", iMac], ["Locality Number", iLoc], ["PW GPCI", iPw], ["PE GPCI", iPe], ["MP GPCI", iMp]].filter(([, i]) => (i as number) < 0).map(([n]) => n);
-  if (missing.length) return { rows: [], year: opts.year ?? null, skipped: grid.length, errors: [`The GPCI file is missing column(s): ${missing.join(", ")}.`] };
-  const yearInHeader = (() => { for (const c of grid[h]) { const m = c.match(/\b(20\d{2})\b/); if (m) return parseInt(m[1], 10); } for (const r of grid.slice(0, h)) for (const c of r) { const m = c.match(/\b(20\d{2})\b/); if (m) return parseInt(m[1], 10); } return null; })();
-  const year = opts.year ?? yearInHeader;
-  if (!year) errors.push("The file does not say which year it is for; pass the year with the upload.");
-  const rows: GpciRow[] = [];
-  let skipped = 0;
-  const seen = new Set<string>();
-  for (const r of grid.slice(h + 1)) {
-    const mac = normMac(r[iMac]), loc = normLoc(r[iLoc]);
-    const pw = numOr(r[iPw]), pe = numOr(r[iPe]), mp = numOr(r[iMp]);
-    if (!/^\d{5}$/.test(mac) || !loc || !(pw > 0) || !(pe > 0) || !(mp > 0)) { skipped++; continue; }
-    const key = `${mac}|${loc}`;
-    if (seen.has(key)) { skipped++; errors.push(`Duplicate row for MAC ${mac} locality ${loc}; the first one was kept.`); continue; }
-    seen.add(key);
-    rows.push({
-      year: year || 0, mac, locality_code: loc,
-      locality_name: iName >= 0 ? (r[iName] || "").replace(/\*+/g, "").trim() || null : null,
-      state: iState >= 0 ? (r[iState] || "").replace(/\*+/g, "").trim() || null : null,
-      pw_gpci: pw, pe_gpci: pe, mp_gpci: mp,
-    });
-  }
-  if (!rows.length) errors.push("No locality rows could be read from the file.");
-  return { rows, year: year || null, skipped, errors };
+  return parseGpciGrid(csvGrid(String(text || "")), opts);
 }
 
 // ── The setup answer (q1) ───────────────────────────────────

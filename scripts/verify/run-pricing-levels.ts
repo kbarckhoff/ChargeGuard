@@ -21,6 +21,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { runEngine, isSudDx, type EngineFinding, type EngineInputs } from "@/lib/scan-engine";
 import { SETUP_QUESTIONS, SETUP_GATES, blockedRulesFor, part2Applies } from "@/lib/setup-questions";
+import { part2Safe, isPart2Redacted, engagementPart2 } from "@/lib/part2";
+import { findingRow } from "@/lib/scan-jobs";
 import { parseGpciCsv, parseLocalityFact, resolveLocality, localityFee, componentsFor, formatLocalityFact, type GpciRow } from "@/lib/locality";
 import { loadReferenceFromDb, resetReferenceCache } from "@/lib/cms-reference";
 import { drugPaymentBasis } from "@/lib/cdm-reference-rules";
@@ -186,6 +188,16 @@ const TEST_BENCH = [
     check("engine reports Part 2 applied and how many findings were reduced", on.part2.applies && on.part2.redacted === on.findings.filter((f) => f.part2_redacted).length && on.part2.redacted >= 2 && !off.part2.applies && off.part2.redacted === 0, [on.part2, off.part2]);
     const prog = runEngine(inputs, opts("Yes", "Residential / substance use treatment"));
     check("substance use treatment program (q16): every finding reduced to counts", prog.findings.length > 0 && prog.findings.every((f) => f.part2_redacted && !f.source_lines?.refs.some((r) => r.src === "claims")));
+    // Wave 3: the scan row and every output honor the flag.
+    const row = findingRow(a!, { jobId: "j", auditId: "a", orgId: "o", userId: null });
+    check("findings row written by the scan carries part2_redacted", row.part2_redacted === true && findingRow(b!, { jobId: "j", auditId: "a", orgId: "o", userId: null }).part2_redacted === false);
+    check("engine scrubs claim ids from title, description and recommendation", [a!.result.title, a!.result.description, a!.result.recommendation].every((t) => !/SUD\d/.test(String(t || ""))));
+    const leaky = { id: "x", part2_redacted: true, title: "Unit outlier - claim SUD1", description: "Claim SUD1 bills 9 units", recommendation: "Review claim SUD2", client_issue: "claim SUD1", client_change: "Fix claim SUD3", basis: null, source_lines: { refs: [{ src: "claims", id: "c1" }, { src: "cdm", id: "l1" }], total: 2, basis: "x" } };
+    const safe = part2Safe(leaky);
+    check("part2Safe: claim ids withheld in every text field, claim refs dropped, CDM refs kept", ["title", "description", "recommendation", "client_issue", "client_change"].every((k) => !/SUD\d/.test((safe as any)[k]) && /claim \(withheld\)/i.test((safe as any)[k])) && safe.source_lines.refs.length === 1 && safe.source_lines.refs[0].src === "cdm");
+    check("part2Safe: flag read from the evidence marker when the column is absent", isPart2Redacted({ source_lines: a!.source_lines }) && !isPart2Redacted({ source_lines: b!.source_lines }));
+    check("part2Safe: unflagged rows unchanged", part2Safe({ ...leaky, part2_redacted: false, source_lines: null }).title === leaky.title);
+    check("engagement Part 2 from the setup answers (q17, q16 program)", engagementPart2({ metadata: { setup_facts: { q17: "Yes" } } }).applies && !engagementPart2({ metadata: { setup_facts: { q17: "No" } } }).applies && engagementPart2({ metadata: { setup_facts: { q17: "Yes", q16: "Residential / substance use treatment" } } }).all);
   }
 
   // ── (5) Level distribution ──

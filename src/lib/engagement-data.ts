@@ -3,6 +3,7 @@
 // (audits row) that the caller has already checked belongs to the active org.
 
 import { resolveActiveOrg } from "./active-org";
+import { part2SafeAll } from "./part2";
 import { DEPARTMENTS, isMissingColumnError, type Confidence } from "./greg-model";
 import { QUESTION_BY_ID } from "./setup-questions";
 import { buildOpportunity, type ActionOverride, type OppFinding, type Opportunity } from "./opportunity";
@@ -45,8 +46,14 @@ export async function engagementFor(admin: any, userId: string, auditId: string 
 /** All findings for an engagement with the Greg-model columns. */
 export async function loadFindings(admin: any, auditId: string): Promise<{ rows: WbFinding[]; migrationMissing: boolean }> {
   const rows: WbFinding[] = [];
+  // part2_redacted (supabase-locality-levels / wave3 migration): read it when the column exists.
+  let cols = FINDING_COLS + ", part2_redacted";
   for (let off = 0; off < 200_000; off += 1000) {
-    const { data, error } = await admin.from("findings").select(FINDING_COLS).eq("audit_id", auditId).order("id").range(off, off + 999);
+    let { data, error } = await admin.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999);
+    if (error && isMissingColumnError(error) && cols !== FINDING_COLS) {
+      cols = FINDING_COLS;
+      ({ data, error } = await admin.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999));
+    }
     if (error) {
       if (isMissingColumnError(error)) return { rows: [], migrationMissing: true };
       throw new Error(error.message);
@@ -55,7 +62,8 @@ export async function loadFindings(admin: any, auditId: string): Promise<{ rows:
     rows.push(...(data as WbFinding[]));
     if (data.length < 1000) break;
   }
-  return { rows, migrationMissing: false };
+  // 42 CFR Part 2: no claim references in any output built from these rows.
+  return { rows: part2SafeAll(rows), migrationMissing: false };
 }
 
 export function weightsFrom(settings: Record<string, any>): Partial<Record<Confidence, number>> | null {

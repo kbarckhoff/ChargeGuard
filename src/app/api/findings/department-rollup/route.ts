@@ -3,11 +3,11 @@ import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { buildDepartmentRollup, type RollupFinding, type GlRow } from "@/lib/department-rollup";
-import * as XLSX from "xlsx-js-style";
+import { writeWorkbook } from "@/lib/sheet";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 const MONEY = '"$"#,##0';
-const HEADFILL = { fill: { patternType: "solid", fgColor: { rgb: "0A6CFF" } }, font: { bold: true, color: { rgb: "FFFFFF" } }, alignment: { vertical: "center", wrapText: true } };
 
 export async function GET(request: Request) {
   const sc = await createSessionClient();
@@ -35,17 +35,11 @@ export async function GET(request: Request) {
   // Summary sheet
   const sumAoa: any[][] = [["Department", "GL", "Findings", "Est. Impact", "Top issue categories"]];
   for (const d of rows) sumAoa.push([d.department, d.gl_number ?? "", d.findings, d.impact, d.topCategories.map((c) => `${c.category} (${c.count})`).join("; ")]);
-  const sum = XLSX.utils.aoa_to_sheet(sumAoa);
-  sum["!cols"] = [{ wch: 30 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 60 }];
-  for (let c = 0; c < 5; c++) { const a = XLSX.utils.encode_cell({ r: 0, c }); if (sum[a]) sum[a].s = HEADFILL; }
-  for (let r = 1; r < sumAoa.length; r++) { const a = XLSX.utils.encode_cell({ r, c: 3 }); if (sum[a]) { sum[a].t = "n"; sum[a].z = MONEY; sum[a].s = { numFmt: MONEY }; } }
-
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, sum, "By Department");
+  for (const r of sumAoa.slice(1)) r[3] = Number(r[3]) || 0;
+  const bytes = await writeWorkbook([{ name: "By Department", header: true, cols: [30, 12, 10, 14, 60], formats: { 3: MONEY }, rows: sumAoa }], { title: "By Department" });
 
   const safe = String(audit?.hospital_name || "facility").replace(/[^a-z0-9]+/gi, "-").toLowerCase();
-  const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
-  return new NextResponse(new Uint8Array(buf), {
+  return new NextResponse(new Uint8Array(bytes), {
     headers: {
       "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       "Content-Disposition": `attachment; filename="department-rollup-${safe}.xlsx"`,

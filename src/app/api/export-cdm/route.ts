@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import { createClient as createSessionClient } from "@/lib/supabase/server";
-import * as XLSX from "xlsx-js-style";
+import { writeWorkbook } from "@/lib/sheet";
+import { engagementRequest } from "@/lib/route-helpers";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 // Export the current chargemaster as Excel. Because resolved findings write their
@@ -19,11 +19,10 @@ export async function GET(request: Request) {
     const auditId = new URL(request.url).searchParams.get("auditId");
     if (!auditId) return NextResponse.json({ error: "Missing auditId" }, { status: 400 });
 
-    const sc = await createSessionClient();
-    const { data: { user } } = await sc.auth.getUser();
-    if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-
-    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
+    // The engagement must belong to the caller's active client.
+    const r = await engagementRequest(auditId);
+    if (!r.ok) return r.res;
+    const db = r.admin;
 
     const rows: any[] = [];
     for (let off = 0; ; off += 1000) {
@@ -34,20 +33,13 @@ export async function GET(request: Request) {
       if (data.length < 1000) break;
     }
 
-    const header = COLS;
-    const aoa = [header, ...rows.map((r) => COLS.map((c) => r[c] ?? ""))];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = COLS.map((c) => ({ wch: c === "charge_description" ? 42 : 15 }));
-    const HEAD = { fill: { patternType: "solid", fgColor: { rgb: "0F3A4A" } }, font: { bold: true, color: { rgb: "FFFFFF" } } };
-    for (let c = 0; c < header.length; c++) { const a = XLSX.utils.encode_cell({ r: 0, c }); if (ws[a]) ws[a].s = HEAD; }
     const gi = COLS.indexOf("gross_charge");
-    for (let i = 0; i < rows.length; i++) { const a = XLSX.utils.encode_cell({ r: i + 1, c: gi }); if (ws[a] && typeof ws[a].v === "number") ws[a].z = "$#,##0.00"; }
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Corrected CDM");
-    const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+    const bytes = await writeWorkbook([{
+      name: "Corrected CDM", header: true, headerFill: "FF0F3A4A", cols: COLS.map((c) => (c === "charge_description" ? 42 : 15)), formats: { [gi]: "$#,##0.00" },
+      rows: [COLS, ...rows.map((r) => COLS.map((c) => r[c] ?? ""))],
+    }], { title: "Corrected CDM" });
     const date = new Date().toISOString().split("T")[0];
-    return new NextResponse(new Uint8Array(buf), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Corrected_CDM_${date}.xlsx"` } });
+    return new NextResponse(new Uint8Array(bytes), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Corrected_CDM_${date}.xlsx"` } });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message }, { status: 500 });
   }

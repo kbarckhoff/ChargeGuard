@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import { createClient as createSessionClient } from "@/lib/supabase/server";
-import * as XLSX from "xlsx-js-style";
+import { writeWorkbook } from "@/lib/sheet";
+import { engagementRequest } from "@/lib/route-helpers";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 // Generate the updated CDM: take the run's uploaded BASELINE charge_items and
@@ -22,13 +22,11 @@ export async function GET(request: Request) {
     const auditId = new URL(request.url).searchParams.get("auditId");
     if (!auditId) return NextResponse.json({ error: "Missing auditId" }, { status: 400 });
 
-    const sc = await createSessionClient();
-    const { data: { user } } = await sc.auth.getUser();
-    if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-
-    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
-    const { data: audit } = await db.from("audits").select("org_id, name, hospital_name").eq("id", auditId).single();
-    if (!audit) return NextResponse.json({ error: "Review not found" }, { status: 404 });
+    // The engagement must belong to the caller's active client.
+    const r = await engagementRequest(auditId);
+    if (!r.ok) return r.res;
+    const db = r.admin;
+    const audit = r.ctx.audit;
 
     // Baseline rows.
     const rows: any[] = [];
@@ -71,33 +69,23 @@ export async function GET(request: Request) {
       }
     }
 
-    // Updated CDM sheet.
-    const wb = XLSX.utils.book_new();
-    const aoa = [COLS, ...rows.map((r) => COLS.map((c) => (r[c] ?? "")))];
-    const ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws["!cols"] = COLS.map((c) => ({ wch: c === "charge_description" ? 42 : 14 }));
-    const HEAD = { fill: { patternType: "solid", fgColor: { rgb: "1F6FD4" } }, font: { bold: true, color: { rgb: "FFFFFF" } } };
-    for (let c = 0; c < COLS.length; c++) { const a = XLSX.utils.encode_cell({ r: 0, c }); if (ws[a]) ws[a].s = HEAD; }
-    const gi = COLS.indexOf("gross_charge");
-    for (let i = 0; i < rows.length; i++) { const a = XLSX.utils.encode_cell({ r: i + 1, c: gi }); if (ws[a] && typeof ws[a].v === "number") ws[a].z = "$#,##0.00"; }
-    XLSX.utils.book_append_sheet(wb, ws, "Updated CDM");
-
-    // Change summary sheet.
+    // Updated CDM sheet and change summary.
     const sumHead = ["Line", "HCPCS", "Action", "Field", "Old Value", "New Value", "Rationale"];
-    const sumAoa = [sumHead, ...applied.map((c: any) => [c.procedure_number || c.line_key, c.hcpcs || "", c.action_type, c.field, c.old_value ?? "", c.new_value ?? "", c.rationale ?? ""])];
-    const sws = XLSX.utils.aoa_to_sheet(sumAoa);
-    sws["!cols"] = [{ wch: 16 }, { wch: 12 }, { wch: 12 }, { wch: 14 }, { wch: 18 }, { wch: 18 }, { wch: 60 }];
-    for (let c = 0; c < sumHead.length; c++) { const a = XLSX.utils.encode_cell({ r: 0, c }); if (sws[a]) sws[a].s = HEAD; }
-    XLSX.utils.book_append_sheet(wb, sws, "Change Summary");
+    const gi = COLS.indexOf("gross_charge");
+    const bytes = await writeWorkbook([
+      { name: "Updated CDM", header: true, headerFill: "FF1F6FD4", cols: COLS.map((c) => (c === "charge_description" ? 42 : 14)), formats: { [gi]: "$#,##0.00" },
+        rows: [COLS, ...rows.map((r) => COLS.map((c) => (r[c] ?? "")))] },
+      { name: "Change Summary", header: true, headerFill: "FF1F6FD4", cols: [16, 12, 12, 14, 18, 18, 60],
+        rows: [sumHead, ...applied.map((c: any) => [c.procedure_number || c.line_key, c.hcpcs || "", c.action_type, c.field, c.old_value ?? "", c.new_value ?? "", c.rationale ?? ""])] },
+    ], { title: "Updated CDM" });
 
     // Flip applied pending entries to exported.
     if (appliedIds.length) {
       await db.from("cdm_change_log").update({ status: "exported", exported_at: new Date().toISOString(), updated_at: new Date().toISOString() }).in("id", appliedIds).eq("status", "pending");
     }
 
-    const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
     const date = new Date().toISOString().split("T")[0];
-    return new NextResponse(new Uint8Array(buf), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Updated_CDM_${date}.xlsx"` } });
+    return new NextResponse(new Uint8Array(bytes), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Updated_CDM_${date}.xlsx"` } });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message }, { status: 500 });
   }

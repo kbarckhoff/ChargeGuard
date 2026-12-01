@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
-import { createClient as createSessionClient } from "@/lib/supabase/server";
+import { engagementRequest } from "@/lib/route-helpers";
+import { engagementPart2 } from "@/lib/part2";
+import { isSudCode, isSudRev, isSudDx } from "@/lib/scan-engine";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const CONFIG: Record<string, { table: string; cols: string[]; file: string }> = {
@@ -25,11 +27,12 @@ export async function GET(request: Request) {
     const cfg = CONFIG[type];
     if (!cfg || !auditId) return NextResponse.json({ error: "Bad request" }, { status: 400 });
 
-    const sc = await createSessionClient();
-    const { data: { user } } = await sc.auth.getUser();
-    if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
-
-    const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
+    // The engagement must belong to the caller's active client.
+    const r = await engagementRequest(auditId);
+    if (!r.ok) return r.res;
+    const db = r.admin;
+    // 42 CFR Part 2: claim id and diagnosis withheld on substance-use claim lines (every line for a treatment program).
+    const p2 = type === "claims" ? engagementPart2(r.ctx.audit) : { applies: false, all: false };
 
     const competitor = url.searchParams.get("competitor");
     const rows: any[] = [];
@@ -44,7 +47,11 @@ export async function GET(request: Request) {
     }
 
     const header = cfg.cols.join(",");
-    const body = rows.map((r) => cfg.cols.map((c) => csvCell(r[c])).join(",")).join("\n");
+    const withhold = (row: any) => p2.applies && (p2.all || isSudCode(row.hcpcs) || isSudRev(row.rev_code) || isSudDx(row.dx_primary));
+    const body = rows.map((row) => {
+      const w = withhold(row);
+      return cfg.cols.map((c) => csvCell(w && (c === "claim_id" || c === "dx_primary") ? "(withheld)" : row[c])).join(",");
+    }).join("\n");
     const csv = header + "\n" + body;
     const date = new Date().toISOString().split("T")[0];
     return new NextResponse(csv, {

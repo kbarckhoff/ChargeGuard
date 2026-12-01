@@ -589,7 +589,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const findings: EngineFinding[] = ruleResults.map((r0) => {
     const ev0 = (r0 as ScanResult).evidence ?? null;
     const doRedact = p2 && (p2All || !!ev0?.sud);
-    const r: ScanResult = doRedact ? { ...r0, title: scrubClaimIds(r0.title), description: scrubClaimIds(r0.description) } : r0;
+    const r: ScanResult = doRedact ? { ...r0, title: scrubClaimIds(r0.title), description: scrubClaimIds(r0.description), recommendation: scrubClaimIds(r0.recommendation || "") } : r0;
     if (doRedact) redacted++;
     const g = gregFields(r);
     const realId = realLineOf(r);

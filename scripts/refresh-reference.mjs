@@ -7,6 +7,9 @@
 //   SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... node scripts/refresh-reference.mjs
 //   ONLY=clfs,asp node scripts/refresh-reference.mjs      # subset
 //   FORCE=true node scripts/refresh-reference.mjs         # ignore due dates
+//   ONLY=mpfs RVU_ZIP=./rvu26d.zip node --experimental-strip-types scripts/refresh-reference.mjs
+//                                                         # MPFS RVUs + GPCI from a downloaded RVU zip
+// The mpfs source imports src/lib/cms-rvu.ts, so run with --experimental-strip-types (Node 22).
 //
 // Resolver strategy (CMS landing pages are JS-rendered, so scraping them for a
 // .zip link fails): each source builds an ordered list of DIRECT candidate URLs
@@ -177,8 +180,17 @@ function pickTable(tables, { prefer = [], avoid = [], hints = [] }) {
   return tables.find((t) => !avoid.some((a) => a.test(t.name)) && findHeaderRow(t.rows, hints) >= 0) || tables[0];
 }
 
-// CY2026 non-QP conversion factor (CMS PFS final rule). UPDATE each January.
-const MPFS_CONVERSION_FACTOR = 33.40;
+// cms_gpci from a parsed GPCI table (src/lib/cms-rvu.ts parseGpciGrid): replaces that year's rows.
+async function loadGpci(g, sourceFile, url) {
+  const { error: delErr } = await db.from("cms_gpci").delete().eq("year", g.year);
+  if (delErr) { console.error(`    gpci: NOT loaded (${delErr.message}; run supabase-locality-levels-migration.sql)`); return; }
+  for (let i = 0; i < g.rows.length; i += 500) {
+    const { error } = await db.from("cms_gpci").insert(g.rows.slice(i, i + 500).map((r) => ({ ...r, year: g.year, source_file: sourceFile })));
+    if (error) { console.error(`    gpci: insert failed after ${i} rows (${error.message})`); return; }
+  }
+  await db.from("cms_reference_sources").upsert({ key: "gpci", vintage: `${g.year} (${sourceFile})`, source_url: url || null, status: "ok", row_count: g.rows.length, last_refreshed: new Date().toISOString(), last_checked: new Date().toISOString(), last_error: null }, { onConflict: "key" });
+  console.log(`    gpci: ${g.rows.length} localities for ${g.year}`);
+}
 
 // key → { cadence, effective, owned:[cols], minRows, refresh():ParsedRow[] }
 const SOURCES = {
@@ -290,37 +302,54 @@ const SOURCES = {
     },
   },
   mpfs: {
-    // National fee = total RVUs x conversion factor, from the PPRRVU file.
-    cadence: "quarterly", effective: "2026-01-01", owned: ["mc_fee", "pf_fee"], minRows: 5000,
+    // The PFS Relative Value zip (RVU<yy><A-D>). The PPRRVU table gives the work,
+    // PE (facility + non-facility) and MP RVUs and the conversion factor (read
+    // from the file's CONV FACTOR column, never hard-coded); national amounts =
+    // total RVUs x CF. The GPCI table in the same zip loads cms_gpci (see
+    // loadGpci below). Parsers: src/lib/cms-rvu.ts (shared with the app).
+    // RVU_ZIP=/path/to/rvu26d.zip loads a file downloaded by hand instead.
+    cadence: "quarterly", effective: "2026-01-01",
+    owned: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu", "work_rvu", "pe_rvu_nf", "pe_rvu_fac", "mp_rvu", "conv_factor"],
+    ownedFallback: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],
+    minRows: 5000,
     refresh: async () => {
-      const q = quarterCandidates();
-      // The RVU zip often carries a "-updated-MM-DD-YYYY" suffix, so scrape the
-      // per-release detail page for the exact /files/zip/rvuNNx*.zip link; also
-      // try the bare slug in case it's un-suffixed.
-      const slugs = q.map((c) => `rvu${String(c.y).slice(2)}${c.letter.toLowerCase()}.zip`);
-      const pages = q.map((c) => `https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files/rvu${String(c.y).slice(2)}${c.letter.toLowerCase()}`);
-      pages.push("https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files");
-      const { buf } = await resolveZip({ slugs, pages, include: ["rvu"], exclude: ["gpci", "oppscap"] });
-      const tables = await tablesFromZip(buf, "gpci|oppscap|anes|readme|layout|ndc|crosswalk");
-      const t = pickTable(tables, { prefer: [/pprrvu.*nonqpp.*\.xlsx/i, /pprrvu.*\.xlsx/i, /pprrvu/i], avoid: [/gpci|oppscap|[^n]qpp/i], hints: ["hcpcs"] });
-      if (!t) return [];
-      const hi = t.rows.findIndex((r) => String(r[0]).trim().toUpperCase() === "HCPCS");
-      if (hi < 0) return [];
-      const C = { hcpcs: 0, mod: 1, work: 5, nonfacPE: 6, facPE: 8, mp: 10, nonfacTotal: 11, facTotal: 12 };
-      const cf = MPFS_CONVERSION_FACTOR;
-      const out = [];
-      for (const r of t.rows.slice(hi + 1)) {
-        if (String(r[C.mod] ?? "").trim() !== "") continue; // base code only
-        const code = norm(r[C.hcpcs]);
-        if (!/^[A-Z0-9]{5}$/.test(code)) continue;
-        const nonFac = num(r[C.nonfacTotal]) || (num(r[C.work]) + num(r[C.nonfacPE]) + num(r[C.mp]));
-        const fac = num(r[C.facTotal]) || (num(r[C.work]) + num(r[C.facPE]) + num(r[C.mp]));
-        const rec = { hcpcs: code };
-        if (nonFac > 0) rec.mc_fee = (nonFac * cf).toFixed(2);
-        if (fac > 0) rec.pf_fee = (fac * cf).toFixed(2);
-        if (rec.mc_fee || rec.pf_fee) out.push(rec);
+      const rvu = await import("../src/lib/cms-rvu.ts");
+      let buf, url;
+      if (process.env.RVU_ZIP) {
+        const fs = await import("node:fs");
+        buf = fs.readFileSync(process.env.RVU_ZIP);
+        url = `file:${process.env.RVU_ZIP.split(/[\\/]/).pop()}`;
+      } else {
+        // Release pages in effect now, newest first (a release whose quarter has not started is skipped).
+        const now = new Date();
+        const pages = quarterCandidates(now).filter((c) => c.start <= now.getTime())
+          .map((c) => `https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files/rvu${String(c.y).slice(2)}${c.letter.toLowerCase()}`);
+        ({ buf, url } = await resolveZip({ slugs: [], pages, include: ["rvu"], exclude: ["gpci", "oppscap"] }));
       }
-      return out;
+      const zip = new AdmZip(buf);
+      const entries = zip.getEntries();
+      const pick = rvu.pickRvuEntries(entries.map((e) => e.entryName));
+      const grid = async (name) => {
+        const data = entries.find((e) => e.entryName === name).getData();
+        if (/\.csv$/i.test(name)) return rvu.csvGrid(data.toString("latin1"));
+        const sheets = await readSheets(data);
+        return sheets.sort((a, b) => b.rows.length - a.rows.length)[0]?.rows || [];
+      };
+      if (!pick.pprrvu) throw new Error(`no PPRRVU csv/xlsx in ${url}`);
+      const pp = rvu.parsePprrvuGrid(await grid(pick.pprrvu));
+      const problems = rvu.pprrvuProblems(pp, 5000);
+      if (problems.length) throw new Error(`${pick.pprrvu}: ${problems.join("; ")}`);
+      console.log(`    mpfs: ${pp.rows.length} codes from ${pick.pprrvu}, conversion factor ${pp.convFactor} (${pp.checked} rows checked against the totals)`);
+      for (const n of pp.errors) console.log(`    mpfs note: ${n}`);
+      // GPCI from the same zip (its own table, its own validation).
+      if (pick.gpci) {
+        const g = rvu.parseGpciGrid(await grid(pick.gpci));
+        const gp = rvu.gpciProblems(g);
+        if (gp.length) console.error(`    gpci: NOT loaded (${gp.join("; ")})`);
+        else await loadGpci(g, `${rvu.rvuReleaseFrom(url) || "RVU zip"}: ${pick.gpci}`, url);
+      } else console.error("    gpci: no GPCI table in the zip");
+      lastResolvedUrl = url;
+      return { rows: pp.rows, url };
     },
   },
   hcpcs: {
@@ -360,7 +389,7 @@ function validate(rows, minRows) {
   return null;
 }
 
-async function persist(key, owned, rows, url) {
+async function persist(key, owned, rows, url, fallback = null) {
   const vintage = labelFromUrl(url) || String(new Date().getUTCFullYear());
   // A HCPCS can appear more than once in a CMS file; collapse to one row (last
   // wins) so the batch upsert doesn't hit "ON CONFLICT ... cannot affect row a
@@ -371,7 +400,13 @@ async function persist(key, owned, rows, url) {
   let written = 0;
   for (let i = 0; i < uniq.length; i += 1000) {
     const batch = uniq.slice(i, i + 1000).map((r) => { const rec = { hcpcs: r.hcpcs }; for (const c of owned) rec[c] = r[c] ?? null; return rec; });
-    const { error } = await db.from("cms_reference").upsert(batch, { onConflict: "hcpcs" });
+    let { error } = await db.from("cms_reference").upsert(batch, { onConflict: "hcpcs" });
+    if (error && fallback && /column/i.test(error.message)) {
+      console.error(`    ${key}: ${error.message}; loading without the extra columns (run supabase-wave3-migration.sql)`);
+      owned = fallback; fallback = null;
+      const b2 = uniq.slice(i, i + 1000).map((r) => { const rec = { hcpcs: r.hcpcs }; for (const c of owned) rec[c] = r[c] ?? null; return rec; });
+      ({ error } = await db.from("cms_reference").upsert(b2, { onConflict: "hcpcs" }));
+    }
     if (error) throw new Error(error.message);
     written += batch.length;
   }
@@ -394,7 +429,7 @@ for (const [key, s] of targets) {
     const url = (res && !Array.isArray(res) && res.url) || lastResolvedUrl;
     const bad = validate(rows, s.minRows);
     if (bad) throw new Error(bad);
-    const n = await persist(key, s.owned, rows, url);
+    const n = await persist(key, s.owned, rows, url, s.ownedFallback || null);
     console.log(`  ${key}: refreshed ${n} rows`);
   } catch (e) {
     failures++;

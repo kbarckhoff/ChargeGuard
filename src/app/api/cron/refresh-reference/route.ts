@@ -7,7 +7,9 @@ import { refreshSource, type RefreshOutcome } from "@/lib/reference-refresh";
 // download before it replaces live data. Guarded by CRON_SECRET so only the
 // scheduler (or an authorized manual trigger) can run it.
 export const dynamic = "force-dynamic";
-export const maxDuration = 300;
+// Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 function authorized(req: Request): boolean {
   const secret = process.env.CRON_SECRET;
@@ -42,7 +44,12 @@ export async function GET(req: Request) {
   }
 
   const results: RefreshOutcome[] = [];
+  const deferred: string[] = [];
+  const t0 = Date.now();
   for (const s of due) {
+    // One request has 60 s: do not start a source after 25 s; run it with ?force=<key>
+    // (the GitHub Action, scripts/refresh-reference.mjs, also loads every source).
+    if (results.length && Date.now() - t0 > 25_000) { deferred.push(s.key); continue; }
     // Each refresher downloads, validates, and (on pass) swaps in the new data.
     // A validation failure keeps the current data and records the error.
     results.push(await refreshSource(s));
@@ -58,5 +65,6 @@ export async function GET(req: Request) {
     refreshed: refreshed.map((r) => ({ key: r.key, rows: r.rows, vintage: r.vintage })),
     failed: failed.map((r) => ({ key: r.key, error: r.error })),
     pending: pending.map((r) => ({ key: r.key, cmsUrl: r.cmsUrl })),
+    deferred,
   }, { status: failed.length ? 207 : 200 });
 }

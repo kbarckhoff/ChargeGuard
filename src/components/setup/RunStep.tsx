@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { TIERS } from "@/lib/greg-model";
 import { setupRuleView, ruleWillRun } from "@/lib/setup-rules";
-import { QUESTION_BY_ID } from "@/lib/setup-questions";
+import { QUESTION_BY_ID, referenceNeedFor } from "@/lib/setup-questions";
 import { REFERENCE_SOURCES } from "@/lib/reference-sources";
 import type { StepProps } from "./types";
 import { filesForTier, countFor } from "./ImportsStep";
@@ -133,7 +133,9 @@ export function RunStep({ data, go }: StepProps) {
                   <tr key={b.rule}>
                     <td className={`${TD} font-semibold text-[#0f172a]`}>{b.rule}</td>
                     <td className={TD}>{b.what}</td>
-                    <td className={TD}><button className={LINK} onClick={() => go("questions")}>Question {QUESTION_BY_ID[b.question_id]?.n}</button></td>
+                    <td className={TD}>{QUESTION_BY_ID[b.question_id]
+                      ? <button className={LINK} onClick={() => go("questions")}>Question {QUESTION_BY_ID[b.question_id].n}</button>
+                      : <span>Needs reference data: {referenceNeedFor(b.rule)}</span>}</td>
                     <td className={TD}>{b.owner}</td>
                   </tr>
                 ))}</tbody>

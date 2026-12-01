@@ -42,6 +42,7 @@ import {
   RULE_FAMILIES, runFamilies, buildEvidenceCtx, finishEngine, ccItemsFor,
   type EngineInputs, type EngineFinding, type ScanResult, type FamilyStage,
 } from "./scan-engine";
+import type { PriorLevels } from "./level-distribution";
 import {
   captureEngagementState, readRefVintage, vintageChanges, compactVintage, recordSnapshot,
   type EngagementState, type InputTable,
@@ -67,7 +68,7 @@ export function defaultScanConfig(): ScanConfig {
     chunkBytes: envNum("SCAN_CHUNK_BYTES", 4_000_000),
     insertBatch: envNum("SCAN_INSERT_BATCH", 500),
     deleteBatch: envNum("SCAN_DELETE_BATCH", 300),
-    budgetMs: envNum("SCAN_STEP_BUDGET_MS", 40_000),
+    budgetMs: envNum("SCAN_STEP_BUDGET_MS", 30_000),   // steps run in 60 s functions
     leaseMs: envNum("SCAN_STEP_LEASE_MS", 150_000),
     staleMs: envNum("SCAN_JOB_STALE_MS", 30 * 60_000),
   };
@@ -230,9 +231,9 @@ export const MIGRATION_MISSING = "The background scan tables are missing. Run su
 export async function schemaProblem(db: any): Promise<string | null> {
   const a = await db.from("scan_jobs").select("id").limit(1);
   if (a.error) return MIGRATION_MISSING;
-  const b = await db.from("findings").select("id, rule_id, charge_code, client_status, line_tied, run_id, source_lines, authority, ref_vintage").limit(1);
+  const b = await db.from("findings").select("id, rule_id, charge_code, client_status, line_tied, run_id, source_lines, authority, ref_vintage, part2_redacted").limit(1);
   if (b.error) return isMissingColumnError(b.error)
-    ? "The findings table is missing columns the scan writes. Run supabase-greg-model-migration.sql and supabase-scan-infra-migration.sql, then run the analysis again."
+    ? "The findings table is missing columns the scan writes. Run supabase-greg-model-migration.sql, supabase-scan-infra-migration.sql and supabase-wave3-migration.sql, then run the analysis again."
     : `Could not read the findings table (${b.error.message}).`;
   return null;
 }
@@ -595,7 +596,34 @@ export function findingRow(f: EngineFinding, ctx: { jobId: string; auditId: stri
     question: f.question ?? null, question_level: f.question_level ?? null, suggested_answerer: f.suggested_answerer ?? null,
     answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
     source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage,
+    part2_redacted: !!f.part2_redacted,
   };
+}
+
+/**
+ * Level counts from the client's previous engagement (audits.metadata.level_counts),
+ * used as the "prior" side of the level-distribution comparison. The engagement this
+ * one was started from (metadata.carried_from) wins; otherwise the most recent other
+ * engagement of the client that has level counts. Null when there is none.
+ */
+export async function priorLevelsFor(db: any, auditId: string, orgId: string): Promise<{ levels: PriorLevels; from: string } | null> {
+  try {
+    const { data: me } = await db.from("audits").select("id, metadata, created_at").eq("id", auditId).maybeSingle();
+    const usable = (m: any) => m && typeof m.level_counts === "object" && m.level_counts && Object.keys(m.level_counts).length > 0;
+    const from = (me as any)?.metadata?.carried_from;
+    if (from && from !== auditId) {
+      const { data: p } = await db.from("audits").select("id, metadata").eq("id", from).eq("org_id", orgId).maybeSingle();
+      if (usable((p as any)?.metadata)) return { levels: (p as any).metadata.level_counts as PriorLevels, from: String((p as any).id) };
+    }
+    const { data, error } = await db.from("audits").select("id, metadata, created_at").eq("org_id", orgId).neq("id", auditId).order("created_at", { ascending: false }).limit(50);
+    if (error) return null;
+    const myAt = String((me as any)?.created_at || "");
+    for (const a of (data as any[]) || []) {
+      if (myAt && a.created_at && String(a.created_at) > myAt) continue;   // only engagements before this one
+      if (usable(a.metadata)) return { levels: a.metadata.level_counts as PriorLevels, from: String(a.id) };
+    }
+  } catch (e: any) { console.warn("[scan-job] prior level counts not read:", e?.message || e); }
+  return null;
 }
 
 async function stageFields(ctx: StepCtx): Promise<StageOut> {
@@ -604,7 +632,8 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
   const results: ScanResult[] = await readChunks(db, job.id, "res");
   const prevRows = await readPrevious(ctx);
   const priorExclusionFor = await priorExclusions(ctx);
-  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows) });
+  const prior = await priorLevelsFor(db, job.audit_id, job.org_id);
+  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null });
 
   // Legacy department ids (owner_department_id) are still filled for the older pages.
   let deptFor: (category: string, chargeItemId: string | null) => string | null = () => null;
@@ -633,6 +662,9 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
     reopened: eng.findings.filter((f) => f.reopenedDone).slice(0, 2000).map((f) => `${f.owner_dept} · ${f.client_issue || f.result.title}${f.charge_code ? ` (CDM ${f.charge_code})` : ""}`),
     summary, previous: prevRows.length,
     diff: diffSummary(diff, job.id),
+    level_counts: eng.levels,
+    prior_levels_from: prior?.from ?? null,
+    part2: eng.part2,
   };
   return { stage: "write", cursor: { seq: -1 }, diff };
 }
@@ -696,6 +728,10 @@ async function stageFinish(ctx: StepCtx): Promise<StageOut> {
     m.ref_vintage = state.ref_vintage;
     m.last_diff = res.diff || null;
     m.current_run_id = job.id;
+    // Level counts (the next engagement compares against them) and the 42 CFR Part 2 result.
+    m.level_counts = res.level_counts || {};
+    m.level_counts_prior_from = res.prior_levels_from ?? null;
+    m.part2 = res.part2 ? { ...res.part2, at: lastRun.at } : { applies: false, redacted: 0, at: lastRun.at };
   }, { total_findings: total });
 
   // History (append-only).

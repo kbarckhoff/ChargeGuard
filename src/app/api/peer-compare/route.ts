@@ -4,8 +4,9 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { normalizeHcpcs, getReference, refNum } from "@/lib/cms-reference";
 import { descMatchScore, confidenceLabel } from "@/lib/peer-match";
 import { isPharmacyLine } from "@/lib/pharmacy";
-import * as XLSX from "xlsx-js-style";
+import { writeWorkbook } from "@/lib/sheet";
 
+export const runtime = "nodejs";
 export const maxDuration = 60;
 
 // Medicare reference rate for a code — the common yardstick charges are
@@ -229,19 +230,14 @@ export async function GET(request: Request) {
     if (format === "xlsx") {
       const header = ["Charge code", "HCPCS", "Description", "Your charge", "Medicare rate", "Your markup (x)", "Peer median charge", "Competitors", "Peer markup (x)", "% of peer median", "Position", "Lines on this code", "Match confidence", "Flag"];
       const aoa = [header, ...rows.map((r) => [r.proc, r.code, r.desc, r.your, r.ref ?? "n/a", r.yourMk ?? "n/a", r.peer, r.n, r.peerMk ?? "n/a", r.pct / 100, r.drug ? "Drug - review vs ASP" : r.position === "below" ? "Below market" : r.position === "above" ? "Above market" : "At market", r.lines, r.conf, (r.drug ? "Drug - units not comparable" : r.ambiguous ? "Ambiguous - confirm coding" : r.dispersed ? `Competitors disagree ${r.spread}x - verify` : r.peerOutlier ? "Peer benchmark off vs Medicare" : r.nearCms ? "Peer ~ Medicare (cost/send-out?)" : r.sampleTier === "single" ? "Single source" : r.sampleTier === "thin" ? "Thin sample (2 peers)" : "Comparable")])];
-      const ws = XLSX.utils.aoa_to_sheet(aoa);
-      ws["!cols"] = [{ wch: 14 }, { wch: 9 }, { wch: 40 }, { wch: 12 }, { wch: 13 }, { wch: 13 }, { wch: 14 }, { wch: 11 }, { wch: 13 }, { wch: 9 }, { wch: 14 }, { wch: 16 }, { wch: 15 }, { wch: 24 }];
-      const HEAD = { fill: { patternType: "solid", fgColor: { rgb: "0F2A47" } }, font: { bold: true, color: { rgb: "FFFFFF" } } };
-      for (let c = 0; c < header.length; c++) { const a = XLSX.utils.encode_cell({ r: 0, c }); if (ws[a]) ws[a].s = HEAD; }
-      for (let i = 0; i < rows.length; i++) {
-        for (const col of [3, 4, 6]) { const a = XLSX.utils.encode_cell({ r: i + 1, c: col }); if (ws[a] && typeof ws[a].v === "number") ws[a].z = "$#,##0"; }
-        const pc = XLSX.utils.encode_cell({ r: i + 1, c: 9 }); if (ws[pc]) ws[pc].z = "0%";
-      }
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Peer Pricing (vs Medicare)");
-      const buf = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+      const bytes = await writeWorkbook([{
+        name: "Peer Pricing (vs Medicare)", header: true, headerFill: "FF0F2A47",
+        cols: [14, 9, 40, 12, 13, 13, 14, 11, 13, 9, 14, 16, 15, 24],
+        formats: { 3: "$#,##0", 4: "$#,##0", 6: "$#,##0", 9: "0%" },
+        rows: aoa as any,
+      }], { title: "Peer Pricing" });
       const date = new Date().toISOString().split("T")[0];
-      return new NextResponse(new Uint8Array(buf), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Peer_Pricing_Comparison_${date}.xlsx"` } });
+      return new NextResponse(new Uint8Array(bytes), { headers: { "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "Content-Disposition": `attachment; filename="Peer_Pricing_Comparison_${date}.xlsx"` } });
     }
 
     // Apply the UI filters (below-market / high-confidence / text search) to the

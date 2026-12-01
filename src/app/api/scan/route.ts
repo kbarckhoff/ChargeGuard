@@ -9,7 +9,9 @@ import { NextResponse } from "next/server";
 import { engagementRequest } from "@/lib/route-helpers";
 import { startScanJob, driveScanJob, runResultOf, publicJob } from "@/lib/scan-jobs";
 
-export const maxDuration = 300;
+// Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   try {

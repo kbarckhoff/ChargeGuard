@@ -1,3 +1,4 @@
+import { engagementPart2, scrubClaimIds } from "@/lib/part2";
 import { splitEventDetail } from "@/lib/engagement-data";
 import { aoaWorkbook } from "@/lib/workbook-builder";
 import { engagementRequest, fail, fileSafe, today, xlsxResponse } from "@/lib/route-helpers";
@@ -18,9 +19,10 @@ export async function GET(request: Request) {
     const { data: us } = await admin.from("users").select("id, full_name, email").in("id", actors);
     for (const u of us || []) names.set(u.id, u.full_name || u.email || "");
   }
+  const p2 = engagementPart2(ctx.audit).applies;   // 42 CFR Part 2: no claim references in the export
   const aoa: (string | null)[][] = [["When", "Action", "Department", "Detail", "By"]];
   for (const e of data || []) {
-    const s = splitEventDetail(e.detail);
+    const s = splitEventDetail(p2 ? scrubClaimIds(e.detail) : e.detail);
     aoa.push([new Date(e.created_at).toLocaleString("en-US", { timeZone: "UTC" }) + " UTC", e.action, s.dept, s.detail, names.get(e.actor) || ""]);
   }
   return xlsxResponse(await aoaWorkbook("History", aoa, [24, 30, 26, 70, 22]), `History_${fileSafe(ctx.audit.hospital_name || "Client")}_${today()}.xlsx`);

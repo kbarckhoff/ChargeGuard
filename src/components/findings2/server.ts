@@ -4,6 +4,7 @@
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
+import { part2SafeAll } from "@/lib/part2";
 import { isMissingColumnError, normalizeTier, type Tier } from "@/lib/greg-model";
 import {
   LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, reportSections,
@@ -15,7 +16,7 @@ export interface AuditCtx {
   db: any;
   userId: string;
   orgId: string;
-  audit: { id: string; org_id: string; status: string | null; tier: Tier; name: string | null; created_at: string; hospital_name: string | null; total_charge_items: number | null };
+  audit: { id: string; org_id: string; status: string | null; tier: Tier; name: string | null; created_at: string; hospital_name: string | null; total_charge_items: number | null; metadata?: Record<string, any> | null };
   locked: boolean;
 }
 
@@ -29,9 +30,9 @@ export async function auditContext(auditId: string | null | undefined): Promise<
   if (!orgId) return { error: "No active client", status: 403 };
   if (!auditId) return { error: "auditId is required", status: 400 };
   let { data: a, error } = await db.from("audits")
-    .select("id, org_id, status, tier, name, created_at, hospital_name, total_charge_items").eq("id", auditId).maybeSingle();
+    .select("id, org_id, status, tier, name, created_at, hospital_name, total_charge_items, metadata").eq("id", auditId).maybeSingle();
   if (error && isMissingColumnError(error)) {
-    ({ data: a } = await db.from("audits").select("id, org_id, status, name, created_at, hospital_name, total_charge_items").eq("id", auditId).maybeSingle());
+    ({ data: a } = await db.from("audits").select("id, org_id, status, name, created_at, hospital_name, total_charge_items, metadata").eq("id", auditId).maybeSingle());
   }
   if (!a || (a as any).org_id !== orgId) return { error: "Engagement not found for this client", status: 404 };
   const audit = { ...(a as any), tier: normalizeTier((a as any).tier) };
@@ -41,8 +42,13 @@ export async function auditContext(auditId: string | null | undefined): Promise<
 /** Every finding for an audit (light columns). `missing` = the Greg-model migration hasn't run. */
 export async function loadAllFindings(db: any, auditId: string): Promise<{ rows: LightFinding[]; missing: boolean; error?: string }> {
   const rows: LightFinding[] = [];
+  let cols = LIGHT_COLS + P2_COL;
   for (let off = 0; ; off += 1000) {
-    const { data, error } = await db.from("findings").select(LIGHT_COLS).eq("audit_id", auditId).order("id").range(off, off + 999);
+    let { data, error } = await db.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999);
+    if (error && isMissingColumnError(error) && cols !== LIGHT_COLS) {
+      cols = LIGHT_COLS;   // part2_redacted not added yet (supabase-wave3-migration.sql)
+      ({ data, error } = await db.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999));
+    }
     if (error) {
       if (isMissingColumnError(error)) return { rows: [], missing: true };
       return { rows: [], missing: false, error: error.message };
@@ -51,7 +57,22 @@ export async function loadAllFindings(db: any, auditId: string): Promise<{ rows:
     rows.push(...(data as LightFinding[]));
     if (data.length < 1000) break;
   }
-  return { rows, missing: false };
+  return { rows: part2SafeAll(rows), missing: false };
+}
+
+const P2_COL = ", part2_redacted";
+/**
+ * Full finding rows by id with 42 CFR Part 2 applied (claim references removed on
+ * flagged findings). Falls back to the select without part2_redacted when the
+ * column is missing.
+ */
+export async function selectFindingsPart2Safe(db: any, cols: string, where: (q: any) => any): Promise<{ data: any[]; error: any }> {
+  let r = await where(db.from("findings").select(cols + P2_COL + ", source_lines"));
+  if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols + ", source_lines"));
+  if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols));
+  if (r.error) return { data: [], error: r.error };
+  const rows = part2SafeAll((r.data || []) as any[]).map((f: any) => { const { source_lines: _sl, ...rest } = f; return rest; });
+  return { data: rows, error: null };
 }
 
 /**

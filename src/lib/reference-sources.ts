@@ -32,7 +32,7 @@ export const REFERENCE_SOURCES: ReferenceSource[] = [
     vintage: "2026 April", effective: "2026-04-01" },
   { key: "mpfs", name: "Physician Fee Schedule (RVU)", abbr: "MPFS", cadence: "quarterly", free: true,
     cmsUrl: "https://www.cms.gov/medicare/payment/fee-schedules/physician/pfs-relative-value-files",
-    vintage: "Jul 2026", effective: "2026-07-01", note: "National rates; locality adjustment not yet applied." },
+    vintage: "Jul 2026", effective: "2026-07-01", note: "RVU components, conversion factor and national rates from the PPRRVU file; the GPCI file in the same zip loads the locality table." },
   { key: "clfs", name: "Clinical Lab Fee Schedule", abbr: "CLFS", cadence: "annual", free: true,
     cmsUrl: "https://www.cms.gov/medicare/payment/fee-schedules/clinical-laboratory-fee-schedule/clinical-laboratory-fee-schedule-files",
     vintage: "2026 Q2", effective: "2026-04-01" },

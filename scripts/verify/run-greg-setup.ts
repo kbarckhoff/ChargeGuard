@@ -15,7 +15,13 @@ const check = (name: string, cond: boolean, got?: any) => { cond ? (pass++, cons
 
 console.log("\n(1) Questions");
 check("30 questions, ids q1..q30", SETUP_QUESTIONS.length === 30 && SETUP_QUESTIONS.every((q, i) => q.id === `q${i + 1}`));
-check("Rapid asks 8", questionsForTier("rapid").length === 8, questionsForTier("rapid").map((q) => q.id));
+{
+  // Rapid asks 9: facility basics (q1-q3), profile (q16), 42 CFR Part 2 (q17), ED levels (q18), and the
+  // charge-capture companions Rapid runs on the claims extract (q24, q25, q28).
+  const ids = questionsForTier("rapid").map((q) => q.id);
+  check("Rapid asks 9", ids.length === 9 && JSON.stringify(ids) === JSON.stringify(["q1", "q2", "q3", "q16", "q17", "q18", "q24", "q25", "q28"]), ids);
+  check("Rapid asks the Part 2 privacy gate (q17) and ED levels (q18)", ids.includes("q17") && ids.includes("q18"));
+}
 check("Full asks 30", questionsForTier("full").length === 30);
 
 console.log("\n(2) Tier scoping");
@@ -45,11 +51,18 @@ console.log("\n(3) Setup-fact gates");
 {
   const none = blockedRulesFor({}, "full");
   const refs = none.map((b) => b.rule).sort();
-  check("full, nothing answered: CC-2, CC-3, CC-4, CC-5, CC-6, #31 blocked", JSON.stringify(refs) === JSON.stringify(["#31", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6"].sort()), refs);
-  check("rules not in the engine (#26, QW, X1) never block", !refs.includes("#26") && !refs.includes("X1") && !refs.includes("#1 QW"));
+  const FULL_GATES = ["#12/#18", "#31", "CC-2", "CC-3", "CC-4", "CC-5", "CC-6", "Drug basis", "Locality", "X1", "X2", "X3", "X4"].sort();
+  check("full, nothing answered: every gate with engine rules is blocked (locality, drug basis, formulary, X1-X4, CC-2 to CC-6, #31)", JSON.stringify(refs) === JSON.stringify(FULL_GATES), refs);
+  check("each full-tier block names its question and the question's owner", none.every((b) => /^q\d+$/.test(b.question_id) && SETUP_QUESTIONS.find((q) => q.id === b.question_id)?.owner === b.owner && b.engine_ids.length > 0));
+  check("Locality waits on q1, Drug basis on q4, X1 on q18", none.find((b) => b.rule === "Locality")?.question_id === "q1" && none.find((b) => b.rule === "Drug basis")?.question_id === "q4" && none.find((b) => b.rule === "X1")?.question_id === "q18");
+  const notBuilt = SETUP_GATES.filter((g) => !g.engineIds.length).map((g) => g.rule);
+  check("gates with no engine rules (#26, #24, #45, #1 QW, cost-center routing) never block", notBuilt.length === 5 && notBuilt.every((g) => !refs.includes(g)), notBuilt);
   const r = blockedRulesFor({}, "rapid", (id) => engineRuleRunsInTier(id, "rapid"));
   const rr = r.map((b) => b.rule).sort();
-  check("rapid, nothing answered: only rapid-asked gates (CC-2, CC-5, CC-6)", JSON.stringify(rr) === JSON.stringify(["CC-2", "CC-5", "CC-6"]), rr);
+  check("rapid, nothing answered: only rapid-asked gates whose rules run in Rapid (CC-2, CC-5, CC-6, X1)", JSON.stringify(rr) === JSON.stringify(["CC-2", "CC-5", "CC-6", "X1"]), rr);
+  const rapidAsked = new Set(questionsForTier("rapid").map((q) => q.id));
+  check("rapid blocks only wait on questions Rapid asks", r.every((b) => rapidAsked.has(b.question_id)), r.map((b) => b.question_id));
+  check("rapid: Locality (q1 asked) does not block, its fee-schedule rules are not in Rapid", !rr.includes("Locality"));
   const some = blockedRulesFor({ q24: "Billed separately (037x and 071x)", q25: "Charged separately", q26: "Both" }, "full").map((b) => b.rule);
   check("q24 answered unblocks CC-2", !some.includes("CC-2"), some);
   check("CC-6 still blocked until q27 is answered", some.includes("CC-6"), some);

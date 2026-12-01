@@ -2,6 +2,9 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { PRODUCT } from "@/lib/product";
 import { AdminAnalysts, type AnalystRow } from "@/components/engagement/AdminAnalysts";
 
+// Reads the database on every request (never prerendered at build time).
+export const dynamic = "force-dynamic";
+
 // Admin: the people who can work in Converge (CDM analysts). Hospitals never
 // get logins; clients are added and managed on Portfolio. Owner-only (layout).
 // The old Hospitals tab is gone from the UI; /admin/[id] stays in the repo.

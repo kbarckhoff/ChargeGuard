@@ -148,6 +148,13 @@ export interface BlockedRule {
 /** Owner shown on a block that waits on reference data the platform loads. */
 export const REFERENCE_DATA_OWNER = "Platform admin (reference data)";
 
+/** The reference file a reference-data block waits on (a block with no setup question). */
+export function referenceNeedFor(rule: string): string {
+  if (rule === "Locality") return "CMS GPCI and MPFS RVU files";
+  if (rule === "X3") return "APC assignment reference";
+  return `${rule} reference`;
+}
+
 // ── Facts read by the engine ────────────────────────────────
 const YES_RE = /^\s*(yes|y|true)\b/i;
 const NO_RE = /^\s*(no|n|false|none)\b|\bnot\b/i;

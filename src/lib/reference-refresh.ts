@@ -58,7 +58,7 @@ const MIN_ROWS: Record<string, number> = {
 const OWNED_COLUMNS: Record<string, (keyof ParsedRow)[]> = {
   addendum_b: ["si", "short_desc"],
   addendum_a: ["apc_payment"],
-  mpfs: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],
+  mpfs: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],   // loaded by rvu-loader.ts (also the RVU components + cms_gpci)
   clfs: ["clfs"],
   asp: ["asp", "dosage"],
   hcpcs: ["retired", "short_desc"],
@@ -356,9 +356,33 @@ async function recordFailure(key: string, error: string) {
   } catch { /* metadata table may not exist yet — swallow */ }
 }
 
+/**
+ * MPFS: the CMS RVU zip feeds the RVU components, conversion factor and national
+ * amounts (cms_reference) AND the GPCI table (cms_gpci) in one download.
+ */
+export async function refreshMpfsAndGpci(s: SourceStatus, o: { url?: string | null } = {}): Promise<RefreshOutcome> {
+  try {
+    const { downloadCurrentRvuZip, loadRvuZip } = await import("./rvu-loader");
+    const { buf, url } = await downloadCurrentRvuZip({ url: o.url ?? null });
+    const r = await loadRvuZip(admin(), buf, { sourceUrl: url });
+    if (r.mpfs.status !== "loaded") {
+      const msg = `RVU file not loaded: ${(r.mpfs.problems || []).join("; ")}`;
+      return { key: s.key, status: "failed", error: msg, cmsUrl: url };
+    }
+    const gp = r.gpci.status === "loaded" ? `GPCI ${r.gpci.year}: ${r.gpci.rows} localities` : `GPCI not loaded: ${(r.gpci.problems || []).join("; ")}`;
+    return { key: s.key, status: "refreshed", rows: r.mpfs.rows, vintage: `${r.release || "RVU"} (CF ${r.mpfs.convFactor}; ${gp})`, cmsUrl: url };
+  } catch (e: any) {
+    const msg = e?.message || String(e);
+    await recordFailure(s.key, msg);
+    return { key: s.key, status: "failed", error: msg };
+  }
+}
+
 export async function refreshSource(s: SourceStatus): Promise<RefreshOutcome> {
   // NCCI PTP writes code-pairs to its own table, not cms_reference.
   if (s.key === "ncci_ptp") return refreshNcciPtpTable(s);
+  // The RVU zip loads cms_reference (MPFS) and cms_gpci together.
+  if (s.key === "mpfs") return refreshMpfsAndGpci(s);
   const refresher = REFRESHERS[s.key];
   if (!refresher) return { key: s.key, status: "parser_pending", cmsUrl: s.cmsUrl };
   try {

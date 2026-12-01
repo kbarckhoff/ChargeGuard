@@ -187,7 +187,7 @@ const rowsOfEngine = (out: ReturnType<typeof runEngine>) => out.findings.map((f)
   exclude_reason: f.exclude_reason, exclude_note: f.exclude_note, gross_scope: f.gross_scope, net_realizable: f.net_realizable, confidence: f.confidence, cadence: f.cadence,
   line_tied: f.line_tied, basis: f.basis, client_issue: f.client_issue, client_change: f.client_change, question: f.question ?? null, question_level: f.question_level ?? null,
   suggested_answerer: f.suggested_answerer ?? null, answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
-  source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage,
+  source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage, part2_redacted: f.part2_redacted,
 })).sort();
 const rowsOfDb = (db: FakeDb) => db.tables.findings.map(proj).sort();
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -271,6 +271,39 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
     check("every finding stores the vintages pinned at job start", F.every((f) => canonicalJson(f.ref_vintage) === canonicalJson(pinned)) && pinned.addendum_b === "2026 October");
     check("engagement metadata holds the pinned vintages", canonicalJson(db.tables.audits[0].metadata.ref_vintage) === canonicalJson(job1.config.state.ref_vintage));
     check("last_run on the engagement points at the job", db.tables.audits[0].metadata.last_run?.job_id === chunked.jobId && db.tables.audits[0].total_findings === F.length);
+    // Wave 3: level counts and the 42 CFR Part 2 result are kept on the engagement.
+    const md = db.tables.audits[0].metadata;
+    check("audits.metadata.level_counts = the engine's level counts", canonicalJson(md.level_counts) === canonicalJson(single.levels) && Object.keys(md.level_counts || {}).length > 0, md.level_counts);
+    check("audits.metadata.part2 = the engine's Part 2 result", md.part2?.applies === single.part2.applies && md.part2?.redacted === single.part2.redacted && !!md.part2?.at, md.part2);
+    check("every saved finding carries part2_redacted", F.every((f) => typeof f.part2_redacted === "boolean") && F.filter((f) => f.part2_redacted).length === single.part2.redacted);
+    // The next engagement compares its levels against these counts (carried_from wins).
+    {
+      const PRIOR = "00000000-0000-4000-8000-0000000000a0";
+      const prior: Record<string, Record<string, number>> = JSON.parse(JSON.stringify(single.levels));
+      for (const k of Object.keys(prior)) for (const c of Object.keys(prior[k])) prior[k][c] = prior[k][c] * 3 + 7;   // a different mix
+      const db4 = new FakeDb(TABLES); seed(db4, golden, "full");
+      db4.tables.audits[0].metadata.carried_from = PRIOR;
+      db4.tables.audits[0].created_at = "2026-11-01T00:00:00Z";
+      db4.tables.audits.push({ id: PRIOR, org_id: ORG, status: "completed", tier: "full", created_at: "2026-08-01T00:00:00Z", metadata: { level_counts: prior } });
+      const st4 = await captureEngagementState(db4, { auditId: AUDIT, orgId: ORG });
+      const withPrior = runEngine(await inputsFromDb(db4), { ...engineOptionsFrom(st4), priorLevels: prior });
+      const r4 = await runJob(db4, ONE_STEP);
+      const j4 = (await getJob(db4, r4.jobId))!;
+      check("prior engagement's level counts passed to the engine (carried_from)", r4.done && j4.progress.result?.prior_levels_from === PRIOR && db4.tables.audits[0].metadata.level_counts_prior_from === PRIOR, j4.progress.result?.prior_levels_from);
+      check("job with prior levels == single pass with the same prior levels", sameSet(rowsOfEngine(withPrior), rowsOfDb(db4)), firstDiff(rowsOfEngine(withPrior), rowsOfDb(db4)));
+      check("prior levels change the level findings (the comparison is live)", canonicalJson(withPrior.findings.filter((f) => /^X\d/.test(f.rule_id)).map((f) => f.result.description)) !== canonicalJson(single.findings.filter((f) => /^X\d/.test(f.rule_id)).map((f) => f.result.description)));
+      // Without carried_from: the most recent earlier engagement with counts; later ones are ignored.
+      const db5 = new FakeDb(TABLES); seed(db5, golden, "full");
+      db5.tables.audits[0].created_at = "2026-11-01T00:00:00Z";
+      db5.tables.audits.push({ id: PRIOR, org_id: ORG, created_at: "2026-08-01T00:00:00Z", metadata: { level_counts: prior } });
+      db5.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000a9", org_id: ORG, created_at: "2026-12-01T00:00:00Z", metadata: { level_counts: prior } });
+      db5.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000a8", org_id: "other-org", created_at: "2026-10-01T00:00:00Z", metadata: { level_counts: prior } });
+      const r5 = await runJob(db5, ONE_STEP);
+      check("no carried_from: newest earlier engagement of the same client", (await getJob(db5, r5.jobId))!.progress.result?.prior_levels_from === PRIOR);
+      const db6 = new FakeDb(TABLES); seed(db6, golden, "full");
+      const r6 = await runJob(db6, ONE_STEP);
+      check("first engagement: no prior levels", (await getJob(db6, r6.jobId))!.progress.result?.prior_levels_from === null && sameSet(rowsOfDb(db6), a));
+    }
     // Rule library source wins over the default authority
     const db3 = new FakeDb(TABLES); seed(db3, golden, "full");
     db3.tables.rule_sources = [{ rule_id: "NCCI.mue", status: "validated", source: "CMS NCCI MUE file", version_checked: "2026 Q4" }];

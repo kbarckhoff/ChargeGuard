@@ -3,9 +3,11 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { engagementRequest, fail } from "@/lib/route-helpers";
 import { getJob, stepScanJob, publicJob, runResultOf, defaultScanConfig } from "@/lib/scan-jobs";
 
-// Long enough for one stage unit on a hospital-sized file; each step stops
-// starting new work after SCAN_STEP_BUDGET_MS (default 40 s).
-export const maxDuration = 300;
+// Each step stops starting new work after min(SCAN_STEP_BUDGET_MS, maxDuration - 25 s);
+// the Run step calls it again until the job is done.
+// Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
+export const runtime = "nodejs";
+export const maxDuration = 60;
 
 // POST /api/scan-jobs/<jobId>/step   do one request's worth of the job and report progress
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -15,7 +17,8 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
     if (!job) return fail("Run not found", 404);
     const r = await engagementRequest(job.audit_id);
     if (!r.ok) return r.res;
-    const budget = Math.min(defaultScanConfig().budgetMs, (maxDuration - 60) * 1000);
+    // Stop starting new work early enough that the slowest unit still ends inside the limit.
+    const budget = Math.max(5_000, Math.min(defaultScanConfig().budgetMs, (maxDuration - 25) * 1000));
     const out = await stepScanJob(r.admin, id, { budgetMs: budget });
     return NextResponse.json({
       job: publicJob(out.job), busy: !!out.busy, done: out.done, failed: out.failed,

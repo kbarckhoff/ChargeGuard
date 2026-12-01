@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isMissingColumnError } from "@/lib/greg-model";
-import { auditContext } from "@/components/findings2/server";
+import { auditContext, selectFindingsPart2Safe } from "@/components/findings2/server";
+import { engagementPart2, scrubClaimIds } from "@/lib/part2";
 import { editMetaFor } from "@/components/findings2/multi-analyst";
 import { FULL_COLS, STATUS_LABEL, lineTag, normStatus, stripTags, type FullFinding } from "@/components/findings2/lib";
 
@@ -24,7 +25,8 @@ export async function POST(request: Request) {
     const { data: item } = await db.from("charge_items").select("*").eq("id", id).eq("audit_id", audit.id).maybeSingle();
     if (!item) return NextResponse.json({ error: "Line not found in this engagement" }, { status: 404 });
 
-    const { data: fData, error: fErr } = await db.from("findings").select(FULL_COLS).eq("audit_id", audit.id).eq("charge_item_id", id);
+    // 42 CFR Part 2: flagged findings come back without claim references.
+    const { data: fData, error: fErr } = await selectFindingsPart2Safe(db, FULL_COLS, (qb) => qb.eq("audit_id", audit.id).eq("charge_item_id", id));
     if (fErr) {
       if (isMissingColumnError(fErr)) return NextResponse.json({ migrationMissing: true });
       return NextResponse.json({ error: fErr.message }, { status: 500 });
@@ -42,6 +44,8 @@ export async function POST(request: Request) {
       }
     }
 
+    // 42 CFR Part 2 on this engagement: no claim references in the activity or earlier analyses.
+    const p2 = engagementPart2(audit).applies;
     // Activity: logged events for this line, then what the finding fields say.
     const activity: Act[] = [];
     const notes: Act[] = [];
@@ -55,7 +59,7 @@ export async function POST(request: Request) {
         for (const u of (us || []) as any[]) names.set(u.id, u.full_name || u.email);
       }
       for (const e of (data || []) as any[]) {
-        const row: Act = { at: e.created_at, what: e.action === "note" ? "Note" : e.action, detail: stripTags(e.detail), who: names.get(e.actor) || null };
+        const row: Act = { at: e.created_at, what: e.action === "note" ? "Note" : e.action, detail: p2 ? scrubClaimIds(stripTags(e.detail)) : stripTags(e.detail), who: names.get(e.actor) || null };
         activity.push(row);
         if (e.action === "note") notes.push(row);
       }
@@ -88,7 +92,7 @@ export async function POST(request: Request) {
             if (error) ({ data: pf } = await db.from("findings").select("audit_id, title, created_at").in("charge_item_id", lineIds).limit(100));
             earlier.rows = ((pf || []) as any[]).map((p) => ({
               at: p.created_at, engagement: String(nameOf.get(p.audit_id) || "Earlier engagement"),
-              what: `Flagged: ${p.title || "Finding"}`, status: p.client_status ? STATUS_LABEL[normStatus(p.client_status)] : "",
+              what: `Flagged: ${p2 ? scrubClaimIds(p.title || "Finding") : p.title || "Finding"}`, status: p.client_status ? STATUS_LABEL[normStatus(p.client_status)] : "",
             })).sort((a, c) => String(c.at || "").localeCompare(String(a.at || "")));
           }
         }

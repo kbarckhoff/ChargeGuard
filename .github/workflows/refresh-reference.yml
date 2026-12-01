@@ -29,14 +29,16 @@ jobs:
         with:
           node-version: "22"
       - name: Install deps
-        run: npm install @supabase/supabase-js adm-zip xlsx --no-save
+        # scripts/lib/sheet.mjs reads spreadsheets with exceljs (the xlsx package is no longer used).
+        run: npm ci
       - name: Refresh reference data
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           ONLY: ${{ github.event.inputs.only }}
           FORCE: ${{ github.event.inputs.force }}
-        run: node scripts/refresh-reference.mjs
+        # The MPFS source imports src/lib/cms-rvu.ts (RVU + GPCI parsers shared with the app).
+        run: node --experimental-strip-types scripts/refresh-reference.mjs
       - name: Refresh NCCI (PTP + MUE)
         # NCCI PTP is ~1.7M pairs, so give Node extra heap. Runs every quarter
         # with the fee schedules; a failure here still leaves the last good data.

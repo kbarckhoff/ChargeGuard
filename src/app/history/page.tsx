@@ -1,3 +1,4 @@
+import { engagementPart2, scrubClaimIds } from "@/lib/part2";
 import { PageHead } from "@/components/layout/PageHead";
 import { MigrationNote, NoEngagement } from "@/components/engagement/common";
 import { DownloadButton } from "@/components/engagement/DownloadButton";
@@ -23,6 +24,7 @@ export default async function HistoryPage({ searchParams }: { searchParams: Prom
   const { data, error } = await admin.from("engagement_events").select("id, created_at, action, detail, actor")
     .eq("audit_id", ctx.audit.id).order("created_at", { ascending: false }).limit(1000);
   const rows = data || [];
+  const p2 = engagementPart2(ctx.audit).applies;   // 42 CFR Part 2: no claim references in the history
   const head = diffHeadline((await latestDiffFor(admin, ctx.audit.id).catch(() => null))?.diff);
   const actors = [...new Set(rows.map((e: any) => e.actor).filter(Boolean))] as string[];
   const names = new Map<string, string>();
@@ -48,7 +50,7 @@ export default async function HistoryPage({ searchParams }: { searchParams: Prom
             <thead><tr><th className={TH}>When (UTC)</th><th className={TH}>Action</th><th className={TH}>Department</th><th className={TH}>Detail</th><th className={TH}>By</th></tr></thead>
             <tbody>
               {rows.map((e: any) => {
-                const s = splitEventDetail(e.detail);
+                const s = splitEventDetail(p2 ? scrubClaimIds(e.detail) : e.detail);
                 return (
                   <tr key={e.id}>
                     <td className={`${TD} tabular-nums whitespace-nowrap`}>{when(e.created_at)}</td>
