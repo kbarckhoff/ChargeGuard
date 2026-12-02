@@ -320,8 +320,19 @@ export const CC10_FAMILIES: FollowOnFamily[] = [
     rec: "Sample the cases with no cast or splint line: confirm what was applied and add the supply charge. The first cast application is included in the fracture-care code; the supplies are not." },
 ];
 
-export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm); const groups = groupClaims(claims); const out: ConvergeRuleResult[] = [];
+/** Follow-on counts carried on a CC-10 result (payload.cc10), used to compare with a baseline rate. */
+export interface FollowOnCount { fam: string; n: number; hit: number; rate: number; floor: number }
+
+/**
+ * CC-10. Without `opts.all` it reports a family only when its follow-on rate is
+ * below the provisional floor (rule-level use and tests). With `opts.all` (the
+ * scan) it reports every family with enough claims and carries the counts on
+ * payload.cc10; the engine then compares each rate with the facility's
+ * baseline and holds the rule as "baseline needed" when there is none. A
+ * CC-10 finding is a rate gap to review, never a case-level error.
+ */
+export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], opts: { all?: boolean } = {}): (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] {
+  const idx = cdmIndex(cdm); const groups = groupClaims(claims); const out: (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] = [];
   for (const fam of CC10_FAMILIES) {
     let n = 0, hit = 0; const freq = new Map<string, number>();
     for (const g of groups) {
@@ -329,7 +340,7 @@ export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[]): C
       n++; freq.set(t, (freq.get(t) || 0) + 1); if (fam.expected(g)) hit++;
     }
     if (n < RATE_MIN_CLAIMS) continue;
-    const rate = hit / n; if (rate >= fam.floor) continue;
+    const rate = hit / n; if (!opts.all && rate >= fam.floor) continue;
     const line = rateAnchor(idx, freq); if (!line) continue;
     out.push({
       rule_id: `CC10.${fam.id}`, charge_item_id: line.id,
@@ -337,9 +348,30 @@ export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[]): C
       description: `${hit} of ${n} claims (${Math.round(rate * 100)}%) with a ${fam.label} also carried ${fam.expectedLabel}. That is below the provisional review threshold of ${Math.round(fam.floor * 100)}%, leaving ${n - hit} claim(s) to sample. Not every case sends a specimen or uses guidance, so this is a rate to review, not a per-claim error.`,
       severity: n >= 20 ? "medium" : "low", category: "Charge Capture — Procedure Follow-On (Rate)",
       recommendation: fam.rec,
+      ...(opts.all ? { payload: { cc10: { fam: fam.id, n, hit, rate, floor: fam.floor } } } : {}),
     });
   }
   return out;
+}
+
+/** Follow-on baseline: pooled rates from the facility's own earlier periods (or loaded peer data). */
+export interface FollowOnBaseline { source: string; periods: number; rates: Record<string, { n: number; hit: number }> }
+/** Baseline needs at least this many earlier periods with counts for a family. */
+export const FOLLOW_ON_MIN_PERIODS = 2;
+
+/** Pool follow-on counts from earlier engagements (newest first); null when fewer than FOLLOW_ON_MIN_PERIODS have counts. */
+export function followOnBaselineFrom(periods: Record<string, { n: number; hit: number }>[], source = "the facility's own earlier periods"): FollowOnBaseline | null {
+  const usable = periods.filter((p) => p && typeof p === "object" && Object.keys(p).length > 0);
+  if (usable.length < FOLLOW_ON_MIN_PERIODS) return null;
+  const rates: Record<string, { n: number; hit: number }> = {};
+  const seen: Record<string, number> = {};
+  for (const p of usable) for (const [fam, c] of Object.entries(p)) {
+    if (!(Number(c?.n) > 0)) continue;
+    const r = rates[fam] || (rates[fam] = { n: 0, hit: 0 });
+    r.n += Number(c.n); r.hit += Number(c.hit) || 0; seen[fam] = (seen[fam] || 0) + 1;
+  }
+  for (const fam of Object.keys(rates)) if ((seen[fam] || 0) < FOLLOW_ON_MIN_PERIODS) delete rates[fam];
+  return Object.keys(rates).length ? { source, periods: usable.length, rates } : null;
 }
 
 // ── CC-11 · Administration family consistency (Rapid) ──

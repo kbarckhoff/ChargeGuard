@@ -46,6 +46,7 @@ import {
   type EngineInputs, type EngineFinding, type ScanResult, type FamilyStage,
 } from "./scan-engine";
 import type { PriorLevels } from "./level-distribution";
+import { followOnBaselineFrom, type FollowOnBaseline } from "./converge-rules";
 import {
   captureEngagementState, readRefVintage, vintageChanges, compactVintage, recordSnapshot,
   type EngagementState, type InputTable,
@@ -93,9 +94,12 @@ export const STAGE_LABEL: Record<ScanStage, string> = {
 const STAGE_WEIGHT: Record<string, number> = { load: 30, cdm_rules: 15, claims_rules: 20, fields: 5, write: 22, swap: 6, finish: 2 };
 
 /** Where each input table goes, and the columns the rules read. */
-export const SOURCES: { table: InputTable; cols: string; required?: boolean }[] = [
-  { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true },
-  { table: "charge_usage", cols: "id, charge_code, units, gross, modifier" },
+// `opt` columns come from later migrations; when they are not there yet the table is read without them.
+//   charge_items.coding_method   supabase-greg-answers-migration.sql (Soft-coded / Hard-coded from the workbooks)
+//   charge_usage.medicare, ...   supabase-ru-migration.sql (Medicare share for lab below CLFS, L3.low)
+export const SOURCES: { table: InputTable; cols: string; required?: boolean; opt?: string }[] = [
+  { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true, opt: "coding_method" },
+  { table: "charge_usage", cols: "id, charge_code, units, gross, modifier", opt: "medicare, mc_adv, mc_ma" },
   { table: "charge_formulary", cols: "id, charge_code, status, ndc, drug_name, pkg_amt, pkg_unit" },
   { table: "claim_lines", cols: "id, claim_id, rev_code, hcpcs, mod1, mod2, mod3, mod4, units, line_charge, service_date, dx_primary" },
   // service_date and place_of_service feed the date- and setting-based rules (CC-9 room and board,
@@ -391,7 +395,8 @@ async function stageLoad(ctx: StepCtx): Promise<StageOut> {
   };
   while (t < srcs.length) {
     const s = srcs[t];
-    const { data, error } = await readPage(db, s.table, s.cols, job.audit_id, last, cfg.pageRows);
+    let { data, error } = await readPage(db, s.table, s.opt ? `${s.cols}, ${s.opt}` : s.cols, job.audit_id, last, cfg.pageRows);
+    if (error && s.opt && isMissingColumnError(error)) ({ data, error } = await readPage(db, s.table, s.cols, job.audit_id, last, cfg.pageRows));
     if (error) {
       if (s.required) throw new Error(`could not read ${s.table} (${error.message})`);
       // An optional side file whose table is not there yet counts as not loaded.
@@ -555,12 +560,21 @@ export function libraryLookups(state: EngagementState) {
     return !!ref && st.get(ref) === "validated";
   } : null;
   const authorityFor = (id: string) => src.get(id) ?? (() => { const ref = gregRefFor(id, null); return ref ? src.get(ref) ?? null : null; })();
-  return { validatedFor, authorityFor };
+  // Per-rule confidence / cadence overrides (rule_sources.confidence, .cadence): exact engine id first, then its register ref.
+  const metaRows = new Map(rows.filter((x) => x.confidence || x.cadence).map((x) => [x.rule_id, { confidence: x.confidence ?? null, cadence: x.cadence ?? null }]));
+  const ruleMeta = metaRows.size ? (id: string) => {
+    const own = metaRows.get(id);
+    const ref = gregRefFor(id, null);
+    const viaRef = ref ? metaRows.get(ref) : undefined;
+    if (!own && !viaRef) return null;
+    return { confidence: own?.confidence || viaRef?.confidence || null, cadence: own?.cadence || viaRef?.cadence || null };
+  } : null;
+  return { validatedFor, authorityFor, ruleMeta };
 }
 
 /** Engine options from the pinned engagement state (shared by the job and the harness). */
 export function engineOptionsFrom(state: EngagementState) {
-  const { validatedFor, authorityFor } = libraryLookups(state);
+  const { validatedFor, authorityFor, ruleMeta } = libraryLookups(state);
   const rd = state.audit.review_date ? new Date(state.audit.review_date) : null;
   return {
     tier: normalizeTier(state.audit.tier),
@@ -574,6 +588,7 @@ export function engineOptionsFrom(state: EngagementState) {
     rates: state.realization_rates.overrides as any,
     validatedFor,
     authorityFor,
+    ruleMeta,
     refVintage: compactVintage(state.ref_vintage),
   };
 }
@@ -604,7 +619,32 @@ export function findingRow(f: EngineFinding, ctx: { jobId: string; auditId: stri
     answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
     source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage,
     part2_redacted: !!f.part2_redacted,
+    // supabase-greg-answers-migration.sql; stripped on write when the columns are not there yet (stageWrite).
+    value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null,
   };
+}
+
+/** findings columns added by supabase-greg-answers-migration.sql (optional on write). */
+export const GREG_ANSWERS_FINDING_COLS = ["value_note", "secondary_dept"] as const;
+
+/**
+ * CC-10 baseline from the client's earlier engagements (audits.metadata.follow_on_counts),
+ * pooled when at least two earlier periods have counts. Null = baseline needed.
+ */
+export async function followOnBaselineFor(db: any, auditId: string, orgId: string): Promise<FollowOnBaseline | null> {
+  try {
+    const { data: me } = await db.from("audits").select("id, created_at").eq("id", auditId).maybeSingle();
+    const myAt = String((me as any)?.created_at || "");
+    const { data, error } = await db.from("audits").select("id, metadata, created_at").eq("org_id", orgId).neq("id", auditId).order("created_at", { ascending: false }).limit(50);
+    if (error) return null;
+    const periods: Record<string, { n: number; hit: number }>[] = [];
+    for (const a of (data as any[]) || []) {
+      if (myAt && a.created_at && String(a.created_at) > myAt) continue;
+      const c = a?.metadata?.follow_on_counts;
+      if (c && typeof c === "object" && Object.keys(c).length) periods.push(c);
+    }
+    return followOnBaselineFrom(periods);
+  } catch (e: any) { console.warn("[scan-job] follow-on baseline not read:", e?.message || e); return null; }
 }
 
 /**
@@ -646,7 +686,8 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
     const { data, error } = await db.from("gl_departments").select("gl_number, department_name, charge_prefix, cost_center").eq("audit_id", job.audit_id).limit(5000);
     if (!error) glDepartments = (data as any[]) || [];
   } catch { /* table not there: default routing */ }
-  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments });
+  const followOnBaseline = await followOnBaselineFor(db, job.audit_id, job.org_id);
+  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments, followOnBaseline });
 
   // Legacy department ids (owner_department_id) are still filled for the older pages.
   let deptFor: (category: string, chargeItemId: string | null) => string | null = () => null;
@@ -676,6 +717,7 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
     summary, previous: prevRows.length,
     diff: diffSummary(diff, job.id),
     level_counts: eng.levels,
+    follow_on_counts: eng.followOn,
     prior_levels_from: prior?.from ?? null,
     part2: eng.part2,
   };
@@ -694,7 +736,14 @@ async function stageWrite(ctx: StepCtx): Promise<StageOut> {
     const rows = unpack(c.payload);
     for (let i = 0; i < rows.length; i += cfg.insertBatch) {
       // Upsert on the id generated in the fields stage: a retried step does not duplicate rows.
-      const { error: insErr } = await db.from("findings").upsert(rows.slice(i, i + cfg.insertBatch), { onConflict: "id", ignoreDuplicates: true });
+      let batch = rows.slice(i, i + cfg.insertBatch);
+      let { error: insErr } = await db.from("findings").upsert(batch, { onConflict: "id", ignoreDuplicates: true });
+      if (insErr && isMissingColumnError(insErr)) {
+        // supabase-greg-answers-migration.sql not run yet: save without its columns.
+        batch = batch.map((r: any) => { const o = { ...r }; for (const c of GREG_ANSWERS_FINDING_COLS) delete o[c]; return o; });
+        ({ error: insErr } = await db.from("findings").upsert(batch, { onConflict: "id", ignoreDuplicates: true }));
+        if (!insErr) ctx.progress.warnings = [...new Set([...(ctx.progress.warnings || []), "Run supabase-greg-answers-migration.sql: the not-valued reasons and the HIM secondary owner were not saved"])];
+      }
       if (insErr) throw new Error(`batch ${Math.floor(i / cfg.insertBatch) + 1} of chunk ${Number(c.seq) + 1} did not save (${insErr.message})`);
     }
     seq = Number(c.seq);
@@ -743,6 +792,8 @@ async function stageFinish(ctx: StepCtx): Promise<StageOut> {
     m.current_run_id = job.id;
     // Level counts (the next engagement compares against them) and the 42 CFR Part 2 result.
     m.level_counts = res.level_counts || {};
+    // CC-10 follow-on counts: two or more earlier periods make the baseline for the next engagement.
+    m.follow_on_counts = res.follow_on_counts || {};
     m.level_counts_prior_from = res.prior_levels_from ?? null;
     m.part2 = res.part2 ? { ...res.part2, at: lastRun.at } : { applies: false, redacted: 0, at: lastRun.at };
   }, { total_findings: total });

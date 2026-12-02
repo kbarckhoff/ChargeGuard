@@ -20,7 +20,7 @@
 // (financial_impact); other findings count their net only when level is $ and
 // net > 0, recurring and one-time kept apart.
 
-import { NOT_TIED, reportTabFor } from "../greg-model";
+import { NOT_TIED, reportTabFor, REALIZATION_LABELS, DEFAULT_REALIZATION_RATES, type RealizationKey } from "../greg-model";
 import { isClientFacing, PHASES, type Opportunity } from "../opportunity";
 import { ExcelJS, applyProps, toBytes } from "../sheet";
 
@@ -126,6 +126,10 @@ export interface InternalReportArgs {
   openItems: { rule: string; what: string; question_id: string; owner: string }[];
   grossReviewed: number;
   references?: Record<string, string | null>;
+  /** The client's realization rates (organizations.settings.realization_rates); defaults when absent. */
+  rates?: Record<string, number> | null;
+  /** Per-engagement phase overrides by rule family (audits.metadata.phase_overrides). */
+  phaseOverrides?: Record<string, number> | null;
 }
 
 export async function buildInternalReport(a: InternalReportArgs): Promise<{ buffer: Buffer; recon: IrReconciliation; sheets: string[] }> {
@@ -228,10 +232,30 @@ export async function buildInternalReport(a: InternalReportArgs): Promise<{ buff
   kv("Open (blocked) items", [a.openItems.length]);
   r++;
 
+  section("Realization rates (placeholders until confirmed; the client can change them on Start Here)");
+  hdr(exec, r, ["Finding type", "Rate", "Source"]); r++;
+  for (const k of Object.keys(REALIZATION_LABELS) as RealizationKey[]) {
+    const own = a.rates && Number.isFinite(Number(a.rates[k])) ? Number(a.rates[k]) : null;
+    const a1 = exec.getCell(r, 1); a1.value = REALIZATION_LABELS[k]; body(a1);
+    const b1 = exec.getCell(r, 2); b1.value = own ?? DEFAULT_REALIZATION_RATES[k]; body(b1); b1.numFmt = "0%";
+    const c1 = exec.getCell(r, 3); c1.value = own != null ? "Client setting" : "Default placeholder"; body(c1);
+    r++;
+  }
+  r++;
+
   section("Phase sequence");
   hdr(exec, r, ["Phase", "Net recurring", "Actions", "When"]); r++;
   for (const p of o.phases) kv(`Phase ${p.p}: ${p.name}`, [r0(p.net), p.actions, p.when], [0]);
+  const po = Object.entries(a.phaseOverrides || {});
+  if (po.length) kv("Phase overrides for this engagement", [po.map(([ref, ph]) => `${ref} to phase ${ph}`).join("; ")]);
   r++;
+
+  if (o.notValued.length) {
+    section("Not valued (count and reason, never in any total)");
+    hdr(exec, r, ["Issue", "Owner", "Findings", "Why it is not valued"]); r++;
+    for (const n of o.notValued.slice(0, 60)) kv(n.text, [n.owner, n.findings, n.reason]);
+    r++;
+  }
 
   section("By department");
   hdr(exec, r, ["Department", "Net recurring", "Net one-time", "Exposure", "Findings"]); r++;
@@ -286,8 +310,10 @@ export async function buildInternalReport(a: InternalReportArgs): Promise<{ buff
   const method = [
     "Net realizable = gross scope x realization rate per finding type (client settings, else defaults). Recurring and one-time are never added together.",
     "Bands: low and high cases scale each net by confidence (placeholder factors until signed off).",
-    "Compliance findings are shown as exposure, not revenue. Count-only findings carry a count and a reason, never dollars.",
-    "Ranking: confidence-weighted net. Phases follow speed to cash (placeholder phase map until signed off).",
+    "Confidence: High = the file data alone proves it; Medium = needs an assumption such as payer mix or a rate; Low = depends on a benchmark or judgment. Set per rule (Rule library override, else the default map).",
+    "Cadence: recurring = the cause keeps producing the loss; one-time = a single CDM correction fixes it.",
+    "Compliance findings are shown as exposure, not revenue. Count-only findings are labelled Not valued: a count and a reason, never dollars.",
+    "Ranking: confidence-weighted net. Phases by test: 1 CDM correction, 2 department workflow, 3 price change, 4 structural or monitoring (engagement overrides above).",
   ];
   for (const m of method) { const c = exec.getCell(r, 1); c.value = m; c.font = { size: 10 }; exec.mergeCells(r, 1, r, 7); c.alignment = { wrapText: true }; exec.getRow(r).height = 28; r++; }
   for (const [k, v] of Object.entries(a.references || {})) kv(k, [v || "not recorded"]);

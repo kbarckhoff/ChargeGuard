@@ -11,7 +11,7 @@ import { createHash } from "crypto";
 import { DEPARTMENTS, engagementTitle, isMissingColumnError, periodLabel } from "../greg-model";
 import { QUESTION_BY_ID } from "../setup-questions";
 import {
-  departmentContents, grossReviewed, loadFindings, openItemsFor, opportunityFor, type EngagementCtx, type WbFinding,
+  departmentContents, grossReviewed, loadFindings, openItemsFor, opportunityFor, ratesFrom, type EngagementCtx, type WbFinding,
 } from "../engagement-data";
 import { ALL_DEPTS, buildClientWorkbook, buildDepartmentWorkbook, type WbMeta, type WbOpenItem } from "../workbook-builder";
 import { buildDecideModel, modelTexts, type DecideModel } from "./model";
@@ -49,6 +49,7 @@ export async function buildDeptFile(admin: any, ctx: EngagementCtx, rows: WbFind
   const built = await buildDepartmentWorkbook({
     clientName: meta.clientName, department: dept, version, marker: `${ctx.audit.id}|${dept}`,
     actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems, meta,
+    extras: c.extras, rates: ratesFrom(ctx.settings) as any,
   });
   const name = `${fileSafe(dept)}_Workbook_${fileSafe(meta.clientName)}_v${version}_${todayIso()}.xlsx`;
   return { ...built, fileName: name, contents: c };
@@ -70,15 +71,15 @@ export function allOpenItems(ctx: EngagementCtx): WbOpenItem[] {
 export async function buildClientFile(admin: any, ctx: EngagementCtx, rows: WbFinding[], version = 1) {
   const opp = opportunityFor(ctx, rows);
   const meta = metaFor(ctx);
-  const departments: { department: string; questions: any[]; lines: any[] }[] = [];
+  const departments: { department: string; questions: any[]; lines: any[]; extras?: any }[] = [];
   let findings = 0;
   for (const d of DEPARTMENTS) {
     const c = await departmentContents(admin, ctx, rows, d);
     if (!c.findings.length) continue;
     findings += c.findings.length;
-    departments.push({ department: d, questions: c.questions, lines: c.lines });
+    departments.push({ department: d, questions: c.questions, lines: c.lines, extras: c.extras });
   }
-  const built = await buildClientWorkbook({ clientName: meta.clientName, marker: `${ctx.audit.id}|${ALL_DEPTS}`, version, actions: opp.actions, departments, openItems: allOpenItems(ctx), meta });
+  const built = await buildClientWorkbook({ clientName: meta.clientName, marker: `${ctx.audit.id}|${ALL_DEPTS}`, version, actions: opp.actions, departments, openItems: allOpenItems(ctx), meta, rates: ratesFrom(ctx.settings) as any });
   const fileName = `Client_Workbook_${fileSafe(meta.clientName)}_v${version}_${todayIso()}.xlsx`;
   return { ...built, fileName, departments: departments.map((d) => d.department), findings };
 }

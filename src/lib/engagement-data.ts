@@ -4,16 +4,20 @@
 
 import { resolveActiveOrg } from "./active-org";
 import { part2SafeAll } from "./part2";
-import { DEPARTMENTS, isMissingColumnError, type Confidence } from "./greg-model";
+import { DEPARTMENTS, isMissingColumnError, normWeights, codingMethodFor, gregRefFor, SECONDARY_HIM, isNotValued, notValuedReason, type Confidence } from "./greg-model";
 import { QUESTION_BY_ID } from "./setup-questions";
-import { buildOpportunity, type ActionOverride, type OppFinding, type Opportunity } from "./opportunity";
-import { clientSafe, levelLabel, priorityFor, rowKeyFor, type WbLine, type WbOpenItem, type WbQuestion } from "./workbook-builder";
+import { buildOpportunity, actionTextFor, type ActionOverride, type NotValuedRow, type OppFinding, type Opportunity } from "./opportunity";
+import { clientSafe, levelLabel, priorityFor, rowKeyFor, type WbLine, type WbOpenItem, type WbQuestion, type WbShared } from "./workbook-builder";
 
 export const FINDING_COLS =
   "id, rule_id, category, title, client_issue, client_change, owner_dept, level, net_realizable, gross_scope, financial_impact, " +
   "confidence, cadence, client_status, line_tied, charge_item_id, charge_code, basis, question, question_level, suggested_answerer, answer, hospital_note";
 
+/** Columns from supabase-greg-answers-migration.sql (read when present). */
+export const GREG_ANSWERS_COLS = "value_note, secondary_dept";
+
 export interface WbFinding extends OppFinding {
+  secondary_dept?: string | null;
   question: string | null;
   question_level: string | null;
   suggested_answerer: string | null;
@@ -46,12 +50,14 @@ export async function engagementFor(admin: any, userId: string, auditId: string 
 /** All findings for an engagement with the Greg-model columns. */
 export async function loadFindings(admin: any, auditId: string): Promise<{ rows: WbFinding[]; migrationMissing: boolean }> {
   const rows: WbFinding[] = [];
-  // part2_redacted (supabase-locality-levels / wave3 migration): read it when the column exists.
-  let cols = FINDING_COLS + ", part2_redacted";
+  // part2_redacted (wave3 migration) and value_note / secondary_dept (greg-answers migration): read them when the columns exist.
+  const tries = [`${FINDING_COLS}, part2_redacted, ${GREG_ANSWERS_COLS}`, `${FINDING_COLS}, part2_redacted`, FINDING_COLS];
+  let ti = 0;
+  let cols = tries[0];
   for (let off = 0; off < 200_000; off += 1000) {
     let { data, error } = await admin.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999);
-    if (error && isMissingColumnError(error) && cols !== FINDING_COLS) {
-      cols = FINDING_COLS;
+    while (error && isMissingColumnError(error) && ti < tries.length - 1) {
+      cols = tries[++ti];
       ({ data, error } = await admin.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999));
     }
     if (error) {
@@ -67,8 +73,21 @@ export async function loadFindings(admin: any, auditId: string): Promise<{ rows:
 }
 
 export function weightsFrom(settings: Record<string, any>): Partial<Record<Confidence, number>> | null {
-  const w = settings?.confidence_weights;
-  return w && typeof w === "object" ? w : null;
+  return normWeights(settings?.confidence_weights);
+}
+
+/** Per-engagement phase overrides by rule family (register ref): audits.metadata.phase_overrides. */
+export function phaseOverridesFrom(audit: any): Record<string, number> {
+  const o = audit?.metadata?.phase_overrides;
+  const out: Record<string, number> = {};
+  if (o && typeof o === "object") for (const [k, v] of Object.entries(o)) { const n = Number(v); if (n >= 1 && n <= 4) out[k] = Math.round(n); }
+  return out;
+}
+
+/** The client's realization rates (organizations.settings.realization_rates), or null for the defaults. */
+export function ratesFrom(settings: Record<string, any>): Record<string, number> | null {
+  const r = settings?.realization_rates;
+  return r && typeof r === "object" ? r : null;
 }
 
 export function overridesFrom(audit: any): Record<string, ActionOverride> {
@@ -77,7 +96,7 @@ export function overridesFrom(audit: any): Record<string, ActionOverride> {
 }
 
 export function opportunityFor(ctx: EngagementCtx, rows: OppFinding[]): Opportunity {
-  return buildOpportunity(rows, { weights: weightsFrom(ctx.settings), overrides: overridesFrom(ctx.audit) });
+  return buildOpportunity(rows, { weights: weightsFrom(ctx.settings), overrides: overridesFrom(ctx.audit), phaseOverrides: phaseOverridesFrom(ctx.audit) });
 }
 
 /** Gross and MC+MA by charge code from the Revenue & Usage file. */
@@ -105,12 +124,18 @@ export async function grossReviewed(admin: any, auditId: string): Promise<number
   return total;
 }
 
-export async function loadChargeItems(admin: any, ids: string[]): Promise<Map<string, { code: string; hcpcs: string; desc: string }>> {
-  const m = new Map<string, { code: string; hcpcs: string; desc: string }>();
+export async function loadChargeItems(admin: any, ids: string[]): Promise<Map<string, { code: string; hcpcs: string; desc: string; codingMethod: string | null }>> {
+  const m = new Map<string, { code: string; hcpcs: string; desc: string; codingMethod: string | null }>();
   const uniq = [...new Set(ids.filter(Boolean))];
+  // coding_method: supabase-greg-answers-migration.sql (read without it before the migration runs).
+  let cols = "id, procedure_number, hcpcs_cpt_code, charge_description, coding_method";
   for (let i = 0; i < uniq.length; i += 300) {
-    const { data } = await admin.from("charge_items").select("id, procedure_number, hcpcs_cpt_code, charge_description").in("id", uniq.slice(i, i + 300));
-    for (const c of data || []) m.set(c.id, { code: String(c.procedure_number ?? ""), hcpcs: String(c.hcpcs_cpt_code ?? ""), desc: String(c.charge_description ?? "") });
+    let { data, error } = await admin.from("charge_items").select(cols).in("id", uniq.slice(i, i + 300));
+    if (error && isMissingColumnError(error) && cols.includes("coding_method")) {
+      cols = "id, procedure_number, hcpcs_cpt_code, charge_description";
+      ({ data, error } = await admin.from("charge_items").select(cols).in("id", uniq.slice(i, i + 300)));
+    }
+    for (const c of data || []) m.set(c.id, { code: String(c.procedure_number ?? ""), hcpcs: String(c.hcpcs_cpt_code ?? ""), desc: String(c.charge_description ?? ""), codingMethod: c.coding_method ?? null });
   }
   return m;
 }
@@ -145,7 +170,10 @@ export const clientFacing = (f: { client_status: string | null }) => !["excluded
 
 export async function departmentContents(admin: any, ctx: EngagementCtx, rows: WbFinding[], dept: string) {
   const mine = rows.filter((f) => clientFacing(f) && (f.owner_dept || "Chargemaster / Finance") === dept);
-  const items = await loadChargeItems(admin, mine.map((f) => f.charge_item_id || "").filter(Boolean));
+  // Lines another department owns where this one is the secondary owner (HIM on soft-coded retired codes).
+  const sharedRows = rows.filter((f) => clientFacing(f) && (f.owner_dept || "Chargemaster / Finance") !== dept && (f.secondary_dept || "") === dept);
+  const items = await loadChargeItems(admin, [...mine, ...sharedRows].map((f) => f.charge_item_id || "").filter(Boolean));
+  const q31 = ctx.audit.metadata?.setup_facts?.q31;
   const usage = mine.some((f) => !f.question) ? await loadUsageByCode(admin, ctx.audit.id) : new Map();
 
   const questions: WbQuestion[] = mine.filter((f) => (f.question || "").trim()).map((f) => {
@@ -178,6 +206,31 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
       mcma: u ? Math.round(u.mcma) : null,
       status: f.client_status === "done" ? "Done" : f.client_status === "wont_change" ? `Won't change${f.hospital_note ? `: ${f.hospital_note}` : ""}` : "",
       key: rowKeyFor(f),
+      // The hospital's answer if it gave one, else the default (surgical range = Soft-coded); blank when unknown.
+      codingMethod: it ? (codingMethodFor({ coding_method: it.codingMethod, hcpcs_cpt_code: it.hcpcs }, q31) || "") : "",
+      alsoNotify: f.secondary_dept && f.secondary_dept !== dept ? `${f.secondary_dept} (soft-coded line: update the coding tools too)` : "",
+    };
+  }).sort((a, b) => a.cdmCode.localeCompare(b.cdmCode));
+
+  // Not valued: count-only findings grouped by issue, with the reason. Never any dollars.
+  const nvGroups = new Map<string, WbFinding[]>();
+  for (const f of mine) {
+    if (!isNotValued(f)) continue;
+    const k = f.rule_id || f.category || "other";
+    const arr = nvGroups.get(k) || []; arr.push(f); nvGroups.set(k, arr);
+  }
+  const notValued: NotValuedRow[] = [...nvGroups.entries()].map(([key, g]) => {
+    const notes = g.map((f) => (f.value_note || "").trim()).filter(Boolean);
+    const common = notes.length ? notes.sort((a, b) => notes.filter((x) => x === b).length - notes.filter((x) => x === a).length)[0] : "";
+    return { key, text: actionTextFor(g), owner: dept, reason: common || notValuedReason(g[0].rule_id, g[0].category, g[0].level), findings: g.length };
+  }).sort((a, b) => b.findings - a.findings || a.text.localeCompare(b.text));
+
+  const shared: WbShared[] = sharedRows.map((f) => {
+    const it = f.charge_item_id ? items.get(f.charge_item_id) : undefined;
+    return {
+      cdmCode: it?.code || "", hcpcs: it?.hcpcs || "", description: it?.desc || "",
+      issue: f.client_issue || f.title || "", owner: f.owner_dept || "Chargemaster / Finance",
+      why: gregRefFor(f.rule_id, f.category) === "#20" && dept === SECONDARY_HIM ? "Soft-coded line with a retired code: update the code in the coding tools as well as the CDM." : "Your team is a secondary owner of this line.",
     };
   }).sort((a, b) => a.cdmCode.localeCompare(b.cdmCode));
 
@@ -187,7 +240,7 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
     .filter((o, i, arr) => arr.findIndex((x) => x.question_id === o.question_id) === i)
     .map((o) => ({ qid: o.question_id, question: QUESTION_BY_ID[o.question_id].question, why: QUESTION_BY_ID[o.question_id].why, answer: facts[o.question_id] || "" }));
 
-  return { findings: mine, questions, lines, openItems };
+  return { findings: mine, questions, lines, openItems, notValued, shared, extras: { notValued, shared } };
 }
 
 /**

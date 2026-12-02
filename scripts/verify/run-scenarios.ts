@@ -19,6 +19,15 @@ import * as path from "path";
 import { ExcelJS, readWorkbook } from "@/lib/sheet";
 import { runEngine, type EngineFinding } from "@/lib/scan-engine";
 import { DEPARTMENTS, isClaimsRule, NOT_TIED, type Tier } from "@/lib/greg-model";
+import {
+  isActionableRule, isNotValued, ruleDefaultsFor, ruleMetaFor, normConfidence, normWeights, DEFAULT_CONFIDENCE_WEIGHTS, GREG_RULES, RULE_DEFAULTS,
+  refsByDepartment, codingMethodFor, secondaryOwnerFor, isRuleValidated, gregRefFor as refOf, engineRuleRunsInTier,
+} from "@/lib/greg-model";
+import { labMedicareValue } from "@/lib/cdm-reference-rules";
+import { followOnBaselineFrom } from "@/lib/converge-rules";
+import { BASELINE_OWNER } from "@/lib/scan-engine";
+import { libraryLookups } from "@/lib/scan-jobs";
+import { phaseFor } from "@/lib/opportunity";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
 import { RULE_CATALOG, FACILITY_TYPES } from "@/lib/rule-catalog";
 import { buildOpportunity, isClientFacing, type OppFinding } from "@/lib/opportunity";
@@ -167,7 +176,10 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
         check(`${label}: every finding has a report tab and a level`, out.findings.every((f) => !!f.report_tab && ["$", "gate", "compliance", "none"].includes(f.level)));
         const badText = cf.filter((f) => !f.client_issue || !f.client_change || hasClientViolation(f.client_issue) || hasClientViolation(f.client_change));
         check(`${label}: client issue/change are plain language (no rule numbers, status indicators, APC)`, badText.length === 0, badText.slice(0, 3).map((f) => [f.rule_id, f.client_issue, f.client_change]));
-        check(`${label}: level 'none' is never client-facing`, cf.every((f) => f.level !== "none"));
+        // Count-only ("Not valued") findings from actionable rules are client-facing; internal-only rules never are.
+        check(`${label}: internal-only rules (governance log, inventories, informational) never client-facing`, cf.every((f) => isActionableRule(f.rule_id, f.result.category)), cf.filter((f) => !isActionableRule(f.rule_id, f.result.category)).map((f) => f.rule_id));
+        check(`${label}: count-only findings from actionable rules are client-facing (Not valued)`, out.findings.filter((f) => f.level === "none" && isActionableRule(f.rule_id, f.result.category)).every((f) => f.client_status === "included"));
+        check(`${label}: every count-only finding carries a client-safe reason`, out.findings.filter((f) => isNotValued(f) && f.client_status === "included").every((f) => !!f.value_note && !hasClientViolation(f.value_note)), out.findings.filter((f) => isNotValued(f) && f.client_status === "included" && (!f.value_note || hasClientViolation(f.value_note))).slice(0, 3).map((f) => [f.rule_id, f.value_note]));
         check(`${label}: net <= gross on every finding; net only on '$'`, out.findings.every((f) => (f.net_realizable == null || (f.gross_scope != null && f.net_realizable <= f.gross_scope + 1e-9 && f.net_realizable >= 0)) && (f.level === "$" || f.net_realizable == null)));
         table.push(`${label.padEnd(44)} ${String(out.findings.length).padStart(4)} findings  ${String(out.tally.included).padStart(3)} client  ${String(out.blockedRules.length)} blocked  ${fail === before ? "PASS" : "FAIL"}`);
       }
@@ -241,7 +253,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null,
     confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id,
     question: null, question_level: null, suggested_answerer: null, answer: null, hospital_note: null,
-    charge_code: f.charge_code, basis: f.basis,
+    charge_code: f.charge_code, basis: f.basis, value_note: f.value_note, secondary_dept: f.secondary_dept,
   });
   const rows = base.findings.map(toOpp);
   {
@@ -285,7 +297,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     for (const dept of DEPARTMENTS) {
       const c = await departmentContents(admin, ctx, rows, dept);
       if (!c.findings.length) continue;
-      const { buffer, violations } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems });
+      const { buffer, violations } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: c.openItems, extras: c.extras });
       check(`${dept}: client-output check passes`, violations.length === 0, violations.slice(0, 3));
       check(`${dept}: no internal-only or excluded finding in the workbook`, [...c.questions, ...c.lines].every((x: any) => isClientFacing(rows.find((r) => r.id === x.id)!)));
       // the hospital edits the file: answers every question, marks lines Done / Won't change, answers the open item
@@ -293,6 +305,20 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
       const all: string[] = [];
       for (const n of book.sheetNames) for (const r of book.sheets[n].text) all.push(...r);
       check(`${dept}: no engine rule ids in any cell`, !all.some((v) => /\b(CC\d*\.[a-z_]+|NCCI\.(ptp|mue)|DEN\.\d+|PT\.(missing|drg|unpriced))\b/.test(v) || /(^|\s)#\d+\b/.test(v)), all.filter((v) => /#\d+|CC\d*\./.test(v)).slice(0, 3));
+      // Item 1: a "Not valued" block on the tab: one row per issue with its count and reason, no dollars.
+      {
+        const sheet = book.sheets[book.sheetNames[1]].text as string[][];
+        const at = sheet.findIndex((r) => r[0] === "Not valued" && r.filter((x) => x).length === 1);
+        const nvExpected = c.findings.filter((f: any) => isNotValued(f)).length;
+        if (nvExpected) {
+          const hdr = at + 2;
+          const body: string[][] = [];
+          for (let i = hdr + 1; i < sheet.length && sheet[i].some((x) => x); i++) body.push(sheet[i]);
+          const counted = body.reduce((s2, r) => s2 + (Number(r[0]) || 0), 0);
+          check(`${dept}: Not valued section counts every count-only finding (${nvExpected})`, at > 0 && sheet[hdr]?.[3] === "Why it is not valued" && counted === nvExpected && body.every((r) => r[1] === "Not valued" && !!r[3]), { at, counted, nvExpected });
+          check(`${dept}: Not valued section carries no dollar values (count, label, issue and reason only)`, body.every((r) => /^\d+$/.test(r[0]) && !r.some((x) => /^\$[\d,.]+$/.test(x.trim()))), body.slice(0, 2));
+        } else check(`${dept}: no Not valued section when every finding is valued`, at < 0);
+      }
       const edits: Record<string, string> = {};
       const edited = await editWorkbook(buffer, (wb) => {
         let mode = "";
@@ -337,7 +363,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     for (const dept of DEPARTMENTS) {
       const c = await departmentContents(admin, ctx, rows, dept);
       if (!c.findings.length) continue;
-      const { buffer } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: [] });
+      const { buffer } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: dept, version: 1, marker: `A1|${dept}`, actions: opp.actions, questions: c.questions, lines: c.lines, openItems: [], extras: c.extras });
       const edited = await editWorkbook(buffer, (wb) => {
         let mode = "";
         wb.worksheets[1].eachRow((row) => {
@@ -569,6 +595,160 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("no GL list loaded: default routing", JSON.stringify(skinOwners(run("full", "short_term_acute", true, full, { glDepartments: null }))) === JSON.stringify(["Surgery / OR / Endoscopy"]));
     check("client routing override wins over the GL list", JSON.stringify(skinOwners(run("full", "short_term_acute", true, full, { routing: { surgery: "Compliance" } }))) === JSON.stringify(["Compliance"]));
     check("items that are not dual-assigned keep the default owner (inpatient-only colectomy: Surgery)", base.findings.filter((f) => f.rule_id === "IPO.cdm").every((f) => f.owner_dept === "Surgery / OR / Endoscopy"));
+  }
+
+  // ── (8) Subject-matter expert answers (Dec 2026) ──
+  console.log("\n(8) Expert answers: not valued, confidence and cadence, phases, realization, lab vs CLFS, CC-10, retired codes, validation");
+  {
+    const b = base.findings;
+    const byId = (id: string) => b.filter((f) => f.rule_id === id);
+    // Item 1: count-only findings go to the owning department as Not valued; internal records stay internal.
+    for (const id of ["6.5", "NCCI.ptp.0", "NCCI.mue", "CC2.or_no_anesthesia", "M25.missing", "CC.admin_no_drug"]) {
+      const fs2 = byId(id);
+      check(`1: ${id} is count-only and client-facing (Not valued), never valued`, fs2.length > 0 && fs2.every((f) => f.level === "none" && f.client_status === "included" && f.net_realizable == null && !!f.value_note), fs2.map((f) => [f.level, f.client_status, f.net_realizable]));
+    }
+    check("1: coding edits (NCCI, modifier 25) route to PFS / HIM", ["NCCI.ptp.0", "NCCI.mue", "M25.missing"].every((id) => byId(id).every((f) => f.owner_dept === "PFS / HIM")));
+    for (const id of ["GOV.log", "15", "8.Q", "RVU.low", "X1.dist", "BNC", "NC", "PC.packaged", "PC.multiline"]) {
+      const fs2 = byId(id);
+      check(`1: ${id} stays internal only (not an action for the hospital)`, fs2.length > 0 && fs2.every((f) => f.client_status === "internal_only"), fs2.map((f) => f.client_status));
+    }
+    const unval = run("full", "short_term_acute", true, full, { validatedFor: (id: string) => id !== "6.5" && id !== "NCCI.mue" });
+    check("1: an unvalidated count-only rule stays internal only", unval.findings.filter((f) => f.rule_id === "6.5" || f.rule_id === "NCCI.mue").every((f) => f.client_status === "internal_only"));
+    const o1 = buildOpportunity(rows), o0 = buildOpportunity(rows.filter((r) => !(isClientFacing(r) && isNotValued(r))));
+    check("1: Not valued findings never change any dollar total (recurring, one-time, exposure, gross scope)", o1.netRecurring === o0.netRecurring && o1.netOneTime === o0.netOneTime && o1.exposureTotal === o0.exposureTotal && o1.grossScope === o0.grossScope, [o1.netRecurring, o0.netRecurring]);
+    check("1: Not valued rows: one per department and issue, counts add up to the count-only findings", o1.notValued.reduce((s2, n) => s2 + n.findings, 0) === o1.judgment && o1.notValued.every((n) => !!n.reason && (DEPARTMENTS as readonly string[]).includes(n.owner)), [o1.notValued.length, o1.judgment]);
+    check("1: by-department Not valued counts add up", o1.byDept.reduce((s2, d) => s2 + d.notValued, 0) === o1.judgment);
+
+    // Item 2: confidence and cadence per rule, override > default.
+    const missingDefaults = Object.keys(GREG_RULES).filter((ref) => !RULE_DEFAULTS[ref]);
+    check("2: every register rule has a default confidence, cadence and phase", missingDefaults.length === 0, missingDefaults);
+    const catIds = RULE_CATALOG.flatMap((g) => g.items.flatMap((i) => i.ids));
+    const unmapped = [...new Set([...catIds, ...b.map((f) => f.rule_id)])].filter((id) => !refOf(id, null) && !/^CHART\./.test(id));
+    check("2: every engine rule id maps to a register rule (and so to a default)", unmapped.length === 0, unmapped);
+    const meta = (id: string) => { const f = byId(id)[0]; return f ? `${f.confidence}/${f.cadence}` : "missing"; };
+    const want: [string, string][] = [["6.5", "High/one_time"], ["12", "High/one_time"], ["CODE.invalid", "High/one_time"], ["S.4", "High/one_time"], ["L3.low", "High/recurring"],
+      ["CC.drug_no_admin", "Medium/recurring"], ["CC2.or_no_anesthesia", "Medium/recurring"], ["15.ASP", "Medium/recurring"], ["PC.low", "Low/recurring"], ["RVU.low", "Low/one_time"], ["3.2", "Low/recurring"], ["PVP.low", "Medium/recurring"], ["DEN.97", "Medium/recurring"]];
+    const badMeta = want.filter(([id, m]) => meta(id) !== m).map(([id, m]) => `${id}: ${meta(id)} (want ${m})`);
+    check("2: golden findings carry their rule's confidence and cadence (method: High proven by the file, Medium needs an assumption, Low benchmark or judgment)", badMeta.length === 0, badMeta);
+    check("2: no finding carries the old Expected label", b.every((f) => ["High", "Medium", "Low"].includes(f.confidence) && ["recurring", "one_time"].includes(f.cadence)));
+    const ov = run("full", "short_term_acute", true, full, { ruleMeta: (id: string) => (refOf(id, null) === "CC-1" ? { confidence: "High", cadence: "one_time" } : null) });
+    const ccOv = ov.findings.filter((f) => f.rule_id === "CC.drug_no_admin");
+    check("2: a Rule library override wins over the default (CC-1 set to High, one-time)", ccOv.length > 0 && ccOv.every((f) => f.confidence === "High" && f.cadence === "one_time"), ccOv.map((f) => [f.confidence, f.cadence]));
+    check("2: the override leaves other rules on their defaults", ov.findings.filter((f) => f.rule_id === "DEN.97").every((f) => f.confidence === "Medium"));
+    const lib = libraryLookups({ rule_validation: [{ rule_id: "CC-1", status: "validated", source: "x", version_checked: null, confidence: "Low", cadence: null }, { rule_id: "CC.drug_no_admin", status: "validated", source: "x", version_checked: null, confidence: null, cadence: "one_time" }] } as any);
+    check("2: Rule library rows become overrides (engine id first, then its register ref)", JSON.stringify(lib.ruleMeta!("CC.drug_no_admin")) === JSON.stringify({ confidence: "Low", cadence: "one_time" }) && lib.ruleMeta!("DEN.97") === null);
+    check("2: ruleMetaFor: blank override keeps the default", ruleMetaFor("6.5", null, { confidence: "", cadence: null }).confidence === "High");
+    check("2: Expected reads as Medium; weights High 1, Medium 0.75, Low 0.5", normConfidence("Expected") === "Medium" && JSON.stringify(DEFAULT_CONFIDENCE_WEIGHTS) === JSON.stringify({ High: 1, Medium: 0.75, Low: 0.5 }) && normWeights({ High: 1, Expected: 0.6, Low: 0.4 })!.Medium === 0.6);
+    {
+      const dollar = rows.filter((r) => r.level === "$" && isClientFacing(r));
+      const a0 = buildOpportunity(dollar), a1 = buildOpportunity(dollar, { weights: { Medium: 0.1 } });
+      const med = a0.actions.find((x) => x.confidence === "Medium")!;
+      check("2: per-client weights still override (Medium 0.1 lowers a Medium action's rank weight)", !!med && Math.abs(a1.actions.find((x) => x.key === med.key)!.weighted - med.net * 0.1) < 0.01 && a1.netRecurring === a0.netRecurring);
+    }
+
+    // Item 3: phases by test, overridable per rule family per engagement.
+    const ph = (ref: string) => ruleDefaultsFor(ref, null).phase;
+    const phaseWant: [string, number][] = [["#20", 1], ["#22", 1], ["HY-2", 1], ["#13", 1], ["CC-1", 2], ["CC-2", 2], ["#35", 2], ["#37", 2], ["CLFS", 3], ["#6", 3], ["#17", 3], ["PEER", 3], ["#4", 3], ["#44", 4], ["X1", 4], ["#14", 4], ["#25", 4]];
+    const badPh = phaseWant.filter(([ref, p2]) => ph(ref) !== p2).map(([ref, p2]) => `${ref}: ${ph(ref)} (want ${p2})`);
+    check("3: default phase map by test (1 CDM correction, 2 department workflow, 3 price change, 4 structural / monitoring)", badPh.length === 0, badPh);
+    check("3: engine id refinements (drug price vs ASP is a price change)", phaseFor("15.ASP", null) === 3 && phaseFor("6.5", null) === 1 && phaseFor("NCCI.ptp.0", null) === 2);
+    {
+      const o = buildOpportunity(rows, { phaseOverrides: { "#37": 4 } });
+      const den = o.actions.filter((x) => x.ref === "#37");
+      check("3: an engagement phase override moves the whole rule family", den.length > 0 && den.every((x) => x.phase === 4) && buildOpportunity(rows).actions.filter((x) => x.ref === "#37").every((x) => x.phase === 2));
+      check("3: phase nets still reconcile to net recurring after an override", Math.abs(o.phases.reduce((s2, p2) => s2 + p2.net, 0) - o.netRecurring) < 0.01);
+    }
+
+    // Item 5: lab priced below CLFS counts Medicare volume only; packaged lab (N, Q4) is not valued.
+    const l3 = byId("L3.low");
+    check("5: golden L3.low (85025, SI=Q4 packaged) is not valued, says why, and shows the Medicare share (42%)", l3.length === 1 && l3[0].level === "none" && l3[0].net_realizable == null && /Packaged/.test(l3[0].value_note || "") && /Medicare share of this line's charges: 42%/.test(l3[0].client_change || ""), l3.map((f) => [f.level, f.value_note, f.client_change]));
+    const u = (m: Record<string, any>) => new Map([["L", { units: 100, gross: 200, ...m }]]);
+    const it = { procedure_number: "L" };
+    const v1 = labMedicareValue(u({ medicare: 80, mc_adv: 60 }), it, 2, 3.93, "A");
+    check("5: below CLFS: (CLFS - price) x Medicare units, Medicare share = Medicare $ / gross, Medicare Advantage excluded", Math.abs(v1.value - (3.93 - 2) * 40) < 1e-9 && v1.share === 0.4 && /Medicare share 40%/.test(v1.text), v1);
+    check("5: no Medicare split on the line: not valued, with the reason", labMedicareValue(u({ medicare: null }), it, 2, 3.93, "A").value === 0 && /No Medicare split/.test(labMedicareValue(u({ medicare: null }), it, 2, 3.93, "A").note));
+    check("5: packaged under OPPS (N or Q4): not valued", labMedicareValue(u({ medicare: 80 }), it, 2, 3.93, "Q4").value === 0 && labMedicareValue(u({ medicare: 80 }), it, 2, 3.93, "N").value === 0);
+    check("5: priced at or above CLFS: Medicare pays its fee, not valued", labMedicareValue(u({ medicare: 80 }), it, 5, 3.93, "A").value === 0);
+    {
+      // 82947 (glucose, SI=A) priced below CLFS through the real rule.
+      const items = [{ id: "g1", procedure_number: "G1", charge_description: "Glucose", hcpcs_cpt_code: "82947", revenue_code: "0301", gross_charge: 2 }];
+      const r = runReferenceRules(items, new Map([["G1", { units: 100, gross: 200, medicare: 80 }]])).find((x) => x.rule_id === "L3.low");
+      check("5: the L3.low rule values a below-CLFS SI=A lab line on Medicare volume only", !!r && Math.abs(Number(r.financial_impact) - (3.93 - 2) * 40) < 0.01 && /Medicare share of this line's charges: 40%/.test(r.recommendation), r && [r.financial_impact, r.recommendation]);
+    }
+
+    // Item 6: CC-10 runs in Full only, and with no baseline it is blocked, never guessed.
+    check("6: CC-10 is not a Rapid rule", !engineRuleRunsInTier("CC10.fluid", "rapid") && !isClaimsRule("CC10.fluid") && engineRuleRunsInTier("CC10.fluid", "full"));
+    const rap = run("rapid", "short_term_acute", true);
+    check("6: Rapid: no CC-10 finding and no CC-10 block", !rap.findings.some((f) => f.rule_id.startsWith("CC10.")) && !rap.blockedRules.some((x) => x.rule === "CC-10"));
+    const blk = base.blockedRules.find((x) => x.rule === "CC-10");
+    check("6: Full with no baseline: CC-10 blocked as baseline needed, no finding", !!blk && /baseline needed/.test(blk.what) && blk.question_id === "" && blk.owner === BASELINE_OWNER && blk.engine_ids.length === 4 && !b.some((f) => f.rule_id.startsWith("CC10.")), blk);
+    check("6: the run still records the follow-on counts (the next periods build the baseline from them)", base.followOn.fluid?.n > 0, base.followOn);
+    check("6: one earlier period is not a baseline (needs two or more)", followOnBaselineFrom([{ fluid: { n: 10, hit: 9 } }]) === null);
+    const bl = followOnBaselineFrom([{ fluid: { n: 10, hit: 9 } }, { fluid: { n: 10, hit: 8 } }]);
+    const withBase = run("full", "short_term_acute", true, full, { followOnBaseline: bl });
+    const cc10 = withBase.findings.filter((f) => f.rule_id === "CC10.fluid");
+    check("6: with a baseline (two earlier periods, 85%): the joint procedure without a fluid study fires on 36020610 as a rate gap", cc10.length === 1 && cc10[0].charge_code === "36020610" && /baseline rate is 85%/.test(cc10[0].result.description) && /rate gap to review, not a per-claim error/.test(cc10[0].result.description) && cc10[0].level === "none" && cc10[0].net_realizable == null, cc10.map((f) => f.result.description));
+    check("6: with a partial baseline the families without one stay blocked", (withBase.blockedRules.find((x) => x.rule === "CC-10")?.engine_ids || []).every((id) => id !== "CC10.fluid") && withBase.blockedRules.some((x) => x.rule === "CC-10"));
+    const lowBase = run("full", "short_term_acute", true, full, { followOnBaseline: followOnBaselineFrom([{ fluid: { n: 10, hit: 0 } }, { fluid: { n: 10, hit: 0 } }]) });
+    check("6: a rate at or above the baseline is not a finding", !lowBase.findings.some((f) => f.rule_id === "CC10.fluid"));
+
+    // Item 7: retired codes: one primary owner, HIM secondary on soft-coded lines.
+    const byDept = refsByDepartment();
+    const where20 = Object.entries(byDept).filter(([, refs]) => refs.includes("#20")).map(([d]) => d);
+    check("7: #20 is listed under one department only (Chargemaster / Finance)", JSON.stringify(where20) === JSON.stringify(["Chargemaster / Finance"]), where20);
+    const r12 = byId("12");
+    check("7: retired code on a surgical-range line (11100): primary Chargemaster / Finance, HIM secondary (soft-coded by default)", r12.length === 1 && r12[0].owner_dept === "Chargemaster / Finance" && r12[0].secondary_dept === "PFS / HIM", r12.map((f) => [f.owner_dept, f.secondary_dept]));
+    const hard = run("full", "short_term_acute", true, { ...full, items: full.items.map((i: any) => (i.procedure_number === "36011100" ? { ...i, coding_method: "Hard-coded" } : i)) });
+    check("7: the hospital's Hard-coded answer removes the HIM secondary", hard.findings.filter((f) => f.rule_id === "12").every((f) => f.secondary_dept === null));
+    check("7: coding method: answer > setup question 31 > surgical range default", codingMethodFor({ hcpcs_cpt_code: "11100" }) === "Soft-coded" && codingMethodFor({ hcpcs_cpt_code: "71046" }) === null
+      && codingMethodFor({ hcpcs_cpt_code: "11100", coding_method: "Hard-coded" }) === "Hard-coded" && codingMethodFor({ hcpcs_cpt_code: "11100" }, "All lines are hard-coded") === "Hard-coded"
+      && secondaryOwnerFor("12", "Soft-coded") === "PFS / HIM" && secondaryOwnerFor("6.5", "Soft-coded") === null);
+    check("7: setup question 31 asks which areas are soft-coded vs hard-coded", !!SETUP_QUESTIONS.find((q) => q.id === "q31" && /soft-coded/i.test(q.question)));
+    {
+      const items = full.items;
+      const usage = [...full.usageByCode.values()].map((x: any) => ({ ...x, audit_id: "A1" }));
+      const admin = fakeDb({ charge_items: items, charge_usage: usage });
+      const ctx = { userId: "u", orgId: "o", isOwner: true, locked: false, settings: {}, audit: { id: "A1", metadata: { setup_facts: {} } } };
+      const cm = await departmentContents(admin, ctx, rows, "Chargemaster / Finance");
+      const line12 = cm.lines.find((l: any) => rows.find((r) => r.id === l.id)?.rule_id === "12");
+      check("7: Chargemaster tab: the retired-code line shows Soft-coded and Also notify PFS / HIM", !!line12 && line12.codingMethod === "Soft-coded" && /^PFS \/ HIM/.test(line12.alsoNotify || ""), line12);
+      const him = await departmentContents(admin, ctx, rows, "PFS / HIM");
+      check("7: PFS / HIM tab: the line is shared with HIM (read only), not a second owned row", him.shared.length === 1 && him.shared[0].cdmCode === "36011100" && !him.lines.some((l: any) => l.id === line12?.id));
+      const opp2 = buildOpportunity(rows);
+      const { buffer } = await buildDepartmentWorkbook({ clientName: "Golden Valley Medical Center", department: "Chargemaster / Finance", version: 1, marker: "A1|Chargemaster / Finance", actions: opp2.actions, questions: cm.questions, lines: cm.lines, openItems: [], extras: cm.extras });
+      const edited = await editWorkbook(buffer, (wb) => {
+        let mode = "";
+        wb.worksheets[1].eachRow((row) => {
+          const vals = (row.values as any[]).map((v) => (v == null ? "" : String(v)));
+          if (vals.includes("What to change")) { mode = "l"; check("7: line table has Coding method and Also notify columns after the hidden ids", vals[11] === "Coding method" && vals[12] === "Also notify", vals.slice(8)); return; }
+          if (mode === "l" && cellStr(row.getCell(9)) === line12?.id) row.getCell(11).value = "Hard-coded";
+        });
+      });
+      const back = await parseReturnedWorkbook(edited);
+      const bl12 = back.lines.find((l) => l.id === line12?.id);
+      check("7: the Coding method answer is read back on import", bl12?.codingMethod === "Hard-coded", bl12);
+      const ws1 = new ExcelJS.Workbook(); await ws1.xlsx.load(buffer as any);
+      let cmUnlocked = true, cmDropdown = true;
+      let lm = false, seen = 0;
+      ws1.worksheets[1].eachRow((row) => {
+        const vals = (row.values as any[]).map((v) => (v == null ? "" : String(v)));
+        if (vals.includes("What to change")) { lm = true; return; }
+        if (vals.includes("YOUR ANSWER")) { lm = false; return; }
+        if (!lm || !cellStr(row.getCell(9))) return;
+        seen++;
+        if (row.getCell(11).protection?.locked !== false) cmUnlocked = false;
+        const dv: any = row.getCell(11).dataValidation;
+        if (!dv || dv.type !== "list" || dv.formulae?.[0] !== '"Soft-coded,Hard-coded"') cmDropdown = false;
+      });
+      if (!seen) cmUnlocked = false;
+      check("7: Coding method cells are editable dropdowns (Soft-coded / Hard-coded)", cmUnlocked && cmDropdown);
+    }
+
+    // Item 8: findings whose rule isn't validated, for the internal "Not yet validated" view.
+    const st = new Map([["#20", "validated"], ["CC.drug_no_admin", "validated"], ["CC-2", "not_validated"]]);
+    check("8: validation check: engine id or its register ref validated", isRuleValidated("12", st) && isRuleValidated("CC.drug_no_admin", st) && !isRuleValidated("CC2.or_no_anesthesia", st) && !isRuleValidated("6.5", st) && isRuleValidated("12", { "#20": { status: "validated" } } as any));
+    const lv = libraryLookups({ rule_validation: [{ rule_id: "#20", status: "validated", source: "CMS HCPCS", version_checked: null }] } as any);
+    check("8: the scan's validation uses the same rule (validated #20 covers engine rule 12)", lv.validatedFor!("12") === true && lv.validatedFor!("6.5") === false);
   }
 
   console.log("\nScenario matrix:");

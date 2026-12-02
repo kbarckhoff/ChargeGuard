@@ -9,6 +9,7 @@ import { BTN_P, BTN_S, BTN_SM, Callout, Card, Kpi, TD, TH, Toggle, Tag } from "@
 import { Modal, Info } from "@/components/portfolio/ui";
 import { LockedNote, MigrationNote, Toast, ValidationOffBanner, download, postJson } from "@/components/engagement/common";
 import { PHASES, money, type ActionOverride, type OppAction, type Opportunity } from "@/lib/opportunity";
+import { GREG_RULES, ruleDefaultsFor } from "@/lib/greg-model";
 import { SinceLastRunCard } from "@/components/engagement/RunDiffView";
 import type { DiffHeadline } from "@/components/findings2/multi-analyst";
 
@@ -28,13 +29,15 @@ interface Props {
   workbooksNotBack: number;
   validationOff: boolean;      // Rule library empty: every rule's findings are client-facing
   diffHead: DiffHeadline | null; // latest re-run comparison (null before a second run)
+  phaseOverrides: Record<string, number>; // audits.metadata.phase_overrides (rule family -> phase)
 }
 
-const CONF_DOT: Record<string, string> = { High: "#15803d", Expected: "#475569", Low: "#b45309" };
+const CONF_DOT: Record<string, string> = { High: "#15803d", Medium: "#475569", Low: "#b45309" };
 function Conf({ c }: { c: string }) {
   return <span className="inline-flex items-center gap-1.5 text-[12px]"><i className="w-[7px] h-[7px] rounded-full" style={{ background: CONF_DOT[c] || "#94a3b8" }} />{c}</span>;
 }
-const dash = (n: number) => (n > 0 ? money(n) : "—");
+const dash = (n: number) => (n > 0 ? money(n) : "None");
+const familyName = (ref: string) => (GREG_RULES[ref]?.tab || ref).replace(/^FLAG\s*[–-]\s*/, "").replace(/^\d+\s+/, "").replace(/\s*\(proposed\)$/, "");
 
 function Waterfall({ opp }: { opp: Opportunity }) {
   const H = 170, bw = 74, gap = 34;
@@ -74,6 +77,8 @@ export function SummaryView(p: Props) {
   const { opp } = p;
   const [internal, setInternal] = useState(false);
   const [phaseOpen, setPhaseOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const [phaseOv, setPhaseOv] = useState<Record<string, number>>(p.phaseOverrides || {});
   const [phase, setPhase] = useState(1);
   const [completeOpen, setCompleteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -96,6 +101,23 @@ export function SummaryView(p: Props) {
     setBusy(false); setCompleteOpen(false); say("Engagement completed and locked");
     router.refresh();
   };
+
+  const savePhase = async (ref: string, value: string) => {
+    const phase = value ? Number(value) : null;
+    const r = await postJson("/api/summary/phases", { auditId: p.auditId, ref, phase });
+    if (!r.ok) { say(r.error || "Not saved"); return; }
+    setPhaseOv(r.data.phase_overrides || {});
+    router.refresh();
+  };
+  const families = (() => {
+    const m = new Map<string, { ref: string; actions: number; phase: number }>();
+    for (const a of opp.actions) {
+      if (!a.ref) continue;
+      const e = m.get(a.ref) || { ref: a.ref, actions: 0, phase: a.phase };
+      e.actions++; m.set(a.ref, e);
+    }
+    return [...m.values()].sort((a, b) => a.phase - b.phase || familyName(a.ref).localeCompare(familyName(b.ref)));
+  })();
 
   const noData = !p.migrationMissing && p.totalFindings === 0;
   const phaseActions = opp.actions.filter((a) => a.phase === phase);
@@ -135,7 +157,10 @@ export function SummaryView(p: Props) {
           <Card className="flex-[1.2]" title="Opportunity waterfall" cap="Net recurring by phase. The line on the target bar is the low-to-high band.">
             <div className="p-4"><Waterfall opp={opp} /></div>
           </Card>
-          <Card className="flex-1" title="Phases and SOWs" right={<button className="text-[12px] text-[#197ff9] hover:underline disabled:opacity-40" disabled={noData} onClick={() => setPhaseOpen(true)}>Scope a phase</button>}>
+          <Card className="flex-1" title="Phases and SOWs" right={<div className="flex gap-3">
+            <button className="text-[12px] text-[#197ff9] hover:underline disabled:opacity-40" disabled={noData || !families.length} onClick={() => setMapOpen(true)}>Change phases</button>
+            <button className="text-[12px] text-[#197ff9] hover:underline disabled:opacity-40" disabled={noData} onClick={() => setPhaseOpen(true)}>Scope a phase</button>
+          </div>}>
             <table className="w-full"><tbody>
               {opp.phases.map((ph) => (
                 <tr key={ph.p} className="cursor-pointer hover:bg-[#f8fafc]" onClick={() => { if (!noData) { setPhase(ph.p); setPhaseOpen(true); } }}>
@@ -144,7 +169,7 @@ export function SummaryView(p: Props) {
                 </tr>
               ))}
             </tbody></table>
-            <div className="px-4 py-2.5 text-[11px] text-[#64748b]">Phase assignment is a placeholder map by rule until the method is finalized.</div>
+            <div className="px-4 py-2.5 text-[11px] text-[#64748b]">Phases by test: 1 a CDM correction the data proves, 2 a department confirms or changes a workflow, 3 a price change through the approval cycle, 4 structural fixes and ongoing monitoring.{Object.keys(phaseOv).length ? ` ${Object.keys(phaseOv).length} rule famil${Object.keys(phaseOv).length === 1 ? "y is" : "ies are"} moved for this engagement.` : ""}</div>
           </Card>
         </div>
 
@@ -170,12 +195,12 @@ export function SummaryView(p: Props) {
                     <td className={TD}>{a.owner}</td>
                     <td className={TD}>Phase {a.phase}</td>
                     <td className={TD}>{a.cadence === "one_time" ? "One-time" : "Recurring"}</td>
-                    <td className={`${TD} text-right tabular-nums`}>{a.net > 0 ? money(a.net) : <span className="text-[#94a3b8]" title="Count only: a judgment call, never added to the dollars">count only</span>}</td>
+                    <td className={`${TD} text-right tabular-nums`}>{a.net > 0 ? money(a.net) : <span className="text-[#94a3b8]" title="Counted with a reason, never added to the dollars">Not valued</span>}</td>
                     <td className={TD}><Conf c={a.confidence} /></td>
                     {internal ? (["effort", "days", "deps"] as const).map((f) => (
                       <td key={f} className={`${TD} ${f === "days" ? "text-right" : ""}`}>
-                        {p.locked ? (ovFor(a)[f] || "—") : (
-                          <input defaultValue={ovFor(a)[f] || ""} placeholder="—" onBlur={(e) => saveOv(a.key, f, e.target.value)}
+                        {p.locked ? (ovFor(a)[f] || "Not set") : (
+                          <input defaultValue={ovFor(a)[f] || ""} placeholder="Not set" onBlur={(e) => saveOv(a.key, f, e.target.value)}
                             className={`bg-transparent border border-transparent hover:border-[#cbd5e1] focus:border-[#197ff9] rounded px-1.5 py-0.5 text-[12px] outline-none ${f === "deps" ? "w-56" : f === "days" ? "w-16 text-right" : "w-20"}`} />
                         )}
                       </td>
@@ -199,7 +224,7 @@ export function SummaryView(p: Props) {
           </Card>
           <Card className="flex-1" title="By owning department" right={<Link className="text-[12px] text-[#197ff9] hover:underline" href={`/workbooks?${q}`}>Workbooks</Link>}>
             <table className="w-full">
-              <thead><tr><th className={TH}>Department</th><th className={`${TH} text-right`}>Recurring</th><th className={`${TH} text-right`}>One-time</th><th className={`${TH} text-right`}>Exposure</th></tr></thead>
+              <thead><tr><th className={TH}>Department</th><th className={`${TH} text-right`}>Recurring</th><th className={`${TH} text-right`}>One-time</th><th className={`${TH} text-right`}>Exposure</th><th className={`${TH} text-right`} title="Counted with a reason, never in the dollars">Not valued</th></tr></thead>
               <tbody>
                 {opp.byDept.map((d) => (
                   <tr key={d.dept} className="cursor-pointer hover:bg-[#f8fafc]" onClick={() => router.push(`/workbooks?${q}&dept=${encodeURIComponent(d.dept)}`)}>
@@ -207,9 +232,10 @@ export function SummaryView(p: Props) {
                     <td className={`${TD} text-right tabular-nums`}>{dash(d.recurring)}</td>
                     <td className={`${TD} text-right tabular-nums`}>{dash(d.oneTime)}</td>
                     <td className={`${TD} text-right tabular-nums`}>{dash(d.exposure)}</td>
+                    <td className={`${TD} text-right tabular-nums text-[#64748b]`}>{d.notValued ? d.notValued.toLocaleString("en-US") : "None"}</td>
                   </tr>
                 ))}
-                {!opp.byDept.length && <tr><td className={TD} colSpan={4}><span className="text-[#64748b]">Nothing yet.</span></td></tr>}
+                {!opp.byDept.length && <tr><td className={TD} colSpan={5}><span className="text-[#64748b]">Nothing yet.</span></td></tr>}
               </tbody>
             </table>
           </Card>
@@ -238,12 +264,42 @@ export function SummaryView(p: Props) {
               <table className="w-full">
                 <thead><tr><th className={TH}>Action</th><th className={TH}>Owner</th><th className={`${TH} text-right`}>Net</th><th className={TH}>Effort <Lock size={12} strokeWidth={1.75} className="inline-block align-[-1px] ml-1" aria-hidden /></th></tr></thead>
                 <tbody>
-                  {phaseActions.map((a) => <tr key={a.key}><td className={TD}>{a.text}</td><td className={TD}>{a.owner}</td><td className={`${TD} text-right tabular-nums`}>{dash(a.net)}</td><td className={TD}>{ovFor(a).effort || "—"}</td></tr>)}
+                  {phaseActions.map((a) => <tr key={a.key}><td className={TD}>{a.text}</td><td className={TD}>{a.owner}</td><td className={`${TD} text-right tabular-nums`}>{a.net > 0 ? money(a.net) : "Not valued"}</td><td className={TD}>{ovFor(a).effort || "Not set"}</td></tr>)}
                   {!phaseActions.length && <tr><td className={TD} colSpan={4}><span className="text-[#64748b]">No actions in this phase.</span></td></tr>}
                 </tbody>
               </table>
             </div>
             <Callout>The SOW shows actions, owners, dollars, confidence and timeline. Effort and dependencies stay in your internal scoping sheet. Both download as Excel.</Callout>
+          </div>
+        </Modal>
+      )}
+
+      {mapOpen && (
+        <Modal width={760} title="Change phases for this engagement" sub="Move a rule family to another phase. The default comes from the phase tests; a change applies to this engagement only." onClose={() => setMapOpen(false)}
+          footer={<><div className="flex-1" /><button className={BTN_S} onClick={() => setMapOpen(false)}>Close</button></>}>
+          <div className="border border-[#e5e9f0] rounded-lg overflow-hidden max-h-[460px] overflow-y-auto">
+            <table className="w-full">
+              <thead><tr><th className={TH}>Rule family</th><th className={`${TH} text-right`}>Actions</th><th className={TH}>Default</th><th className={`${TH} w-[230px]`}>Phase</th></tr></thead>
+              <tbody>
+                {families.map((f) => {
+                  const def = ruleDefaultsFor(f.ref, null).phase;
+                  const cur = phaseOv[f.ref] || def;
+                  return (
+                    <tr key={f.ref}>
+                      <td className={TD}><div className="font-semibold text-[#0f172a]">{familyName(f.ref)}</div><div className="text-[11px] text-[#64748b] font-mono">{f.ref}</div></td>
+                      <td className={`${TD} text-right tabular-nums`}>{f.actions}</td>
+                      <td className={TD}>Phase {def}</td>
+                      <td className={TD}>
+                        <select disabled={p.locked} className="w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] disabled:bg-[#f8fafc]" value={String(cur)} onChange={(e) => savePhase(f.ref, Number(e.target.value) === def ? "" : e.target.value)}>
+                          {PHASES.map((x) => <option key={x.p} value={x.p}>Phase {x.p} · {x.name}{x.p === def ? " (default)" : ""}</option>)}
+                        </select>
+                        {phaseOv[f.ref] && <div className="text-[11px] text-[#b45309] mt-0.5">Moved from phase {def}</div>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </Modal>
       )}

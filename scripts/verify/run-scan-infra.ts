@@ -189,6 +189,7 @@ const rowsOfEngine = (out: ReturnType<typeof runEngine>) => out.findings.map((f)
   line_tied: f.line_tied, basis: f.basis, client_issue: f.client_issue, client_change: f.client_change, question: f.question ?? null, question_level: f.question_level ?? null,
   suggested_answerer: f.suggested_answerer ?? null, answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
   source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage, part2_redacted: f.part2_redacted,
+  value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null,
 })).sort();
 const rowsOfDb = (db: FakeDb) => db.tables.findings.map(proj).sort();
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -312,6 +313,36 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
     const mue = db3.tables.findings.filter((f) => f.rule_id === "NCCI.mue");
     check("Rule library source (with version) is the authority when recorded", mue.length > 0 && mue.every((f) => f.authority === "CMS NCCI MUE file (2026 Q4)"), mue.map((f) => f.authority));
     check("Rule library present: unvalidated rules become internal only", db3.tables.findings.filter((f) => f.rule_id !== "NCCI.mue").every((f) => f.client_status === "internal_only" || f.client_status === "excluded"));
+
+    // Expert answers (Dec 2026). CC-10: counts kept on the engagement; two earlier periods make the baseline.
+    check("audits.metadata.follow_on_counts = the engine's CC-10 counts", canonicalJson(md.follow_on_counts) === canonicalJson(single.followOn) && Object.keys(md.follow_on_counts || {}).length > 0, md.follow_on_counts);
+    check("no baseline: CC-10 is on the engagement's blocked rules (baseline needed), no CC-10 finding saved", (md.blocked_rules || []).some((x: any) => x.rule === "CC-10" && /baseline needed/.test(x.what)) && !db.tables.findings.some((f) => /^CC10\./.test(f.rule_id)));
+    {
+      const db7 = new FakeDb(TABLES); seed(db7, golden, "full");
+      db7.tables.audits[0].created_at = "2026-11-01T00:00:00Z";
+      db7.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b1", org_id: ORG, created_at: "2026-05-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 9 } } } });
+      db7.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b2", org_id: ORG, created_at: "2026-08-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 8 } } } });
+      db7.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b3", org_id: "other-org", created_at: "2026-08-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 0 } } } });
+      await runJob(db7, ONE_STEP);
+      const cc = db7.tables.findings.filter((f) => f.rule_id === "CC10.fluid");
+      check("two earlier periods of the same client: the job builds the baseline (85%) and CC-10 fires as a rate gap", cc.length === 1 && /baseline rate is 85%/.test(cc[0].description) && cc[0].level === "none", cc.map((f) => f.description));
+      const db7b = new FakeDb(TABLES); seed(db7b, golden, "full");
+      db7b.tables.audits[0].created_at = "2026-11-01T00:00:00Z";
+      db7b.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b1", org_id: ORG, created_at: "2026-05-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 9 } } } });
+      await runJob(db7b, ONE_STEP);
+      check("one earlier period is not a baseline: CC-10 stays blocked", !db7b.tables.findings.some((f) => /^CC10\./.test(f.rule_id)) && (db7b.tables.audits[0].metadata.blocked_rules || []).some((x: any) => x.rule === "CC-10"));
+    }
+    // Rule library confidence / cadence overrides reach the saved findings (override > default).
+    {
+      const db8 = new FakeDb(TABLES); seed(db8, golden, "full");
+      db8.tables.rule_sources = [{ rule_id: "#22", status: "validated", source: "CMS", version_checked: null, confidence: "Low", cadence: "recurring" }];
+      const r8 = await runJob(db8, ONE_STEP);
+      const zp = db8.tables.findings.filter((f) => f.rule_id === "6.5");
+      check("Rule library override: zero price saved as Low / recurring (default High / one-time), validated so client-facing", zp.length > 0 && zp.every((f) => f.confidence === "Low" && f.cadence === "recurring" && f.client_status === "included" && !!f.value_note), zp.map((f) => [f.confidence, f.cadence, f.client_status]));
+      const j8 = (await getJob(db8, r8.jobId))!;
+      check("the run snapshot pins the override", (j8.config.state.rule_validation || []).some((x: any) => x.rule_id === "#22" && x.confidence === "Low" && x.cadence === "recurring"));
+      check("other rules keep their defaults", db8.tables.findings.filter((f) => f.rule_id === "12").every((f) => f.confidence === "High" && f.cadence === "one_time"));
+    }
   }
 
   // ── (3) Legacy workflow removed from the scan ──

@@ -29,7 +29,7 @@ import type { Tier } from "./greg-model";
 export type QuestionInput = "text" | "select";
 
 export interface SetupQuestion {
-  id: string;           // "q1".."q30"
+  id: string;           // "q1".."q31"
   n: number;
   section: SetupSection;
   question: string;
@@ -94,6 +94,9 @@ export const SETUP_QUESTIONS: SetupQuestion[] = [
   Q(28, "Facility and levels", "Vaccines: which outpatient areas give vaccines billed to payers, and does the facility take part in Vaccines for Children?", "Needed for CC-5.", "Clinics / pharmacy", "CC-5 vaccine companions", true),
   Q(29, "Facility and levels", "Devices supplied at no cost (warranty or manufacturer credit): how are they reported on the claim?", "Needed for CC-4.", "Supply chain / RI", "CC-4, #31 device credits"),
   Q(30, "Facility and levels", "Transfusion administration: which department charges it, and are product and administration charged in different departments?", "Needed for CC-3.", "Blood bank / nursing", "CC-3"),
+  // Added Dec 2026 (soft-coded vs hard-coded, retired-code routing). The department
+  // workbooks also ask it line by line in the Coding method column.
+  Q(31, "Lab, devices, routing", "Which areas are soft-coded (HIM coders assign the CPT on the claim) and which are hard-coded in the CDM? For example: surgery and interventional radiology soft-coded, everything else hard-coded.", "A retired code on a soft-coded line is fixed in the coding tools as well as the CDM, so HIM is told about it too. Blank lines in the surgical range (10000 to 69999) are treated as soft-coded until you say otherwise.", "HIM / revenue integrity", "Retired-code routing (HIM on soft-coded lines)"),
 ];
 
 export const QUESTION_BY_ID: Record<string, SetupQuestion> = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q]));
@@ -158,6 +161,7 @@ export const REFERENCE_DATA_OWNER = "Platform admin (reference data)";
 export function referenceNeedFor(rule: string): string {
   if (rule === "Locality") return "CMS GPCI and MPFS RVU files";
   if (rule === "X3") return "APC assignment reference";
+  if (rule === "CC-10") return "Baseline follow-on rates (two or more earlier periods, or loaded peer data)";
   return `${rule} reference`;
 }
 

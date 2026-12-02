@@ -2,7 +2,7 @@
 
 import { ArrowRight, Check, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { gregRuleFor } from "@/lib/greg-model";
+import { gregRuleFor, normConfidence } from "@/lib/greg-model";
 import {
   ASK_LEVELS, EXCLUDE_REASONS, answererFor, bandFor, defaultQuestion, fmt$, fmtPrice, moneyLabel, normStatus,
   priorityOf, realizationFor, refOf, tabOf, type FullFinding, type RuleSourceInfo,
@@ -92,7 +92,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
         <div>
           <div className="f2lbl mb-1.5">Dollars</div>
           <dl className="f2kv">
-            <dt>Net realizable</dt><dd className="tabular-nums"><b>{fmt$(net)} {f.cadence === "one_time" ? "one time" : "per year"}</b> · {(f.confidence || "Expected").toLowerCase()}</dd>
+            <dt>Net realizable</dt><dd className="tabular-nums"><b>{fmt$(net)} {f.cadence === "one_time" ? "one time" : "per year"}</b> · {normConfidence(f.confidence).toLowerCase()} confidence</dd>
             <dt>Band</dt><dd className="tabular-nums">{fmt$(lo)} to {fmt$(hi)} <Info text="Placeholder band: plus or minus 25% of net realizable." /></dd>
             <dt>Realization rate</dt><dd>{Math.round(rz.rate * 100)}% · {rz.label.toLowerCase()} <Info text="Set per finding type in Client settings." /></dd>
             <dt>Analysis scope</dt><dd className="tabular-nums">{f.gross_scope != null ? <>{fmt$(f.gross_scope)} gross <span className="text-[11px] text-[#64748B]">(not revenue)</span></> : "Not computed"}</dd>
@@ -102,13 +102,12 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
     }
     if (f.level === "gate") return <div className="f2callout"><span className="ic">i</span><div>Gate finding: it blocks billing, so it goes to the client even without a dollar figure.</div></div>;
     if (f.level === "compliance") return <div className="f2callout"><span className="ic">i</span><div>Compliance finding: counted as exposure avoided, not revenue.</div></div>;
-    return <div className="f2callout"><span className="ic">i</span><div>Judgment finding: a count and a reason, no dollar headline. Never added to the dollar findings.</div></div>;
+    return <div className="f2callout"><span className="ic">i</span><div>Not valued: a count and a reason, no dollar figure. It goes to the owning department&apos;s workbook and is never added to any total.{(f as any).value_note ? <> Reason: {(f as any).value_note}</> : null}</div></div>;
   })();
 
   const internalWhy = (() => {
     if (unvalidated) return "The rule isn't validated yet in the Rule-to-Source Map, so it stays out of client outputs.";
-    if (!f.level || f.level === "none") return "No dollars, doesn't block billing and isn't a compliance issue, so the condensation rule keeps it internal. It stays in the internal report.";
-    return "It isn't actionable by a hospital department, so it stays in the internal report.";
+    return "It isn't an action for a hospital department (an internal record or inventory list), so it stays in the internal report.";
   })();
 
   const choiceBtn = (k: "ex" | "ask", label: string) => (

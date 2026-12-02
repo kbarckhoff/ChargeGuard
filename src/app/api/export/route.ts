@@ -1,6 +1,6 @@
 import { part2SafeAll } from "@/lib/part2";
 import { NextResponse } from "next/server";
-import { grossReviewed, logEvent, openItemsFor, opportunityFor } from "@/lib/engagement-data";
+import { grossReviewed, logEvent, openItemsFor, opportunityFor, phaseOverridesFrom, ratesFrom } from "@/lib/engagement-data";
 import { buildInternalReport, type IrFinding, type IrItem, type IrUsage } from "@/lib/decide/internal-report";
 import { fileSafe, metaFor, storeDeliverable, todayIso } from "@/lib/decide/deliver";
 import { engagementRequest, xlsxResponse } from "@/lib/route-helpers";
@@ -59,6 +59,7 @@ export async function GET(request: Request) {
         clientName: meta.clientName, engagement: meta.engagement || "", preparedOn: meta.preparedOn || todayIso(), dataPeriod: meta.dataPeriod || "Not set",
         opp, findings, items, usageByCode, openItems: openItemsFor(ctx.audit), grossReviewed: findings.length ? await grossReviewed(admin, auditId) : 0,
         references: ctx.audit.metadata?.last_run?.references || null,
+        rates: ratesFrom(ctx.settings), phaseOverrides: phaseOverridesFrom(ctx.audit),
       });
       const fileName = `Internal_Report_${fileSafe(meta.clientName)}_${todayIso()}.xlsx`;
       await storeDeliverable(admin, ctx, { kind: "internal_report", fileName, buffer });

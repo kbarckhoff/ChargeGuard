@@ -3,7 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
 import { PageHead } from "@/components/layout/PageHead";
 import { ClientSettingsView } from "@/components/engagement/ClientSettingsView";
-import { DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES } from "@/lib/greg-model";
+import { DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES, normWeights } from "@/lib/greg-model";
 import { getActor } from "@/lib/roles";
 import { canEditClientSettings } from "@/components/findings2/multi-analyst";
 
@@ -30,7 +30,7 @@ export default async function ClientSettingsPage() {
       canEdit={canEdit}
       routing={(s.routing || {}) as Record<string, string>}
       rates={{ ...DEFAULT_REALIZATION_RATES, ...(s.realization_rates || {}) }}
-      weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(s.confidence_weights || {}) }}
+      weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(s.confidence_weights) || {}) }}
     />
   );
 }

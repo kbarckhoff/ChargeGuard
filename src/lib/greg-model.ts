@@ -30,7 +30,7 @@ export const NOT_TIED = "Not tied to a CDM line";
 export type RuleFamily = "cdm" | "pharmacy" | "lab" | "ed_op" | "surgery" | "imaging" | "pfs_him" | "compliance";
 
 export const ROUTING_FAMILIES: { key: RuleFamily; label: string; dept: Department }[] = [
-  { key: "cdm", label: "Modifier hardcodes, CDM structure, pricing, retired and invalid codes, hygiene, governance", dept: "Chargemaster / Finance" },
+  { key: "cdm", label: "Modifier hardcodes, CDM structure, pricing, retired and invalid codes (HIM also notified on soft-coded lines), hygiene, governance", dept: "Chargemaster / Finance" },
   { key: "pharmacy", label: "Drug units, NDC, waste, 340B, self-administered drugs", dept: "Pharmacy" },
   { key: "lab", label: "Lab panels, collection charges, waived tests", dept: "Laboratory" },
   { key: "ed_op", label: "ED and clinic levels, drug administration, observation", dept: "Emergency / Outpatient" },
@@ -61,7 +61,8 @@ const R = (ref: string, tab: string, family: RuleFamily, cat: GregCategory, tier
   ({ ref, tab, family, cat, tier, dollars });
 
 // Part D routing notes:
-//   #20 is listed under both Chargemaster / Finance and PFS / HIM; the doc pins it to Chargemaster / Finance.
+//   #20 has one primary owner, Chargemaster / Finance (revenue integrity). On soft-coded lines HIM is a
+//   secondary owner that is notified (secondaryOwnerFor); #20 is never listed under PFS / HIM.
 //   #25 is Surgery by default; imaging items go to Radiology (handled in routeFinding by category).
 //   Rules Part D does not list (#29, #40, #44, #46, CC-3, CC-5, CC-8, CC-9) use the nearest owner below.
 export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
@@ -304,15 +305,78 @@ export function levelFor(args: { ruleId?: string | null; category?: string | nul
 
 export type ClientStatus = "included" | "question_sent" | "answered" | "done" | "wont_change" | "excluded" | "internal_only";
 
+// ── Internal-only rules (never an action for the hospital) ──
+// Count-only ("Not valued") findings from actionable rules are client-facing
+// (Dec 2026 answers, item 1). These are the exceptions: records and inventory
+// lists for the analyst, not a change the hospital is asked to make.
+//   GOV.log (#28 / #36)  governance log built from the setup answers
+//   15                   pass-through status inventory (the ASP check 15.ASP is the action)
+//   8.Q                  conditional packaging inventory (payment depends on the claim)
+//   RVU.*                RVU / low-volume, informational
+//   X1..X4 .dist         level distribution counts, reference only (the over / under prompts are the action)
+//   BNC, CNIC            codes billed but not in the CDM: expected for soft-coded services, a completeness record
+//   NC                   new or recommended codes absent from the CDM: a suggestion list, not a correction
+//   SIA.above            SI=A lines at or above the fee schedule: inventory, logged at $0
+//   PC.packaged          peer comparison on a packaged code: context only
+//   PC.multiline         same code on several lines (peer view): context only
+export const INTERNAL_ONLY_RULES: { match: RegExp; why: string }[] = [
+  { match: /^GOV\./, why: "Governance log for the analyst" },
+  { match: /^15$/, why: "Pass-through status inventory" },
+  { match: /^8\.Q$/, why: "Conditional packaging inventory" },
+  { match: /^RVU\./, why: "Informational RVU and low-volume view" },
+  { match: /^X[1-4]\.dist$/, why: "Level distribution counts, reference only" },
+  { match: /^(BNC|CNIC)$/, why: "Billed codes not in the CDM: completeness record" },
+  { match: /^NC$/, why: "New or recommended code suggestions" },
+  { match: /^SIA\.above$/, why: "Fee-schedule inventory at or above the schedule" },
+  { match: /^PC\.(packaged|multiline)$/, why: "Peer comparison context" },
+];
+
+/** Is this engine rule an action for the hospital? (false = internal record or inventory) */
+export function isActionableRule(ruleId?: string | null, category?: string | null): boolean {
+  const id = String(ruleId || "");
+  if (INTERNAL_ONLY_RULES.some((r) => r.match.test(id))) return false;
+  const ref = gregRefFor(ruleId, category);
+  if (ref === "#28" || ref === "#36") return false;
+  return true;
+}
+
 /**
- * Initial client status for a finding: included only when it is actionable by a
- * department AND carries dollars, blocks billing, or is compliance-relevant.
- * A finding from a rule that is not validated stays internal only.
+ * Initial client status for a finding. Every finding from an actionable rule is
+ * client-facing, including count-only ("Not valued") findings: they go to the
+ * owning department as a count and a reason, never into a dollar total. A
+ * finding from a rule that is not validated, or from an internal-only rule
+ * (INTERNAL_ONLY_RULES), stays internal only.
  */
 export function condense(f: { level: Level; actionable?: boolean; validated?: boolean }): "included" | "internal_only" {
   if (f.validated === false) return "internal_only";
   if (f.actionable === false) return "internal_only";
-  return f.level === "none" ? "internal_only" : "included";
+  return "included";
+}
+
+/** Count-only: a client-facing finding with no dollar figure (never summed). */
+export function isNotValued(f: { level?: string | null; net_realizable?: number | null }): boolean {
+  if (f.level === "compliance") return false;   // compliance carries exposure, shown separately
+  return !(f.level === "$" && Number(f.net_realizable) > 0);
+}
+export const NOT_VALUED = "Not valued";
+
+/**
+ * Why a count-only finding carries no dollar figure (client-safe). A rule can
+ * give a line-specific reason on its payload (value_note); this is the default.
+ */
+export function notValuedReason(ruleId?: string | null, category?: string | null, level?: string | null): string {
+  const id = String(ruleId || "");
+  const ref = gregRefFor(ruleId, category);
+  if (level === "gate" || ref === "#20" || ref === "HY-2") return "The code is retired, missing or invalid, so the claim line is rejected or denied. The fix is a CDM correction; the value depends on what is billed after the fix.";
+  if (ref === "#22") return "The line has no price, so there is nothing to measure it against. The value depends on the price the hospital sets.";
+  if (/^NCCI\.|^CUNIT$/.test(id) || ref === "#35" || ref === "#27") return "A coding edit: the payer denies or reduces the line. The value depends on how each payer applies the edit, so it is counted, not valued.";
+  if (ref === "#34" || ref === "#2" || ref === "#19" || ref === "#39" || ref === "#23" || ref === "#30") return "A coding or documentation question. The value depends on what the chart supports, so it is counted, not valued.";
+  if (ref === "CC-10") return "A follow-on rate gap for review against the baseline, not a case-level error.";
+  if (ref && ref.startsWith("CC-")) return "A companion charge appears to be missing. The value depends on the charge rate for the missing service, so it is counted, not valued.";
+  if (ref === "#1" || ref === "#1 QW" || ref === "#47") return "A modifier fix. The value depends on payer behavior, so it is counted, not valued.";
+  if (ref === "#4" || ref === "PEER" || ref === "#10" || ref === "#17") return "A pricing review. The value depends on a pricing decision the hospital has not made yet.";
+  if (ref === "X1" || ref === "X2" || ref === "X3" || ref === "X4") return "A level distribution review prompt. The value depends on chart review.";
+  return "No dollar figure can be proven from the files alone, so it is counted, not valued.";
 }
 
 // ── Net realizable ──────────────────────────────────────────
@@ -342,8 +406,160 @@ export const DEFAULT_REALIZATION_RATES: Record<RealizationKey, number> = {
   underpayment_recovery: 0.4,
 };
 
-export type Confidence = "High" | "Expected" | "Low";
-export const DEFAULT_CONFIDENCE_WEIGHTS: Record<Confidence, number> = { High: 1, Expected: 0.75, Low: 0.5 };
+// ── Confidence and cadence (Dec 2026 answers, item 2) ──────
+// Confidence: High = the file data alone proves it (zero price, missing or
+// malformed codes, retired codes, CDM price below CLFS for Medicare volume);
+// Medium = needs an assumption such as payer mix or a rate (companion-charge
+// rules, drug price vs ASP); Low = depends on a benchmark or judgment (peer
+// comparison, dormant-line cleanup value). The old "Expected" reads as Medium.
+// Cadence: recurring = the cause keeps producing the loss (charge capture gaps,
+// underpriced lines, missing companion charges); one_time = a single CDM
+// correction fixes it (zero price, retired codes, malformed fields, hygiene).
+export type Confidence = "High" | "Medium" | "Low";
+export const CONFIDENCES: Confidence[] = ["High", "Medium", "Low"];
+export const DEFAULT_CONFIDENCE_WEIGHTS: Record<Confidence, number> = { High: 1, Medium: 0.75, Low: 0.5 };
+export type Cadence = "recurring" | "one_time";
+
+/** Confidence label from any stored value ("Expected" and unknown values are Medium). */
+export function normConfidence(c?: string | null): Confidence {
+  const s = String(c || "").trim().toLowerCase();
+  if (s === "high") return "High";
+  if (s === "low") return "Low";
+  return "Medium";
+}
+export function normCadence(c?: string | null): Cadence {
+  return /^one[_ -]?time$/i.test(String(c || "").trim()) ? "one_time" : "recurring";
+}
+/** Per-client confidence weights with the old "Expected" key read as Medium. */
+export function normWeights(w: Record<string, any> | null | undefined): Partial<Record<Confidence, number>> | null {
+  if (!w || typeof w !== "object") return null;
+  const out: Partial<Record<Confidence, number>> = {};
+  const n = (v: any) => (v == null || v === "" ? NaN : Number(v));
+  for (const k of CONFIDENCES) if (Number.isFinite(n(w[k]))) out[k] = n(w[k]);
+  if (out.Medium == null && Number.isFinite(n(w.Expected))) out.Medium = n(w.Expected);
+  return Object.keys(out).length ? out : null;
+}
+
+// ── Rule defaults: confidence, cadence, phase ───────────────
+// Phases by test, not by rule number (item 3):
+//   1  CDM correction, high confidence, little approval
+//   2  a department must confirm or change a workflow (charge capture, companions, coding edits)
+//   3  a price change through the pricing and approval cycle (CLFS, ASP, peer, underpriced)
+//   4  structural or ongoing monitoring (compliance, leveling, price transparency)
+// Every register ref has a row (the harness checks it); engine ids reach a row
+// through gregRefFor. ENGINE_DEFAULTS refines a ref for single engine ids.
+export type Phase = 1 | 2 | 3 | 4;
+export interface RuleDefaults { confidence: Confidence; cadence: Cadence; phase: Phase }
+const RD = (confidence: Confidence, cadence: Cadence, phase: Phase): RuleDefaults => ({ confidence, cadence, phase });
+const H = "High", M = "Medium", L = "Low", REC = "recurring", ONE = "one_time";
+export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
+  "#1": RD(H, ONE, 1), "#1 QW": RD(M, ONE, 2), "#2": RD(L, REC, 2), "#34": RD(M, REC, 2), "#35": RD(H, REC, 2), "#27": RD(H, REC, 2),
+  "#19": RD(H, REC, 2), "#3": RD(H, ONE, 1), "#5": RD(M, ONE, 1), "#11": RD(H, ONE, 1), "#33": RD(H, REC, 2), "#25": RD(H, REC, 4),
+  "#6": RD(M, REC, 3), "#7": RD(M, REC, 3), "#8": RD(L, ONE, 2), "#9": RD(M, REC, 3), "#4": RD(L, REC, 3), "#17": RD(M, REC, 3),
+  "#10": RD(M, REC, 3), "#22": RD(H, ONE, 1), "#13": RD(H, ONE, 1), "#31": RD(M, REC, 2), "MRI": RD(L, REC, 3), "#12": RD(H, REC, 2),
+  "#18": RD(H, ONE, 1), "#14": RD(H, REC, 4), "#15": RD(H, REC, 4), "#16": RD(H, REC, 4), "#24": RD(M, REC, 2), "#26": RD(M, REC, 2),
+  "#32": RD(H, ONE, 2), "#21": RD(H, REC, 1), "#20": RD(H, ONE, 1), "#30": RD(L, REC, 4), "#23": RD(M, REC, 2), "#44": RD(H, ONE, 4),
+  "#37": RD(M, REC, 2), "#38": RD(H, REC, 2), "CLFS": RD(H, REC, 3), "#39": RD(M, REC, 2), "#40": RD(M, REC, 2), "#41": RD(H, REC, 2),
+  "#42": RD(M, ONE, 4), "#43": RD(H, ONE, 1), "#28": RD(L, ONE, 4), "#36": RD(L, ONE, 4), "#29": RD(M, REC, 2), "#45": RD(M, REC, 2),
+  "#46": RD(M, REC, 2), "#47": RD(M, ONE, 1), "HY-2": RD(H, ONE, 1), "HY-4": RD(H, ONE, 1),
+  "X1": RD(L, REC, 4), "X2": RD(L, REC, 4), "X3": RD(L, REC, 4), "X4": RD(L, REC, 4),
+  "CC-1": RD(M, REC, 2), "CC-2": RD(M, REC, 2), "CC-3": RD(M, REC, 2), "CC-4": RD(M, REC, 2), "CC-5": RD(M, REC, 2), "CC-6": RD(M, REC, 2),
+  "CC-7": RD(M, REC, 2), "CC-8": RD(M, REC, 2), "CC-9": RD(M, REC, 2), "CC-10": RD(L, REC, 2), "CC-11": RD(M, REC, 2), "CC-12": RD(M, REC, 2),
+  "CC-13": RD(M, REC, 2), "PEER": RD(L, REC, 3), "RVU": RD(L, ONE, 4), "IM": RD(M, ONE, 2),
+};
+/** Single engine ids that differ from their register ref's defaults. */
+const ENGINE_DEFAULTS: Record<string, Partial<RuleDefaults>> = {
+  "15.ASP": { confidence: M, cadence: REC, phase: 3 },     // drug price vs ASP: a price change
+  "L3.high": { confidence: M },                             // above the lab band: a pricing judgment
+  "SIA.above": { confidence: L },
+  "DEN.": { confidence: M },
+};
+const DEFAULT_RD: RuleDefaults = RD(M, REC, 2);
+
+/** Default confidence, cadence and phase for an engine rule id (or register ref). */
+export function ruleDefaultsFor(ruleId?: string | null, category?: string | null): RuleDefaults & { ref: string | null } {
+  const ref = gregRefFor(ruleId, category);
+  const base = (ref && RULE_DEFAULTS[ref]) || DEFAULT_RD;
+  const id = String(ruleId || "");
+  const eng = ENGINE_DEFAULTS[id] || Object.entries(ENGINE_DEFAULTS).find(([k]) => k.endsWith(".") && id.startsWith(k))?.[1] || {};
+  return { ...base, ...eng, ref };
+}
+
+/** Rule library override (rule_sources.confidence / cadence) wins over the default. */
+export interface RuleMetaOverride { confidence?: string | null; cadence?: string | null }
+export function ruleMetaFor(ruleId: string | null | undefined, category: string | null | undefined, override?: RuleMetaOverride | null): { confidence: Confidence; cadence: Cadence } {
+  const d = ruleDefaultsFor(ruleId, category);
+  const oc = String(override?.confidence || "").trim();
+  const od = String(override?.cadence || "").trim();
+  return { confidence: oc ? normConfidence(oc) : d.confidence, cadence: od ? normCadence(od) : d.cadence };
+}
+
+/** Phase for a finding: per-engagement override (by register ref) wins over the default map. */
+export function phaseForRule(ruleId?: string | null, category?: string | null, overrides?: Record<string, number> | null): Phase {
+  const d = ruleDefaultsFor(ruleId, category);
+  const o = d.ref ? Number(overrides?.[d.ref]) : NaN;
+  return o === 1 || o === 2 || o === 3 || o === 4 ? (o as Phase) : d.phase;
+}
+
+/** Rule-to-Source validation: is this engine rule (or its register ref) validated in the Rule library? */
+export function isRuleValidated(ruleId: string | null | undefined, statusByRule: Map<string, string> | Record<string, { status?: string } | string>): boolean {
+  const get = (k: string): string | undefined => {
+    if (statusByRule instanceof Map) return statusByRule.get(k);
+    const v = (statusByRule as any)[k];
+    return typeof v === "string" ? v : v?.status;
+  };
+  const id = String(ruleId || "");
+  if (get(id) === "validated") return true;
+  const ref = gregRefFor(id, null);
+  return !!ref && get(ref) === "validated";
+}
+
+// ── Coding method (soft-coded vs hard-coded), item 7 ───────
+// Soft-coded: HIM coders assign the CPT on the claim (the CDM line carries no
+// fixed code); hard-coded: the CDM line carries the code. A retired code on a
+// soft-coded line also needs HIM (the encoder), so HIM is the secondary owner.
+export type CodingMethod = "Soft-coded" | "Hard-coded";
+export const CODING_METHODS: CodingMethod[] = ["Soft-coded", "Hard-coded"];
+export const SECONDARY_HIM = "PFS / HIM";
+export function normCodingMethod(v: unknown): CodingMethod | null {
+  const s = String(v ?? "").trim().toLowerCase();
+  if (/^soft/.test(s)) return "Soft-coded";
+  if (/^hard/.test(s)) return "Hard-coded";
+  return null;
+}
+/** Surgical CPT range 10000-69999: soft-coded by default when the hospital has not said. */
+export function isSurgicalCpt(code: unknown): boolean {
+  const s = String(code ?? "").trim();
+  if (!/^\d{5}$/.test(s)) return false;
+  const n = Number(s);
+  return n >= 10000 && n <= 69999;
+}
+/**
+ * Coding method of a CDM line: the hospital's answer (workbook import) wins,
+ * then a whole-CDM answer to setup question 31 ("all hard-coded" / "all
+ * soft-coded"), then the surgical range default. Null = not known (treated as hard-coded).
+ */
+export function codingMethodFor(line: { coding_method?: string | null; hcpcs_cpt_code?: string | null } | null | undefined, q31?: unknown): CodingMethod | null {
+  const own = normCodingMethod(line?.coding_method);
+  if (own) return own;
+  const a = String(q31 ?? "");
+  if (/\b(all|everything|every line)\b[^.]*\bhard[- ]?coded\b|\bno(thing)?\b[^.]*\bsoft[- ]?coded\b/i.test(a)) return "Hard-coded";
+  if (/\b(all|everything|every line)\b[^.]*\bsoft[- ]?coded\b|\bno(thing)?\b[^.]*\bhard[- ]?coded\b/i.test(a)) return "Soft-coded";
+  return isSurgicalCpt(line?.hcpcs_cpt_code) ? "Soft-coded" : null;
+}
+/** Secondary owner of a finding: HIM on retired-code (#20) findings on soft-coded lines. */
+export function secondaryOwnerFor(ruleId: string | null | undefined, method: CodingMethod | null): string | null {
+  return gregRefFor(ruleId, null) === "#20" && method === "Soft-coded" ? SECONDARY_HIM : null;
+}
+
+// ── Part D routing table (one primary department per register ref) ──
+// #20 is listed under Chargemaster / Finance only (primary owner, revenue
+// integrity); HIM is a secondary owner on soft-coded lines, not a second row.
+export function refsByDepartment(): Record<Department, string[]> {
+  const out = Object.fromEntries(DEPARTMENTS.map((d) => [d, [] as string[]])) as Record<Department, string[]>;
+  for (const g of Object.values(GREG_RULES)) out[FAMILY_DEPT[g.family]].push(g.ref);
+  return out;
+}
 
 /** Which realization rate applies to a finding. */
 export function realizationKeyFor(ruleId?: string | null, category?: string | null): RealizationKey {
@@ -403,7 +619,7 @@ export const TIERS: Record<Tier, TierInfo> = {
   full: {
     name: "Full Diagnostic", short: "Full",
     files: "CDM, Revenue & Usage, claims extract (formulary, item master, GL list optional)",
-    setup: "All 30 setup questions",
+    setup: "All 31 setup questions",
     runs: "Every core rule, CDM hygiene, pricing, dormancy and the cross-file joins",
     out: "Full opportunity model, department workbooks, narrative and deck",
     time: "2 to 3 weeks",
@@ -412,7 +628,7 @@ export const TIERS: Record<Tier, TierInfo> = {
   remediation: {
     name: "Remediation", short: "Remediation",
     files: "Full Diagnostic files plus chart samples, MAR or OR logs for flagged items",
-    setup: "All 30 plus remediation facts",
+    setup: "All 31 plus remediation facts",
     runs: "Chart-review protocol on flagged items: infusion times, documentation, time-based levels",
     out: "Confirmed findings with evidence, ready for correction",
     time: "Scoped per phase",
@@ -463,7 +679,7 @@ export function periodLabel(start?: string | null, end?: string | null): string 
 
 // ── Tier scoping for the engine (scan) ──────────────────────
 // Rapid runs on the claims extract alone, so only claims-based engine rules run:
-// charge-capture companions (CC, CC2, CC9 and CC10 to CC13), denials, NCCI PTP / MUE,
+// charge-capture companions (CC, CC2, CC9 and CC11 to CC13), denials, NCCI PTP / MUE,
 // ED level distribution (X1), the 837 claim-line checks, and the claims-only
 // register rules: modifier 25 (M25), observation (OBS), inpatient-only on
 // outpatient claims (IPO.claim), payments on self-administered drug lines
@@ -472,7 +688,9 @@ export function periodLabel(start?: string | null, end?: string | null): string 
 // 340B, QW, medical necessity, co-billing, skin substitutes) run in Full. Full runs everything except remediation-only
 // rules; Remediation runs everything. The engine has no remediation-only
 // (chart-review) rules yet, so Full and Remediation currently run the same set.
-const CLAIMS_RULE_RE = /^(CC\.|CC\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$|M25\.|OBS\.|IPO\.claim$|637\.paid$|JWZ\.|DAH\.)/;
+// CC-10 (procedure follow-on rates) needs R&U volume and a baseline rate, so it
+// runs in Full only (Rapid has no R&U).
+const CLAIMS_RULE_RE = /^(CC\.|CC(?!10\.)\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$|M25\.|OBS\.|IPO\.claim$|637\.paid$|JWZ\.|DAH\.)/;
 const REMEDIATION_ONLY_RE = /^CHART\./; // reserved for the chart-review protocol
 
 /** Is this engine rule id built from the claims extract (runs in Rapid)? */
@@ -508,12 +726,12 @@ export interface SetupRuleGroup {
 }
 
 export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
-  { key: "companions", name: "Companion charges (CC-1 to CC-13)", tier: "R", needs: "Claims extract",
-    items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_followon", "cc_admin_family", "cc_payer_codes", "cc_ed_dx", "cc_room_board"] },
+  { key: "companions", name: "Companion charges (CC-1 to CC-9, CC-11 to CC-13)", tier: "R", needs: "Claims extract",
+    items: ["cc_companion", "cc_companion_2", "cc_or", "cc_blood", "cc_contrast", "cc_admin_family", "cc_payer_codes", "cc_ed_dx", "cc_room_board"] },
   { key: "claims_edits", name: "Denials, NCCI, add-on, drug waste, NDC", tier: "R", needs: "Claims extract",
     items: ["denials", "ncci_ptp", "ncci_mue", "mod25", "observation", "ipo_claims", "sad_paid", "drug_waste", "drug_admin_order"] },
-  { key: "claims_full", name: "Coverage, co-billing, 340B, waived tests, completeness", tier: "F", needs: "Claims extract, CDM",
-    items: ["med_necessity", "cobilling", "b340", "qw", "billed_not_in_cdm", "skin_subs"] },
+  { key: "claims_full", name: "Coverage, co-billing, 340B, waived tests, completeness, procedure follow-on rates", tier: "F", needs: "Claims extract, CDM, R&U",
+    items: ["cc_followon", "med_necessity", "cobilling", "b340", "qw", "billed_not_in_cdm", "skin_subs"] },
   { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: ["ed_levels"] },
   { key: "modifiers", name: "Modifiers and coding edits", tier: "F", needs: "CDM",
     items: ["modifier_valid", "hardcoded_mod", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },

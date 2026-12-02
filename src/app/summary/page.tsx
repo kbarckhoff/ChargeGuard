@@ -2,7 +2,7 @@ import { PageHead } from "@/components/layout/PageHead";
 import { NoEngagement } from "@/components/engagement/common";
 import { SummaryView } from "@/components/engagement/SummaryView";
 import { pageEngagement } from "@/lib/page-engagement";
-import { grossReviewed, loadFindings, openItemsFor, opportunityFor, ruleValidationOff } from "@/lib/engagement-data";
+import { grossReviewed, loadFindings, openItemsFor, opportunityFor, phaseOverridesFrom, ruleValidationOff } from "@/lib/engagement-data";
 import { TIERS, normalizeTier, periodLabel } from "@/lib/greg-model";
 import { latestDiffFor } from "@/lib/scan-jobs";
 import { diffHeadline } from "@/components/findings2/multi-analyst";
@@ -49,6 +49,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
       workbooksNotBack={wbErr ? 0 : (wbs || []).filter((w: any) => w.status === "sent").length}
       validationOff={await ruleValidationOff(admin)}
       diffHead={head}
+      phaseOverrides={phaseOverridesFrom(a)}
     />
   );
 }

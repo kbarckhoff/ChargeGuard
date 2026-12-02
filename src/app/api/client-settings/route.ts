@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 // Per-client settings for the active client, in organizations.settings:
 //   routing             { [RuleFamily]: Department }  (only overrides are kept)
 //   realization_rates   { [RealizationKey]: 0..1 }
-//   confidence_weights  { High, Expected, Low: 0..1 }
+//   confidence_weights  { High, Medium, Low: 0..1 } (an older Expected key is read as Medium)
 // They apply on the next run (routing, rates) and immediately on Summary (weights).
 // Only platform owners and Super Users (Admin role, src/lib/roles.ts) may save;
 // everyone else gets 403 and sees the page read-only.
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   }
   const weights: Record<string, number> = {};
   for (const k of Object.keys(DEFAULT_CONFIDENCE_WEIGHTS)) {
-    const n = rate(body?.confidence_weights?.[k]);
+    const n = rate(body?.confidence_weights?.[k] ?? (k === "Medium" ? body?.confidence_weights?.Expected : undefined));
     if (n == null) return fail("Confidence weights must be between 0 and 1.");
     weights[k] = n;
   }

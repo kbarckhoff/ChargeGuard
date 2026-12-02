@@ -124,7 +124,7 @@ export async function buildNarrativeDocx(m: DecideModel): Promise<Buffer> {
   children.push(h1("4. Prioritized action list"));
   children.push(p("Ranked by net realizable revenue weighted by confidence. Each action has one owning department."));
   children.push(table(["Rank", "Action", "Owner", "Phase", "Net", "Confidence"],
-    m.actions.slice(0, 40).map((a) => [String(a.rank), a.text + (a.cadence === "One-time" ? " (one-time)" : ""), a.owner, `Phase ${a.phase}`, a.net > 0 ? usdFull(a.net) : "Count only", a.confidence]),
+    m.actions.slice(0, 40).map((a) => [String(a.rank), a.text + (a.cadence === "One-time" ? " (one-time)" : ""), a.owner, `Phase ${a.phase}`, a.net > 0 ? usdFull(a.net) : "Not valued", a.confidence]),
     [7, 42, 18, 9, 12, 12], [0, 4]));
   if (m.actions.length > 40) children.push(p(`${m.actions.length - 40} further actions are listed in the client workbook.`, { color: MUTED, size: 19 }));
 

@@ -34,7 +34,7 @@ import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPr
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
 import { resolveLocality, localityFee, LOCALITY_BLOCK_TEXT, type GpciRow, type LocalityStatus } from "./locality";
 import { runClaimsRules } from "./claims-rules";
-import { runChargeCapturePairRules, runChargeCaptureBatch2Rules, runDenialRules, runPricingVsPaidRules, runProcedureFollowOnRules, runAdminFamilyRules, runPayerSpecificRules, runEdDxCompanionRules, isDenialCode, denialRuleCarc } from "./converge-rules";
+import { runChargeCapturePairRules, runChargeCaptureBatch2Rules, runDenialRules, runPricingVsPaidRules, runProcedureFollowOnRules, runAdminFamilyRules, runPayerSpecificRules, runEdDxCompanionRules, isDenialCode, denialRuleCarc, CC10_FAMILIES, type FollowOnBaseline, type FollowOnCount } from "./converge-rules";
 import { runItemMasterRules } from "./item-master-rules";
 import { runPtpUnbundlingRules, runMueRules } from "./ncci-rules";
 import type { PtpMap } from "./ncci";
@@ -47,10 +47,14 @@ import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
 import {
   engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, netFor, realizationKeyFor, clientSafeText,
-  type Tier, type RuleFamily, type RealizationKey,
+  isActionableRule, ruleMetaFor, notValuedReason, codingMethodFor, secondaryOwnerFor,
+  type Tier, type RuleFamily, type RealizationKey, type RuleMetaOverride,
 } from "./greg-model";
 import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, factKeep, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
 import { carryKey, inheritFields, hadClientWork, reopensDone, type CarryRow } from "./finding-carry";
+
+/** Owner shown on the CC-10 "baseline needed" block. */
+export const BASELINE_OWNER = "Analyst (baseline data)";
 
 /** Prefix of the stand-in line ids used when Rapid runs with no CDM. */
 export const SYNTH = "claims:";
@@ -109,6 +113,10 @@ export interface EngineOptions {
   levelMinVisits?: number;
   /** The engagement's GL / department list (gl_departments). Used for cost-center routing of dual-assigned items when q10 is answered. */
   glDepartments?: GlRow[] | null;
+  /** Rule library override of confidence / cadence (rule_sources.confidence, .cadence); the default map applies otherwise. */
+  ruleMeta?: ((ruleId: string) => RuleMetaOverride | null) | null;
+  /** CC-10 baseline follow-on rates (facility history across several periods, or loaded peer data). None = CC-10 blocked, "baseline needed". */
+  followOnBaseline?: FollowOnBaseline | null;
 }
 
 export interface GregFields {
@@ -127,6 +135,8 @@ export interface GregFields {
   basis: string | null;
   client_issue: string | null;
   client_change: string | null;
+  value_note: string | null;          // why a count-only finding is not valued (client-safe)
+  secondary_dept: string | null;      // also notified (HIM on soft-coded retired-code lines)
 }
 
 export interface EngineFinding extends GregFields {
@@ -163,6 +173,8 @@ export interface EngineOutput {
   part2: { applies: boolean; redacted: number };
   /** Locality pricing status (q1 + GPCI table). */
   locality: LocalityStatus;
+  /** CC-10 follow-on counts by family (store on the engagement: later periods build the baseline from them). */
+  followOn: Record<string, { n: number; hit: number }>;
 }
 
 /** Stand-in CDM lines for Rapid with no CDM: one per billed HCPCS. */
@@ -214,7 +226,8 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "cc_pairs", stage: "claims", evidence: ["claims"], run: (i, c) => runChargeCapturePairRules(c, i.claimsExtract) },
   { id: "cc_batch2", stage: "claims", evidence: ["claims"], run: (i, c) => runChargeCaptureBatch2Rules(c, i.claimsExtract) },
   // Charge-capture batch 3: Greg CC-10..CC-13.
-  { id: "cc_follow_on", stage: "claims", evidence: ["claims"], run: (i, c) => runProcedureFollowOnRules(c, i.claimsExtract) },
+  // CC-10 reports every family's counts (payload.cc10); finishEngine compares them with the baseline.
+  { id: "cc_follow_on", stage: "claims", evidence: ["claims"], run: (i, c) => runProcedureFollowOnRules(c, i.claimsExtract, { all: true }) },
   { id: "cc_admin_family", stage: "claims", evidence: ["claims"], run: (i, c) => runAdminFamilyRules(c, i.claimsExtract) },
   { id: "cc_payer", stage: "claims", evidence: ["claims"], run: (i, c) => runPayerSpecificRules(c, i.claimsExtract) },
   { id: "cc_ed_dx", stage: "claims", evidence: ["claims"], run: (i, c) => runEdDxCompanionRules(c, i.claimsExtract) },
@@ -475,6 +488,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const answered340B = is340B(facts);
   const ruleResultsAll: ScanResult[] = [];
   let heldLocality = 0, heldNoComponents = 0, evaluated = 0, unclear340B = 0, unclearB340 = 0;
+  const cc10: ScanResult[] = [];
   for (const r0 of rest) {
     let r = r0;
     // Setup answers that rule a finding out (not a 340B covered entity, no
@@ -484,6 +498,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       continue;
     }
     if (r.rule_id === GOV_ID) r = { ...r, description: governanceText(r.payload?.gov, facts) };
+    if (r.payload?.cc10) { cc10.push(r); continue; }
     if (r.rule_id === MPFS_CANDIDATE) {
       const c = r.payload?.mpfs as MpfsCandidate;
       if (!c) continue;
@@ -519,6 +534,33 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       engine_ids: !locality.ok || evaluated === 0 ? locActive : [],
     });
   }
+  // ── CC-10 procedure follow-on rates: compared with a baseline, never a guessed rate ──
+  const followOn: Record<string, { n: number; hit: number }> = {};
+  for (const r of cc10) { const c = r.payload!.cc10 as FollowOnCount; followOn[c.fam] = { n: c.n, hit: c.hit }; }
+  const cc10Active = CC10_FAMILIES.map((f) => `CC10.${f.id}`).filter(isActiveRule);
+  const base = opts.followOnBaseline && Object.keys(opts.followOnBaseline.rates || {}).length ? opts.followOnBaseline : null;
+  if (cc10Active.length) {
+    for (const r of cc10) {
+      const c = r.payload!.cc10 as FollowOnCount;
+      const b = base?.rates[c.fam];
+      if (!b || !(b.n > 0)) continue;
+      const bRate = b.hit / b.n;
+      if (!(c.rate < bRate)) continue;
+      const fam = CC10_FAMILIES.find((f) => f.id === c.fam)!;
+      ruleResultsAll.push({
+        ...r,
+        description: `${c.hit} of ${c.n} claims (${Math.round(c.rate * 100)}%) with a ${fam.label} also carried ${fam.expectedLabel}. The baseline rate is ${Math.round(bRate * 100)}% (${b.hit} of ${b.n} claims, ${base!.source}, ${base!.periods} periods), leaving about ${Math.max(1, Math.round((bRate - c.rate) * c.n))} claim(s) of gap to sample. This is a rate gap to review, not a per-claim error.`,
+        payload: { cc10: c, baseline: { rate: bRate, n: b.n, hit: b.hit, source: base!.source, periods: base!.periods } },
+      });
+    }
+    if (!base) {
+      refBlocks.push({ rule: "CC-10", what: "Procedure follow-on charges: baseline needed. The follow-on rate is compared with the facility's own history across several periods or loaded peer data; with neither, no rate is guessed.", question_id: "", owner: BASELINE_OWNER, engine_ids: cc10Active });
+    } else {
+      const missing = CC10_FAMILIES.filter((f) => cc10Active.includes(`CC10.${f.id}`) && !(base.rates[f.id]?.n > 0)).map((f) => `CC10.${f.id}`);
+      if (missing.length) refBlocks.push({ rule: "CC-10", what: `Procedure follow-on charges: baseline needed for ${missing.length} of ${cc10Active.length} procedure families (no earlier-period counts for them).`, question_id: "", owner: BASELINE_OWNER, engine_ids: missing });
+    }
+  }
+
   if (unclear340B || unclearB340) {
     refBlocks.push({ rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis: the 340B answer does not say whether the facility is a covered entity", question_id: "q4", owner: "Pharmacy", engine_ids: [...(unclear340B ? ["15.ASP", "PBU"] : []), ...(unclearB340 ? ["B340.missing"] : [])].filter(isActiveRule) });
   }
@@ -576,6 +618,10 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
     const amount = Number(r.financial_impact) || 0;
     const level = levelFor({ ruleId: r.rule_id, category: r.category, amount });
     const validated = opts.validatedFor ? opts.validatedFor(r.rule_id) : true;
+    const meta = ruleMetaFor(r.rule_id, r.category, opts.ruleMeta ? opts.ruleMeta(r.rule_id) : null);
+    const lineItem = realId ? itemById.get(realId) : null;
+    const secondary = lineItem ? secondaryOwnerFor(r.rule_id, codingMethodFor(lineItem, facts.q31)) : null;
+    const valued = level === "$" && amount > 0;
     const excl = lineTied && opts.priorExclusionFor ? opts.priorExclusionFor(r, itemById.get(realId!)) : null;
     const gross = level === "$" && amount > 0 ? amount : null;
     const synthCode = r.charge_item_id?.startsWith(SYNTH) ? r.charge_item_id.slice(SYNTH.length) : "";
@@ -585,13 +631,13 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       owner_dept: glRouteFor({ ruleId: r.rule_id, category: r.category, item: realId ? itemById.get(realId) : null, facts, gl: opts.glDepartments, routing: opts.routing as any })
         ?? routeFinding(r.rule_id, r.category, opts.routing as any),
       level,
-      client_status: excl ? "excluded" : condense({ level, validated }),
+      client_status: excl ? "excluded" : condense({ level, validated, actionable: isActionableRule(r.rule_id, r.category) }),
       exclude_reason: excl ? (excl.reason || "Excluded on a prior engagement") : null,
       exclude_note: excl ? (excl.note || "Carried from a prior engagement. The line is unchanged.") : null,
       gross_scope: gross,
       net_realizable: gross != null ? Math.round(netFor(gross, realizationKeyFor(r.rule_id, r.category), opts.rates as any) * 100) / 100 : null,
-      confidence: "Expected",
-      cadence: "recurring",
+      confidence: meta.confidence,
+      cadence: meta.cadence,
       line_tied: lineTied,
       basis: lineTied ? null
         : r.payload?.basis ? String(r.payload.basis)
@@ -600,6 +646,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
         : "From the claims extract. Not tied to a single CDM line.",
       client_issue: clientSafeText(r.title) || null,
       client_change: clientSafeText(r.recommendation) || null,
+      value_note: valued || level === "compliance" ? null : (clientSafeText(r.payload?.value_note) || notValuedReason(r.rule_id, r.category, level)),
+      secondary_dept: secondary,
     };
   };
 
@@ -648,5 +696,6 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
     levels: priorLevelsFrom(levelDists),
     part2: { applies: p2, redacted },
     locality,
+    followOn,
   };
 }

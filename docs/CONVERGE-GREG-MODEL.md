@@ -51,11 +51,21 @@ Old routes (`/departments`, `/queue`, `/change-log`, `/audit-log`) stay in the r
 - `DEPARTMENTS` (8): Chargemaster / Finance, Pharmacy, Laboratory, Emergency / Outpatient, Surgery / OR / Endoscopy, Radiology / Imaging, PFS / HIM, Compliance.
 - `routeFinding(ruleId, category)` → owning department per Greg's Part D table (#20 → Chargemaster / Finance).
 - `reportTabFor(ruleId, category)` → Greg's internal report tab name; `NOT_TIED = "Not tied to a CDM line"`.
-- `levelFor(...)`, `condense(finding)` → included vs internal_only (actionable AND ($ OR gate OR compliance); unvalidated rule → internal_only).
-- `DEFAULT_REALIZATION_RATES`, `DEFAULT_CONFIDENCE_WEIGHTS` (High 1, Expected 0.75, Low 0.5), `netFor(gross, rateKey)`.
+- `levelFor(...)`, `condense(finding)` → included vs internal_only (actionable rule → included at any level, count-only findings as "Not valued"; internal-only rules in `INTERNAL_ONLY_RULES`; unvalidated rule → internal_only).
+- `DEFAULT_REALIZATION_RATES`, `DEFAULT_CONFIDENCE_WEIGHTS` (High 1, Medium 0.75, Low 0.5; a stored Expected reads as Medium), `netFor(gross, rateKey)`.
 - `TIERS` metadata and which rule groups/files each tier needs.
 
 ## Register rules (Dec 2026): `src/lib/register-rules.ts`, `src/lib/gl-routing.ts`
 - The register refs that had no engine rule: #34 (M25.*), #33 (OBS.*), #25 (IPO.claim, IPO.cdm), #9 (SIA.above, split out of SIA), #15 (637.paid), #16 (637.exception), #24 (JWZ.missing), #26 (B340.missing), #1 QW (QW.missing, routed to Laboratory), #30 (MN.review), #23 (COB.*), #39 (DAH.multi_initial), #42 (SHC.hardcoded), #28/#36 (GOV.log, always internal only), #29 (BNC; the legacy 837 CNIC also maps here), #45 (SKIN.*), #46 (BLOOD.none), #47 (PBD.missing), CC-9 (CC9.rb_over / rb_under).
 - Rapid runs the claims-only ones (M25, OBS, IPO.claim, 637.paid, JWZ, DAH, CC9); q5 is now asked in Rapid for JW/JZ. Gates: q4 (#26), q5 (#24), q7 (#45), q8 (QW), q13 (#30), q16 (#46), q19 (#47, the closest question to off-campus provider-based departments). `factKeep` (setup-questions.ts) drops findings an answer rules out.
 - Cost-center routing (q10): when answered and the GL list is loaded, clinical findings on dual-assigned lines (IOLs, skin substitutes) route to the department of the line's GL entry (charge prefix, else cost center = revenue code family). Client routing overrides win; functional findings keep their owner.
+
+## Expert answers (Dec 2026): `supabase-greg-answers-migration.sql`
+- Not valued: count-only findings from actionable rules are client-facing, routed to the owning department, with a reason (`findings.value_note`), never in a dollar total. Department workbook tabs have a Not valued block. Internal only: governance log, inventories (15, 8.Q, SIA.above), RVU, level distribution counts (X*.dist), BNC / CNIC, NC, PC.packaged / PC.multiline (`INTERNAL_ONLY_RULES`).
+- Confidence (High / Medium / Low) and cadence (recurring / one_time) per rule: defaults in `RULE_DEFAULTS` (every register ref) with engine-id refinements; overrides in `rule_sources.confidence` / `.cadence`, edited in the Rule library; the scan applies override > default (`ruleMetaFor`, `libraryLookups`).
+- Phases by test (1 CDM correction, 2 department workflow, 3 price change, 4 structural / monitoring) in `RULE_DEFAULTS`; per-engagement override per rule family in `audits.metadata.phase_overrides` (Summary phases card, `/api/summary/phases`).
+- Realization rates stay placeholders: Start Here has an editable assumptions block (net cells are formulas on it); the internal report lists them.
+- L3.low: valued on Medicare volume only ((CLFS - price) x units x Medicare $ / gross, Medicare Advantage excluded, only when the price is below CLFS); packaged lab (N, Q4) and lines with no Medicare split are counted, not valued.
+- CC-10: Full only; compared with a baseline (two or more earlier periods' `audits.metadata.follow_on_counts`, or loaded peer data, not built yet); with none it is blocked "baseline needed".
+- #20: one primary owner (Chargemaster / Finance); HIM is a secondary owner on soft-coded lines (`findings.secondary_dept`). Line tables carry a Coding method dropdown read back on import into `charge_items.coding_method`; blank surgical CPTs (10000-69999) default to soft-coded; setup question q31.
+- Findings page filter "Not yet validated" (internal); Rule library batch validation (`/api/rules/validate-batch`).

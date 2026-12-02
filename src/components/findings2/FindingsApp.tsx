@@ -280,6 +280,11 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
             {LEVEL_FILTERS.map((l) => <option key={l.value} value={l.value}>{l.label}</option>)}
           </select>
         </Field>
+        <Field label="Validation" hint="Internal view. Findings from rules not yet validated in the Rule library stay out of every client output.">
+          <label className="flex gap-2 items-center text-[12px] text-[#1E293B] cursor-pointer" onClick={() => changeFilters({ unvalidated: !filters.unvalidated })}>
+            <span className={`f2toggle ${filters.unvalidated ? "on" : ""}`} />Not yet validated
+          </label>
+        </Field>
         <Field label="Search">
           <input className="f2input" placeholder={byFinding ? "Code, rule, finding" : "Code, charge #, description"} value={qInput} onChange={(e) => setQInput(e.target.value)} />
         </Field>
@@ -386,6 +391,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         <span className="text-[11px] text-[#64748B]">Line items selected: {sel.length}</span>
         {sel.length ? <button className="text-[11px] text-[#197FF9]" onClick={() => setSel([])}>Clear</button> : null}
         {filters.keys.length ? <span className="f2tag">Findings: {filters.keys.length} selected <button onClick={() => changeFilters({ keys: [] })} aria-label="Clear findings filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
+        {filters.unvalidated ? <span className="f2tag">Not yet validated <button onClick={() => changeFilters({ unvalidated: false })} aria-label="Clear the not yet validated filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         {Object.keys(colFilters).length ? <span className="f2tag">Column filters: {Object.keys(colFilters).length} <button onClick={() => { setColFilters({}); setPage(1); }} aria-label="Clear column filters"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         <div className="flex-1" />
         <label className="text-[11px] text-[#64748B] flex gap-1.5 items-center cursor-pointer" onClick={() => { setOnlyFlag(!onlyFlag); setPage(1); }}>

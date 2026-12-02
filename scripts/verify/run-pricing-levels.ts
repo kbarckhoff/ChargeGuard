@@ -157,7 +157,7 @@ const TEST_BENCH = [
       check(`${g.rule}: unanswered ${g.questions.join("/")} -> blocked with question id and owner, no findings`, !!b && g.questions.includes(b.question_id) && !!b.owner && !out.findings.some((f) => g.engineIds.includes(f.rule_id)), b);
     }
     const answered = run(full, ALL_FACTS);
-    check("all answered: only reference-data blocks remain (Locality)", answered.blockedRules.every((b) => b.question_id === "" && b.rule === "Locality"), answered.blockedRules.map((b) => b.rule));
+    check("all answered: only reference-data blocks remain (Locality; CC-10 waits on a baseline)", answered.blockedRules.every((b) => b.question_id === "" && (b.rule === "Locality" || b.rule === "CC-10")), answered.blockedRules.map((b) => b.rule));
     const notBuilt = SETUP_GATES.filter((g) => !g.engineIds.length).map((g) => g.rule).sort();
     check("the only gate with no engine rules is cost-center routing (it changes the owner, never blocks)", JSON.stringify(notBuilt) === JSON.stringify(["Cost-center routing"]) && !blockedRulesFor({}, "full").some((b) => notBuilt.includes(b.rule)), notBuilt);
     // 340B drug payment basis

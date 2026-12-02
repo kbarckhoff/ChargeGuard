@@ -14,7 +14,7 @@
 
 import { createHash } from "crypto";
 import {
-  ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS, DEPARTMENTS, normalizeTier,
+  ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS, DEPARTMENTS, normalizeTier, normWeights,
   type RuleFamily,
 } from "./greg-model";
 import { normalizeFacility } from "./rule-catalog";
@@ -43,7 +43,7 @@ export interface EngagementState {
   };
   setup_answers: Record<string, any>;
   rule_toggles: { disabled: string[] };
-  rule_validation: { rule_id: string; status: string; source: string | null; version_checked: string | null }[] | null;
+  rule_validation: { rule_id: string; status: string; source: string | null; version_checked: string | null; confidence?: string | null; cadence?: string | null }[] | null;
   routing: { overrides: Record<string, string>; resolved: Record<RuleFamily, string> };
   realization_rates: { overrides: Record<string, number>; effective: Record<string, number> };
   confidence_weights: { overrides: Record<string, number>; effective: Record<string, number> };
@@ -122,9 +122,13 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
 
   let ruleValidation: EngagementState["rule_validation"] = null;
   try {
-    const { data, error } = await db.from("rule_sources").select("rule_id, status, source, version_checked");
-    if (!error) ruleValidation = ((data as any[]) || []).map((r) => ({ rule_id: String(r.rule_id), status: String(r.status), source: r.source ?? null, version_checked: r.version_checked ?? null }))
-      .sort((a, b) => a.rule_id.localeCompare(b.rule_id));
+    // confidence / cadence overrides: supabase-greg-answers-migration.sql (read without them before it runs).
+    let { data, error } = await db.from("rule_sources").select("rule_id, status, source, version_checked, confidence, cadence");
+    if (error) ({ data, error } = await db.from("rule_sources").select("rule_id, status, source, version_checked"));
+    if (!error) ruleValidation = ((data as any[]) || []).map((r) => ({
+      rule_id: String(r.rule_id), status: String(r.status), source: r.source ?? null, version_checked: r.version_checked ?? null,
+      ...(r.confidence ? { confidence: String(r.confidence) } : {}), ...(r.cadence ? { cadence: String(r.cadence) } : {}),
+    })).sort((a, b) => a.rule_id.localeCompare(b.rule_id));
   } catch { /* table missing: validation not applied */ }
 
   const row_counts: Partial<Record<InputTable, number>> = {};
@@ -157,7 +161,7 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
     rule_validation: ruleValidation,
     routing: { overrides, resolved },
     realization_rates: { overrides: rr, effective: { ...DEFAULT_REALIZATION_RATES, ...rr } },
-    confidence_weights: { overrides: cw, effective: { ...DEFAULT_CONFIDENCE_WEIGHTS, ...cw } },
+    confidence_weights: { overrides: cw, effective: { ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(cw) || {}) } },
     inputs: { source: batches && batches.length ? "import_batches" : "row_counts", row_counts, batches: batches && batches.length ? batches : null },
     ref_vintage: await readRefVintage(db),
   };

@@ -6,7 +6,9 @@
 //   Start Here    ranked actions (rank, action, owner, phase, net realizable $,
 //                 confidence); each owner cell links to that department's tab
 //   <Department>  one tab per owning department with at least one qualifying
-//                 finding: Questions block, then Lines to correct (fixed columns)
+//                 finding: Questions block, then Lines to correct (fixed columns,
+//                 incl. Coding method and Also notify), then Not valued (count and
+//                 reason, no dollars) and, for HIM, Shared with you
 //   Open Items    setup questions that block rules, with YOUR ANSWER
 // Department workbook: the same three kinds of sheet for one department, for
 // sending to that department alone. The importer accepts both.
@@ -18,7 +20,8 @@
 // the Row ID can go stale; the importer then matches the row by its key.
 //
 // Sheets are protected without a password (Review > Unprotect Sheet opens them).
-// Only YOUR ANSWER and Status cells are unlocked and shaded; Status is a
+// Only YOUR ANSWER, Status, Coding method (line tables) and the Start Here
+// realization-rate cells are unlocked and shaded; Status is a
 // dropdown (Open / Done / Won't change / Question) that also accepts a reason
 // after Won't change ("Won't change: contract carve-out").
 //
@@ -27,15 +30,20 @@
 // text cell we write goes through clientSafe(), and the violations list re-scans
 // what we wrote; the build route refuses to hand out a file that fails it.
 
-import { clientSafeText, DEPARTMENTS } from "./greg-model";
+import { clientSafeText, DEPARTMENTS, CODING_METHODS, NOT_VALUED, REALIZATION_LABELS, DEFAULT_REALIZATION_RATES, type RealizationKey } from "./greg-model";
 import { carryKey } from "./finding-carry";
-import { money, PHASES, type OppAction } from "./opportunity";
+import { money, PHASES, type NotValuedRow, type OppAction } from "./opportunity";
 import { ExcelJS, applyProps, readWorkbook, toBytes, type CellValue } from "./sheet";
 
 export const ROW_ID = "Row ID";
 export const ROW_KEY = "Row Key";
 export const Q_HEADERS = ["Priority", "Level", "Question", "Topic", "Why / what it unlocks", "Suggested answerer", "YOUR ANSWER", "Status", ROW_ID, ROW_KEY];
-export const L_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "What to change", "Gross $", "MC+MA $", "Status", ROW_ID, ROW_KEY];
+// Lines: Status, Row ID and Row Key stay in columns 8 to 10 (the question block's
+// positions, so the hidden columns line up); Coding method (the hospital fills it
+// in) and Also notify (a secondary owner) follow in 11 and 12.
+export const L_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "What to change", "Gross $", "MC+MA $", "Status", ROW_ID, ROW_KEY, "Coding method", "Also notify"];
+export const NV_HEADERS = ["Findings", "Value", "Issue", "Why it is not valued"];
+export const SHARED_HEADERS = ["CDM Code", "HCPCS", "Description", "Issue", "Owner", "Why you are told"];
 export const O_HEADERS = ["Question", "Why it matters", "YOUR ANSWER", ROW_ID];
 export const O_HEADERS_ALL = ["Question", "Why it matters", "For", "YOUR ANSWER", ROW_ID];
 export const START_HEADERS = ["Rank", "Action", "Owner", "Phase", "Net realizable $", "Recurring or one-time", "Confidence"];
@@ -117,7 +125,13 @@ export interface WbLine {
   mcma: number | null;
   status: string;        // "" | Done | Won't change: note
   key?: string;          // encoded stable key (rowKeyFor)
+  codingMethod?: string; // Soft-coded | Hard-coded | "" (the hospital completes it)
+  alsoNotify?: string;   // secondary owner (HIM on soft-coded retired-code lines)
 }
+/** A line owned by another department that this department is told about (read only). */
+export interface WbShared { cdmCode: string; hcpcs: string; description: string; issue: string; owner: string; why: string }
+/** Extra blocks on a department tab. */
+export interface WbDeptExtras { notValued?: NotValuedRow[]; shared?: WbShared[] }
 export interface WbOpenItem { qid: string; question: string; why: string; answer: string; dept?: string }
 
 /** Title block shown at the top of every client sheet. */
@@ -257,35 +271,62 @@ async function protect(ws: WS) {
 
 // ── Start Here ──────────────────────────────────────────────
 const startText = (a: OppAction) => clientSafe(a.text);
+const PCT_FMT = "0%";
 
-function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], intro: string, linkTo: Map<string, string>) {
+/**
+ * Start Here: headline, ranked actions, and the realization-rate assumptions.
+ * The rates are placeholders the client can change: each action's net is a
+ * formula (gross behind it x its rate cell), and the headline sums those cells,
+ * so a changed rate flows through. Count-only actions carry no dollars.
+ */
+function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], intro: string, linkTo: Map<string, string>, rates?: Partial<Record<RealizationKey, number>> | null) {
   const ws = wb.addWorksheet("Start Here", { properties: { tabColor: { argb: NAVY } } });
-  setWidths(ws, [12, 70, 28, 12, 18, 16, 13]);
+  setWidths(ws, [12, 70, 28, 12, 18, 16, 13, 14], [7]);
   let r = titleBlock(ws, "Start Here", meta, START_HEADERS.length);
   const rec = actions.filter((a) => a.cadence !== "one_time"), one = actions.filter((a) => a.cadence === "one_time");
   const sum = (xs: OppAction[], k: "net" | "low" | "high") => xs.reduce((s, a) => s + a[k], 0);
   note(ws, r, intro, START_HEADERS.length, 32); r++;
-  // Headline: recurring and one-time are never added together.
-  const kpis: [string, number, string][] = [
-    ["Net recurring per year (expected)", sum(rec, "net"), `Range ${money(sum(rec, "low"))} to ${money(sum(rec, "high"))}`],
-    ["Net one-time", sum(one, "net"), one.length ? `Range ${money(sum(one, "low"))} to ${money(sum(one, "high"))}` : ""],
+  // Headline: recurring and one-time are never added together. Formulas are filled in once the table rows are known.
+  const kpiRows: { row: number; cadence: "Recurring" | "One-time"; value: number }[] = [];
+  const kpis: [string, number, string, "Recurring" | "One-time"][] = [
+    ["Net recurring per year (expected)", sum(rec, "net"), `Range ${money(sum(rec, "low"))} to ${money(sum(rec, "high"))} at the rates below`, "Recurring"],
+    ["Net one-time", sum(one, "net"), one.length ? `Range ${money(sum(one, "low"))} to ${money(sum(one, "high"))} at the rates below` : "", "One-time"],
   ];
-  for (const [k, v, band] of kpis) {
-    const a = ws.getCell(r, 2), b = ws.getCell(r, 5), c = ws.getCell(r, 3);
+  for (const [k, v, band, cad] of kpis) {
+    const a = ws.getCell(r, 2), c = ws.getCell(r, 3);
     a.value = k; a.font = { bold: true, size: 10, color: { argb: INK } };
-    b.value = Math.round(v); b.numFmt = MONEY_FMT; b.font = { bold: true, size: 11, color: { argb: NAVY } };
     c.value = band; c.font = { size: 10, color: { argb: MUTED } };
+    kpiRows.push({ row: r, cadence: cad, value: v });
     r++;
   }
   r++;
   const hdr = r;
   headerRow(ws, hdr, START_HEADERS);
+  const g = ws.getCell(hdr, 8); g.value = "Gross behind net"; g.font = { bold: true, size: 10, color: { argb: NAVY } };
   r++;
+  const first = r;
+  const used: RealizationKey[] = [];
+  for (const a of actions) if (a.net > 0 && a.gross > 0 && a.rateKey && !used.includes(a.rateKey)) used.push(a.rateKey);
+  // Assumptions block sits under the table: action rows + one blank row + label + note + header.
+  const last = first + Math.max(actions.length, 1) - 1;
+  const asmStart = last + 2;
+  const rateRow = new Map<RealizationKey, number>(used.map((k, i) => [k, asmStart + 3 + i]));
+  const rateOf = (k: RealizationKey) => rates?.[k] ?? DEFAULT_REALIZATION_RATES[k];
+  const shown = { Recurring: 0, "One-time": 0 } as Record<string, number>;
   actions.forEach((a, i) => {
     const row = ws.getRow(r);
     const tab = linkTo.get(a.owner);
-    const vals: CellValue[] = [i + 1, startText(a), a.owner, `Phase ${a.phase}`, a.net > 0 ? Math.round(a.net) : null, a.cadence === "one_time" ? "One-time" : "Recurring", a.confidence];
+    const rr = a.net > 0 && a.gross > 0 ? rateRow.get(a.rateKey) : undefined;
+    // Cached result = what Excel computes from the cells (gross x rate); the workbook recalculates on open.
+    const val = a.net > 0 ? (rr ? Math.round(a.gross * rateOf(a.rateKey)) : Math.round(a.net)) : 0;
+    shown[a.cadence === "one_time" ? "One-time" : "Recurring"] += val;
+    const netCell: CellValue = a.net > 0
+      ? (rr ? ({ formula: `ROUND(H${r}*E${rr},0)`, result: val } as any) : val)
+      : null;
+    const vals: CellValue[] = [i + 1, startText(a), a.owner, `Phase ${a.phase}`, netCell, a.cadence === "one_time" ? "One-time" : "Recurring", a.confidence];
     vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { money: j === 4, band: i % 2 === 1 }); });
+    if (a.net <= 0) { const c = row.getCell(5); c.value = NOT_VALUED; c.font = { size: 10, color: { argb: MUTED } }; }
+    const gc = row.getCell(8); gc.value = rr ? Math.round(a.gross * 100) / 100 : null; gc.numFmt = MONEY_FMT;
     if (tab) {
       const c = row.getCell(3);
       c.value = { formula: `HYPERLINK("#'${tab.replace(/'/g, "''")}'!A1","${a.owner.replace(/"/g, '""')}")`, result: a.owner } as any;
@@ -294,6 +335,26 @@ function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], 
     r++;
   });
   if (!actions.length) { ws.getCell(r, 2).value = "No actions yet."; r++; }
+  for (const k of kpiRows) {
+    const b = ws.getCell(k.row, 5);
+    b.value = actions.length
+      ? ({ formula: `SUMIF(F${first}:F${last},"${k.cadence}",E${first}:E${last})`, result: shown[k.cadence] } as any)
+      : 0;
+    b.numFmt = MONEY_FMT; b.font = { bold: true, size: 11, color: { argb: NAVY } };
+  }
+  // Assumptions you can change.
+  r = asmStart;
+  sectionLabel(ws, r, "Assumptions you can change"); r++;
+  note(ws, r, "Realization rates turn the gross dollars behind each action into the net figure. They are placeholder rates until your team confirms them. Change a rate in a shaded cell and the net column and the totals above update. Findings marked Not valued are counted, never added to the totals.", START_HEADERS.length, 44); r++;
+  const ah = ws.getRow(r);
+  [["Finding type", 2], ["Realization rate", 5]].forEach(([t, c]) => { const x = ah.getCell(c as number); x.value = t as string; x.font = { bold: true, color: { argb: NAVY }, size: 10 }; x.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEAD_FILL } }; x.border = BORDER; });
+  r++;
+  for (const k of used) {
+    const a = ws.getCell(r, 2); a.value = clientSafe(REALIZATION_LABELS[k]); bodyCell(a);
+    const v = ws.getCell(r, 5); v.value = rates?.[k] ?? DEFAULT_REALIZATION_RATES[k]; inputCell(v); v.numFmt = PCT_FMT;
+    r++;
+  }
+  if (!used.length) { ws.getCell(r, 2).value = "No valued actions yet, so no rates apply."; ws.getCell(r, 2).font = { italic: true, size: 10, color: { argb: MUTED } }; r++; }
   ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
   return ws;
 }
@@ -301,12 +362,21 @@ function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], 
 // ── Department tab ──────────────────────────────────────────
 interface Written { questions: number; lines: number }
 
-function addDepartmentSheet(wb: ExcelJS.Workbook, meta: WbMeta, department: string, questions: WbQuestion[], lines: WbLine[], violations: string[]): Written {
+function codingDropdown(c: ExcelJS.Cell) {
+  c.dataValidation = {
+    type: "list", allowBlank: true, formulae: [`"${CODING_METHODS.join(",")}"`],
+    showInputMessage: true, promptTitle: "Coding method",
+    prompt: "Soft-coded: HIM coders assign the code on the claim. Hard-coded: the CDM line carries the code.",
+    showErrorMessage: true, errorStyle: "information", errorTitle: "Coding method", error: "Use Soft-coded or Hard-coded.",
+  };
+}
+
+function addDepartmentSheet(wb: ExcelJS.Workbook, meta: WbMeta, department: string, questions: WbQuestion[], lines: WbLine[], violations: string[], extras: WbDeptExtras = {}): Written {
   const ws = wb.addWorksheet(sheetName(department));
-  setWidths(ws, [13, 13, 52, 24, 44, 22, 36, 20, 4, 4], [8, 9]);
+  setWidths(ws, [13, 13, 52, 24, 44, 22, 36, 20, 4, 4, 16, 18], [8, 9]);
   const span = 8;
   let r = titleBlock(ws, department, meta, span);
-  note(ws, r, "Please answer the questions in the YOUR ANSWER column, set each line's Status, and send this file back. For a line you won't change, pick Won't change and add the reason after a colon, for example: Won't change: contract carve-out. Only the shaded cells can be edited.", span, 44);
+  note(ws, r, "Please answer the questions in the YOUR ANSWER column, set each line's Status and Coding method, and send this file back. For a line you won't change, pick Won't change and add the reason after a colon, for example: Won't change: contract carve-out. Only the shaded cells can be edited.", span, 44);
   r += 2;
 
   const firstHeader = r + 1;
@@ -339,9 +409,45 @@ function addDepartmentSheet(wb: ExcelJS.Workbook, meta: WbMeta, department: stri
     });
     const st = row.getCell(8); st.value = l.status || "Open"; inputCell(st); statusDropdown(st);
     row.getCell(9).value = l.id; row.getCell(10).value = l.key || "";
+    const cm = row.getCell(11); cm.value = l.codingMethod || null; inputCell(cm); codingDropdown(cm);
+    const an = row.getCell(12); an.value = l.alsoNotify || null; bodyCell(an, { band: i % 2 === 1 });
     r++;
   });
   if (!lines.length) { ws.getCell(r, 3).value = "No lines to correct for this department."; ws.getCell(r, 3).font = { italic: true, size: 10, color: { argb: MUTED } }; r++; }
+
+  // Not valued: count-only findings, a count and a reason, never dollars (never in any total).
+  const nv = extras.notValued || [];
+  if (nv.length) {
+    r++;
+    sectionLabel(ws, r, NOT_VALUED); r++;
+    note(ws, r, "These findings carry no dollar figure, so they are counted here and never added to any total. Each one is also listed under Lines to correct.", span, 30); r++;
+    headerRow(ws, r, NV_HEADERS);
+    ws.mergeCells(r, 4, r, 8);
+    r++;
+    nv.forEach((x, i) => {
+      const row = ws.getRow(r);
+      const vals: CellValue[] = [x.findings, NOT_VALUED, clientSafe(x.text), clientSafe(x.reason)];
+      vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { band: i % 2 === 1 }); if (j >= 2 && hasClientViolation(v)) violations.push(String(v)); });
+      ws.mergeCells(r, 4, r, 8);
+      row.height = 30;
+      r++;
+    });
+  }
+
+  // Shared with this department: lines another department owns where this one is told too (read only).
+  const sh = extras.shared || [];
+  if (sh.length) {
+    r++;
+    sectionLabel(ws, r, "Shared with you"); r++;
+    note(ws, r, "Lines another department owns that also need your team. No status is needed here; the owning department sets it.", span, 30); r++;
+    headerRow(ws, r, SHARED_HEADERS); r++;
+    sh.forEach((x, i) => {
+      const row = ws.getRow(r);
+      const vals: CellValue[] = [x.cdmCode, x.hcpcs, x.description, clientSafe(x.issue), x.owner, clientSafe(x.why)];
+      vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { band: i % 2 === 1 }); if (j <= 1) c.numFmt = "@"; if ((j === 3 || j === 5) && hasClientViolation(v)) violations.push(String(v)); });
+      r++;
+    });
+  }
 
   // Freeze the column header when only one block has rows; with both, keep the title in view.
   const split = !lines.length ? firstHeader : !questions.length ? linesHeader : 1;
@@ -389,15 +495,18 @@ export async function buildDepartmentWorkbook(args: {
   lines: WbLine[];
   openItems: WbOpenItem[];
   meta?: Partial<WbMeta>;
+  extras?: WbDeptExtras;
+  rates?: Partial<Record<RealizationKey, number>> | null;
 }): Promise<BuiltFile> {
   const meta = metaOf(args);
   const wb = new ExcelJS.Workbook();
+  wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
   applyProps(wb, { title: `${args.department} workbook`, subject: args.marker, company: args.clientName, comments: `Version ${args.version}` });
   const violations: string[] = [];
   const tab = sheetName(args.department);
   const sh = addStartHere(wb, meta, args.actions,
-    `What to fix first, who owns it and what it is worth. Your department's questions and lines are on the ${tab} tab.`, new Map([[args.department, tab]]));
-  addDepartmentSheet(wb, meta, args.department, args.questions, args.lines, violations);
+    `What to fix first, who owns it and what it is worth. Your department's questions and lines are on the ${tab} tab.`, new Map([[args.department, tab]]), args.rates);
+  addDepartmentSheet(wb, meta, args.department, args.questions, args.lines, violations, args.extras);
   addOpenItems(wb, meta, args.openItems, false, violations);
   for (const a of args.actions) if (hasClientViolation(startText(a))) violations.push(a.text);
   for (const ws of wb.worksheets) await protect(ws);
@@ -414,29 +523,32 @@ export async function buildClientWorkbook(args: {
   marker: string;           // "auditId|*"
   version?: number;
   actions: OppAction[];
-  departments: { department: string; questions: WbQuestion[]; lines: WbLine[] }[];
+  departments: { department: string; questions: WbQuestion[]; lines: WbLine[]; extras?: WbDeptExtras }[];
   openItems: WbOpenItem[];  // each with dept
   meta?: Partial<WbMeta>;
+  rates?: Partial<Record<RealizationKey, number>> | null;
 }): Promise<BuiltFile & { tabs: string[] }> {
   const meta = metaOf(args);
   const wb = new ExcelJS.Workbook();
+  wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
   applyProps(wb, { title: "Client workbook", subject: args.marker, company: args.clientName, comments: `Version ${args.version || 1}` });
   const violations: string[] = [];
   const depts = args.departments.filter((d) => d.questions.length || d.lines.length);
   const links = new Map(depts.map((d) => [d.department, sheetName(d.department)]));
   addStartHere(wb, meta, args.actions,
-    `${args.clientName}: what to fix first, who owns it and what it is worth. Click an owner to go to that department's tab, where its questions and correction lines sit.`, links);
-  for (const d of depts) addDepartmentSheet(wb, meta, d.department, d.questions, d.lines, violations);
+    `${args.clientName}: what to fix first, who owns it and what it is worth. Click an owner to go to that department's tab, where its questions and correction lines sit.`, links, args.rates);
+  for (const d of depts) addDepartmentSheet(wb, meta, d.department, d.questions, d.lines, violations, d.extras);
   addOpenItems(wb, meta, args.openItems, true, violations);
   for (const a of args.actions) if (hasClientViolation(startText(a))) violations.push(a.text);
   for (const ws of wb.worksheets) await protect(ws);
   return { buffer: Buffer.from(await toBytes(wb)), violations, tabs: wb.worksheets.map((w) => w.name) };
 }
 
-export async function buildStartHereWorkbook(clientName: string, actions: OppAction[], meta?: Partial<WbMeta>): Promise<BuiltFile> {
+export async function buildStartHereWorkbook(clientName: string, actions: OppAction[], meta?: Partial<WbMeta>, rates?: Partial<Record<RealizationKey, number>> | null): Promise<BuiltFile> {
   const wb = new ExcelJS.Workbook();
+  wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
   applyProps(wb, { title: "Start Here", company: clientName });
-  addStartHere(wb, { clientName, ...(meta || {}) } as WbMeta, actions, `${clientName}: what to fix first, who owns it and what it is worth.`, new Map());
+  addStartHere(wb, { clientName, ...(meta || {}) } as WbMeta, actions, `${clientName}: what to fix first, who owns it and what it is worth.`, new Map(), rates);
   await protect(wb.worksheets[0]);
   const violations = actions.map(startText).filter(hasClientViolation);
   return { buffer: Buffer.from(await toBytes(wb)), violations };
@@ -510,7 +622,7 @@ export async function aoaWorkbook(sheet: string, aoa: (string | number | null)[]
 
 // ── Parse a returned workbook ───────────────────────────────
 export interface ParsedQuestion { id: string; key: string | null; question: string; answer: string; status: string; sheet: string; dept: string | null }
-export interface ParsedLine { id: string; key: string | null; cdmCode: string; description: string; status: string; sheet: string; dept: string | null }
+export interface ParsedLine { id: string; key: string | null; cdmCode: string; description: string; status: string; sheet: string; dept: string | null; codingMethod: string }
 export interface ParsedOpenItem { qid: string; question: string; answer: string }
 export interface ParsedWorkbook {
   marker: string | null;
@@ -565,7 +677,8 @@ export async function parseReturnedWorkbook(buf: ArrayBuffer | Uint8Array): Prom
         for (const r of b.rows) {
           const id = cell(r[idCol]);
           if (!id) continue;
-          res.lines.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]), sheet: name, dept });
+          const cmAt = c("coding method");
+          res.lines.push({ id, key: decodeRowKey(cell(r[c(ROW_KEY.toLowerCase())])), cdmCode: cell(r[c("cdm code")]), description: cell(r[c("description")]), status: cell(r[c("status")]), sheet: name, dept, codingMethod: cmAt >= 0 ? cell(r[cmAt]) : "" });
         }
       } else if (h.includes("why it matters") && h.includes("your answer")) {
         const b = block(rows, i);

@@ -72,6 +72,7 @@ add({ code: "30082565", desc: "Creatinine blood", hcpcs: "82565", rev: "0301", d
 add({ code: "30082465", desc: "Cholesterol serum total", hcpcs: "82465", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2: lipid panel not built)", units: 120 });
 add({ code: "30083718", desc: "HDL cholesterol", hcpcs: "83718", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 115 });
 add({ code: "30084478", desc: "Triglycerides", hcpcs: "84478", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 118 });
+// 85025 is packaged under OPPS (Q4) and priced above CLFS: since Dec 2026 L3.low fires but is counted, not valued (Medicare share 42%).
 add({ code: "30085025", desc: "CBC with auto diff", hcpcs: "85025", rev: "0305", price: 11.66, dept: "Laboratory", tag: "D-LAB-BELOW-CLFS (L3.low)", units: 6100 });
 add({ code: "30085027", desc: "CBC automated", hcpcs: "85027", rev: "0305", dept: "Laboratory", tag: "clean", units: 700 });
 add({ code: "30036415", desc: "Venipuncture routine", hcpcs: "36415", rev: "0300", dept: "Laboratory", tag: "clean", units: 9800 });
@@ -386,7 +387,8 @@ rep(2, () => claim([{ h: "99291", rev: "0450" }, { h: "G0390", rev: "0681" }], {
 // G0168 to a non-Medicare payer (CC12.g0168_nonmedicare, anchor G0168); Medicare clean
 rep(3, () => claim([{ h: "99283", rev: "0450" }, { h: "G0168", rev: "0450" }], { dx: "S01.01XA", payer: "Aetna" }));
 rep(3, () => claim([{ h: "99283", rev: "0450" }, { h: "G0168", rev: "0450" }], { dx: "S01.01XA", payer: "Medicare" }));
-// Joint aspiration/injection with no fluid study (CC10.fluid, anchor 20610)
+// Joint aspiration/injection with no fluid study (CC10.fluid, anchor 20610). Since Dec 2026 CC-10 needs a baseline:
+// blocked in the golden runs, fires in run-scenarios (8) with a TEST baseline of two earlier periods.
 rep(8, () => claim([{ h: "G0463", rev: "0510" }, { h: "20610", rev: "0761" }], { dx: "M17.11" }));
 // EGD/colonoscopy with pathology (CC10.path clean: 11 of 12 = 92% >= 80%)
 rep(11, () => claim([{ h: "43239", rev: "0750" }, { h: "88305", rev: "0312" }, { rev: "0370", billed: 500 }, { rev: "0710", billed: 400 }], { dx: "K21.9" }));

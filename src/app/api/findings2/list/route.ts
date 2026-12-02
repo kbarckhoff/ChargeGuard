@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
-import { isMissingColumnError } from "@/lib/greg-model";
-import { auditContext, loadAllFindings, selectFindingsPart2Safe } from "@/components/findings2/server";
+import { isMissingColumnError, isRuleValidated } from "@/lib/greg-model";
+import { auditContext, loadAllFindings, loadRuleSources, selectFindingsPart2Safe } from "@/components/findings2/server";
 import { assignedIds, editMetaFor } from "@/components/findings2/multi-analyst";
 import {
   PAGE_SIZE, FULL_COLS, NOT_TIED, CDM_FIELD_SET, EMPTY_FILTERS, hasFindingFilter, isTied, matchFinding, safeTerm, tabOf,
@@ -38,6 +38,14 @@ export async function POST(request: Request) {
       const mine = await assignedIds(db, audit.id, ctx.userId);
       if (!mine) return NextResponse.json({ error: "The Assigned to me filter needs supabase-multi-analyst-migration.sql. Run it in Supabase, then reload." }, { status: 409 });
       all.rows = all.rows.filter((f) => mine.has(f.id));
+    }
+
+    // "Not yet validated" (internal view): findings whose rule (or register ref) is
+    // not validated in the Rule library, to check against the sample while
+    // validating in batches. With an empty library nothing is validated yet.
+    if (filters.unvalidated) {
+      const src = await loadRuleSources(db);
+      all.rows = all.rows.filter((f) => !isRuleValidated(f.rule_id, src as any));
     }
 
     // ── One finding per row ──

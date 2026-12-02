@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { DEPARTMENTS } from "@/lib/greg-model";
+import { DEPARTMENTS, gregRefFor, isMissingColumnError, normCodingMethod, secondaryOwnerFor, type CodingMethod } from "@/lib/greg-model";
 import { QUESTION_BY_ID, isAnswered } from "@/lib/setup-questions";
 import { logEvent } from "@/lib/engagement-data";
 import { ALL_DEPTS, lineStatusFrom, parseMarker, parseReturnedWorkbook, resolveWorkbookRows, type ParsedLine, type ParsedQuestion } from "@/lib/workbook-builder";
@@ -20,6 +20,9 @@ export const maxDuration = 60;
 //   lines marked Done             -> client_status 'done'
 //   lines marked Won't change     -> client_status 'wont_change' + hospital_note
 //   Open Items answers            -> merged into audits.metadata.setup_facts
+//   Coding method (line tables)   -> charge_items.coding_method (Soft-coded / Hard-coded),
+//                                    and retired-code findings on that line get HIM as
+//                                    secondary owner when soft-coded (supabase-greg-answers-migration.sql)
 // then sets each department's workbook to 'imported' and writes history events.
 export async function POST(request: Request) {
   const form = await request.formData().catch(() => null);
@@ -93,6 +96,13 @@ export async function POST(request: Request) {
     if (s.status === "done" && cur.client_status !== "done") done.push(l.id);
     if (s.status === "wont_change" && (cur.client_status !== "wont_change" || (cur.hospital_note || "") !== s.note)) wont.push({ id: l.id, note: s.note, cdm: l.cdmCode });
   }
+  // Coding method answers, one per CDM line (the last one read wins).
+  const coding = new Map<string, CodingMethod>();
+  for (const l of lRows) {
+    const m = normCodingMethod(l.codingMethod);
+    const cur = known.get(l.id);
+    if (m && cur?.charge_item_id) coding.set(String(cur.charge_item_id), m);
+  }
   const facts = (ctx.audit.metadata?.setup_facts || {}) as Record<string, string>;
   const factAnswers = parsed.openItems.filter((o) => QUESTION_BY_ID[o.qid] && isAnswered(o.answer) && facts[o.qid] !== o.answer);
 
@@ -109,8 +119,10 @@ export async function POST(request: Request) {
       ...factAnswers.map((o) => ({ item: QUESTION_BY_ID[o.qid].question, answer: o.answer, effect: `Setup question ${QUESTION_BY_ID[o.qid].n} answered. Blocked rules can run on the next re-run.` })),
       ...(wont.length ? [{ item: `${wont.length} line${wont.length === 1 ? "" : "s"}`, answer: `Won't change${wont[0].note ? `: "${wont[0].note}"` : ""}${wont.length > 1 ? " and others" : ""}`, effect: "Shows as Won't change on the line. It stays in the deliverables unless you exclude it." }] : []),
       ...(done.length ? [{ item: `${done.length} line${done.length === 1 ? "" : "s"}`, answer: "Done", effect: "Marked Done." }] : []),
+      ...(coding.size ? [{ item: `${coding.size} CDM line${coding.size === 1 ? "" : "s"}`, answer: `Coding method: ${[...new Set(coding.values())].join(", ")}`, effect: "Saved on the CDM line. Retired codes on soft-coded lines also go to PFS / HIM." }] : []),
     ],
     openItems: factAnswers.length,
+    codingMethods: coding.size,
     unknown,
   };
   if (!apply) return NextResponse.json({ ok: true, preview });
@@ -127,6 +139,17 @@ export async function POST(request: Request) {
   for (const w of wont) {
     const { error } = await admin.from("findings").update({ client_status: "wont_change", hospital_note: w.note.slice(0, 2000) || null }).eq("id", w.id);
     if (error) return fail(error.message, 500);
+  }
+  let codingSaved = 0, codingNote = "";
+  if (coding.size) {
+    for (const [itemId, m] of coding) {
+      const { error } = await admin.from("charge_items").update({ coding_method: m }).eq("id", itemId).eq("audit_id", ctx.audit.id);
+      if (error) { codingNote = isMissingColumnError(error) ? " Coding method not saved: run supabase-greg-answers-migration.sql." : ` Coding method not saved (${error.message}).`; break; }
+      codingSaved++;
+      // Retired-code findings on this line: HIM is the secondary owner when the line is soft-coded.
+      const retired = current.filter((f) => String(f.charge_item_id || "") === itemId && gregRefFor(f.rule_id, null) === "#20").map((f) => f.id);
+      if (retired.length) await admin.from("findings").update({ secondary_dept: secondaryOwnerFor("12", m) }).in("id", retired);
+    }
   }
   if (factAnswers.length) {
     const { data: a } = await admin.from("audits").select("metadata").eq("id", ctx.audit.id).single();
@@ -149,11 +172,12 @@ export async function POST(request: Request) {
     `${done.length} line${done.length === 1 ? "" : "s"} Done`,
     `${wont.length} Won't change`,
     factAnswers.length ? `${factAnswers.length} setup answer${factAnswers.length === 1 ? "" : "s"}` : "",
-  ].filter(Boolean).join(", ");
+    codingSaved ? `${codingSaved} coding method${codingSaved === 1 ? "" : "s"}` : "",
+  ].filter(Boolean).join(", ") + codingNote;
   await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Imported workbook", dept: single, detail });
   if (factAnswers.length) {
     await logEvent(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, actor: ctx.userId, action: "Updated setup answers", dept: single,
       detail: `From the returned workbook: ${factAnswers.map((o) => `question ${QUESTION_BY_ID[o.qid].n}`).join(", ")}` });
   }
-  return NextResponse.json({ ok: true, preview, applied: true });
+  return NextResponse.json({ ok: true, preview, applied: true, warning: codingNote.trim() || undefined });
 }

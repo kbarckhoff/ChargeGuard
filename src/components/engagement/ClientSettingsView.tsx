@@ -9,9 +9,9 @@ import { DEPARTMENTS, REALIZATION_LABELS, ROUTING_FAMILIES, type RealizationKey 
 import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
 
 const CONF_NOTE: Record<string, string> = {
-  High: "Mechanical fix, payer rule is clear",
-  Expected: "Needs a department answer or approval",
-  Low: "Depends on contracts or documentation",
+  High: "The file data alone proves it",
+  Medium: "Needs an assumption such as payer mix or a rate",
+  Low: "Depends on a benchmark or judgment",
 };
 const CELL = "w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#197ff9]/30";
 
@@ -75,7 +75,7 @@ export function ClientSettingsView(p: {
           </table>
         </Card>
         <div className="flex gap-4 items-start">
-          <Card className="flex-[1.3]" title="Realization rates" cap="Share of gross that counts as net, by finding type.">
+          <Card className="flex-[1.3]" title="Realization rates" cap="Share of gross that counts as net, by finding type. Placeholders until the client confirms them; they appear on Start Here, where the client can change them.">
             <table className="w-full"><tbody>
               {(Object.keys(REALIZATION_LABELS) as RealizationKey[]).map((k) => (
                 <tr key={k}>
@@ -87,7 +87,7 @@ export function ClientSettingsView(p: {
           </Card>
           <Card className="flex-1" title="Confidence">
             <table className="w-full"><tbody>
-              {(["High", "Expected", "Low"] as const).map((k) => (
+              {(["High", "Medium", "Low"] as const).map((k) => (
                 <tr key={k}>
                   <td className={TD}><div className="font-semibold text-[#0f172a]">{k}</div><div className="text-[12px] text-[#64748b]">{CONF_NOTE[k]}</div></td>
                   <td className={`${TD} w-[100px]`}><input disabled={ro} className={CELL} value={weights[k] ?? ""} onChange={(e) => setWeights((s) => ({ ...s, [k]: e.target.value }))} /></td>

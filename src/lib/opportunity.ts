@@ -8,7 +8,8 @@
 // excluded or internal_only never count.
 
 import {
-  DEFAULT_CONFIDENCE_WEIGHTS, gregRuleFor, type Confidence,
+  DEFAULT_CONFIDENCE_WEIGHTS, gregRefFor, normConfidence, normWeights, phaseForRule, realizationKeyFor, notValuedReason,
+  type Confidence, type RealizationKey,
 } from "./greg-model";
 
 export interface OppFinding {
@@ -23,61 +24,48 @@ export interface OppFinding {
   net_realizable: number | null;
   gross_scope: number | null;
   financial_impact: number | null;
-  confidence: string | null;       // High | Expected | Low
+  confidence: string | null;       // High | Medium | Low (old rows: Expected = Medium)
   cadence: string | null;          // recurring | one_time
   client_status: string | null;
   line_tied?: boolean | null;
   charge_item_id?: string | null;
+  value_note?: string | null;      // why a count-only finding carries no dollar figure
 }
 
 export const NON_CLIENT_STATUSES = ["excluded", "internal_only"];
 export const isClientFacing = (f: { client_status?: string | null }) => !NON_CLIENT_STATUSES.includes(f.client_status || "included");
 
-// ── Phases (speed to cash) ──────────────────────────────────
-// PLACEHOLDER until Greg sets the phase map. Phase is assigned per register
-// rule (Greg ref) by how quickly the fix turns into cash:
-//   1 Quick wins: CDM edits that need no new data
-//   2 Pricing, pharmacy units, lab: repricing with approval, unit fixes, panels, coding edits
-//   3 Charge capture workstream: charge entry and documentation changes in departments
-//   4 CDM cleanup: dormant, duplicate and descriptive housekeeping
+// ── Phases (by test, not by rule number) ────────────────────
+// The default phase of each register rule is in greg-model RULE_DEFAULTS:
+//   1 CDM correction, high confidence, little approval
+//   2 a department must confirm or change a workflow (charge capture, companions, coding edits)
+//   3 a price change through the pricing and approval cycle (CLFS, ASP, peer, underpriced)
+//   4 structural or ongoing monitoring (compliance, leveling, price transparency)
+// An engagement can move a rule family (register ref) to another phase:
+// audits.metadata.phase_overrides { "#20": 2, ... }, edited on the Summary phases card.
 export interface PhaseInfo { p: 1 | 2 | 3 | 4; name: string; desc: string; when: string }
 export const PHASES: PhaseInfo[] = [
-  { p: 1, name: "Quick wins", desc: "CDM changes that need no new data", when: "0 to 60 days" },
-  { p: 2, name: "Pricing, pharmacy units, lab", desc: "Repricing with committee approval, unit fixes, panel rules", when: "30 to 120 days" },
-  { p: 3, name: "Charge capture workstream", desc: "Charge entry and documentation changes in the departments", when: "60 to 180 days" },
-  { p: 4, name: "CDM cleanup", desc: "Dormant and duplicate lines", when: "90 to 180 days" },
+  { p: 1, name: "CDM corrections", desc: "CDM fixes the data proves, with little approval needed", when: "0 to 60 days" },
+  { p: 2, name: "Department workflow", desc: "A department confirms or changes a workflow: charge capture, companion charges, coding edits", when: "30 to 120 days" },
+  { p: 3, name: "Pricing changes", desc: "Price changes through the pricing and approval cycle", when: "60 to 180 days" },
+  { p: 4, name: "Structural and monitoring", desc: "Compliance, leveling and price transparency: structural fixes and ongoing monitoring", when: "90 days and ongoing" },
 ];
 
-const PHASE_BY_REF: Record<string, 1 | 2 | 3 | 4> = {
-  "#1": 1, "#2": 1, "#3": 1, "#5": 1, "#8": 1, "#11": 1, "#20": 1, "#21": 1, "#22": 1, "#32": 1, "#41": 1, "#43": 1, "#47": 1, "HY-2": 1,
-  "#4": 2, "#6": 2, "#7": 2, "#9": 2, "#10": 2, "#12": 2, "#14": 2, "#15": 2, "#16": 2, "#17": 2, "#18": 2, "#19": 2, "#23": 2,
-  "#24": 2, "#26": 2, "#27": 2, "#30": 2, "#34": 2, "#35": 2, "#37": 2, "#38": 2, "#39": 2, "#44": 2, "CLFS": 2, "PEER": 2,
-  "#25": 3, "#29": 3, "#31": 3, "#33": 3, "#40": 3, "#45": 3, "#46": 3, "MRI": 3, "IM": 3,
-  "#13": 4, "#28": 4, "#36": 4, "#42": 4, "HY-4": 4, "RVU": 4,
-};
-
-/** Phase for a finding (placeholder map above; charge-capture companions and leveling go to phase 3). */
-export function phaseFor(ruleId?: string | null, category?: string | null): 1 | 2 | 3 | 4 {
-  const rule = gregRuleFor(ruleId, category);
-  if (!rule) return 2;
-  if (PHASE_BY_REF[rule.ref]) return PHASE_BY_REF[rule.ref];
-  if (rule.ref.startsWith("CC-") || rule.cat === "Leveling" || rule.cat === "Charge capture") return 3;
-  if (rule.cat === "Compliance") return 1;
-  return 2;
+/** Phase for a finding: the engagement's override for its rule family, else the default map. */
+export function phaseFor(ruleId?: string | null, category?: string | null, overrides?: Record<string, number> | null): 1 | 2 | 3 | 4 {
+  return phaseForRule(ruleId, category, overrides);
 }
 
 // ── Band (low to high) ──────────────────────────────────────
-// PLACEHOLDER until Greg sets the band method: the expected case is the net
+// PLACEHOLDER until the band method is set: the expected case is the net
 // itself; the low and high cases scale it by how sure the finding is.
 export const BAND_FACTORS: Record<Confidence, [number, number]> = {
   High: [0.9, 1.1],
-  Expected: [0.75, 1.2],
+  Medium: [0.75, 1.2],
   Low: [0.5, 1.3],
 };
 
-export function normConfidence(c?: string | null): Confidence {
-  return c === "High" || c === "Low" ? c : "Expected";
-}
+export { normConfidence };
 
 // ── Actions ─────────────────────────────────────────────────
 export interface ActionOverride { effort?: string; days?: string; deps?: string }
@@ -97,10 +85,16 @@ export interface OppAction {
   dollarFindings: number;  // findings that carry a net
   lines: number;           // distinct CDM lines
   override: ActionOverride;
+  ref: string | null;      // register ref (the rule family the phase override applies to)
+  gross: number;           // gross scope behind the net (dollar findings)
+  rateKey: RealizationKey; // realization rate that turned gross into net
 }
 
+/** A count-only group of findings for one department: count and reason, never dollars. */
+export interface NotValuedRow { key: string; text: string; owner: string; reason: string; findings: number }
+
 export interface ExposureRow { key: string; text: string; owner: string; exposure: number; findings: number }
-export interface DeptRow { dept: string; recurring: number; oneTime: number; exposure: number; findings: number }
+export interface DeptRow { dept: string; recurring: number; oneTime: number; exposure: number; findings: number; notValued: number }
 
 export interface Opportunity {
   actions: OppAction[];          // dollar + gate + judgment actions, ranked
@@ -113,6 +107,7 @@ export interface Opportunity {
   grossScope: number;            // sum of gross_scope on counted dollar findings
   counted: number;               // client-facing findings
   judgment: number;              // count-only findings (never summed)
+  notValued: NotValuedRow[];     // count-only groups by department (labelled "Not valued")
 }
 
 const mode = <T extends string>(vals: T[], fallback: T): T => {
@@ -136,9 +131,9 @@ export function actionTextFor(group: { client_change: string | null; client_issu
 
 export function buildOpportunity(
   rows: OppFinding[],
-  opts: { weights?: Partial<Record<Confidence, number>> | null; overrides?: Record<string, ActionOverride> | null } = {},
+  opts: { weights?: Record<string, number> | null; overrides?: Record<string, ActionOverride> | null; phaseOverrides?: Record<string, number> | null } = {},
 ): Opportunity {
-  const W = { ...DEFAULT_CONFIDENCE_WEIGHTS, ...(opts.weights || {}) };
+  const W = { ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(opts.weights) || {}) };
   const findings = rows.filter(isClientFacing);
 
   const groups = new Map<string, OppFinding[]>();
@@ -146,10 +141,11 @@ export function buildOpportunity(
   const dept = new Map<string, DeptRow>();
   const d = (name: string) => {
     let r = dept.get(name);
-    if (!r) { r = { dept: name, recurring: 0, oneTime: 0, exposure: 0, findings: 0 }; dept.set(name, r); }
+    if (!r) { r = { dept: name, recurring: 0, oneTime: 0, exposure: 0, findings: 0, notValued: 0 }; dept.set(name, r); }
     return r;
   };
 
+  const notValued = new Map<string, OppFinding[]>();
   let judgment = 0, grossScope = 0, exposureTotal = 0;
   for (const f of findings) {
     const key = f.rule_id || f.category || "other";
@@ -168,26 +164,33 @@ export function buildOpportunity(
     if (f.level === "$" && net > 0) {
       grossScope += Math.max(0, Number(f.gross_scope) || 0);
       if (f.cadence === "one_time") d(owner).oneTime += net; else d(owner).recurring += net;
-    } else judgment++;
+    } else {
+      judgment++;
+      d(owner).notValued++;
+      const nk = `${owner}|${key}`;
+      const nv = notValued.get(nk) || []; nv.push(f); notValued.set(nk, nv);
+    }
   }
 
   const actions: OppAction[] = [];
   for (const [key, g] of groups) {
     const cadence: "recurring" | "one_time" = g[0].cadence === "one_time" ? "one_time" : "recurring";
-    const confidence = mode(g.map((f) => normConfidence(f.confidence)), "Expected");
-    let net = 0, low = 0, high = 0, dollarFindings = 0;
+    const confidence = mode(g.map((f) => normConfidence(f.confidence)), "Medium" as Confidence);
+    let net = 0, low = 0, high = 0, dollarFindings = 0, gross = 0;
     for (const f of g) {
       const n = f.level === "$" ? Math.max(0, Number(f.net_realizable) || 0) : 0;
       if (n <= 0) continue;
       const [lf, hf] = BAND_FACTORS[normConfidence(f.confidence)];
       net += n; low += n * lf; high += n * hf; dollarFindings++;
+      gross += Math.max(0, Number(f.gross_scope) || 0);
     }
     const lines = new Set(g.map((f) => f.charge_item_id).filter(Boolean)).size;
     actions.push({
       key, text: actionTextFor(g), owner: mode(g.map((f) => f.owner_dept || ""), "Chargemaster / Finance"),
-      phase: phaseFor(g[0].rule_id, g[0].category), cadence, net, low, high, confidence,
+      phase: phaseFor(g[0].rule_id, g[0].category, opts.phaseOverrides), cadence, net, low, high, confidence,
       weighted: net * (W[confidence] ?? 0.75), findings: g.length, dollarFindings, lines,
       override: opts.overrides?.[key] || {},
+      ref: gregRefFor(g[0].rule_id, g[0].category), gross, rateKey: realizationKeyFor(g[0].rule_id, g[0].category),
     });
   }
   // Rank: confidence-weighted net, then finding count (judgment items last).
@@ -210,8 +213,14 @@ export function buildOpportunity(
 
   const byDept = [...dept.values()].sort((a, b) => (b.recurring + b.oneTime) - (a.recurring + a.oneTime) || b.exposure - a.exposure);
 
+  const notValuedRows: NotValuedRow[] = [...notValued.entries()].map(([nk, g]) => ({
+    key: nk.slice(nk.indexOf("|") + 1), text: actionTextFor(g), owner: g[0].owner_dept || "Chargemaster / Finance",
+    reason: mode(g.map((f) => (f.value_note || "").trim()).filter(Boolean), "") || notValuedReason(g[0].rule_id, g[0].category, g[0].level),
+    findings: g.length,
+  })).sort((a, b) => a.owner.localeCompare(b.owner) || b.findings - a.findings);
+
   return {
-    actions, exposure, byDept, phases,
+    actions, exposure, byDept, phases, notValued: notValuedRows,
     netRecurring: sum(rec, "net"), lowRecurring: sum(rec, "low"), highRecurring: sum(rec, "high"),
     netOneTime: sum(one, "net"), lowOneTime: sum(one, "low"), highOneTime: sum(one, "high"),
     exposureTotal, grossScope, counted: findings.length, judgment,

@@ -1,10 +1,14 @@
 import { NextResponse } from "next/server";
 import { fail, ownerRequest } from "@/lib/route-helpers";
+import { CONFIDENCES } from "@/lib/greg-model";
 
 export const runtime = "nodejs";
 
 // POST /api/rules/save  (admin only)
-// Body: { rule_id, source, link, version_checked, checked_on (yyyy-mm-dd), notes, validate?: boolean, unvalidate?: boolean }
+// Body: { rule_id, source, link, version_checked, checked_on (yyyy-mm-dd), notes, validate?: boolean, unvalidate?: boolean,
+//         confidence?: "High" | "Medium" | "Low" | "" , cadence?: "recurring" | "one_time" | "" }
+// confidence / cadence override the rule's default on the next run ("" = use the
+// default); they need supabase-greg-answers-migration.sql.
 // Saving a source on a not-started rule moves it to not_validated. validate
 // marks it validated (needs a source); its findings can then go to clients on
 // the next run.
@@ -34,11 +38,21 @@ export async function POST(request: Request) {
   } else if (b.unvalidate) status = "not_validated";
   else if (status === "not_started" && source) status = "not_validated";
 
-  const patch = {
+  const patch: Record<string, any> = {
     source, link, version_checked: txt(b.version_checked, 200), notes: txt(b.notes, 4000),
     checked_on: checkedOn || (b.validate ? new Date().toISOString().slice(0, 10) : null),
     status, updated_by: userId, updated_at: new Date().toISOString(),
   };
+  const wantsMeta = "confidence" in (b || {}) || "cadence" in (b || {});
+  if (wantsMeta) {
+    if (!("confidence" in cur) || !("cadence" in cur)) return fail("Confidence and cadence per rule need supabase-greg-answers-migration.sql. Run it in Supabase, then save again.", 409);
+    const conf = String(b.confidence ?? "").trim();
+    const cad = String(b.cadence ?? "").trim();
+    if (conf && !(CONFIDENCES as string[]).includes(conf)) return fail("Confidence must be High, Medium or Low.");
+    if (cad && !["recurring", "one_time"].includes(cad)) return fail("Cadence must be Recurring or One-time.");
+    patch.confidence = conf || null;
+    patch.cadence = cad || null;
+  }
   const { data, error } = await admin.from("rule_sources").update(patch).eq("rule_id", ruleId).select("*").single();
   if (error) return fail(error.message, 500);
   return NextResponse.json({ ok: true, rule: data });

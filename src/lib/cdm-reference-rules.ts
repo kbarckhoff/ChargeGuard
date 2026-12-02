@@ -189,6 +189,44 @@ function num(v: any): number {
   return isNaN(n) ? 0 : n;
 }
 
+/**
+ * Lab priced below CLFS, valued on Medicare volume only (L3.low). Returns the
+ * annual Medicare shortfall (0 when it can't or shouldn't be valued), the
+ * Medicare share used, and a client-safe note saying why it isn't valued.
+ */
+export function labMedicareValue(usageByCode: Map<string, any> | undefined, item: any, price: number, clfsRate: number, si: string):
+  { value: number; share: number | null; units: number; packaged: boolean; note: string; text: string } {
+  const cc = String(item?.procedure_number ?? "").replace(/\.0+$/, "").trim();
+  const u = usageByCode && cc ? usageByCode.get(cc) : undefined;
+  const units = u ? num(u.units) : 0;
+  const gross = u ? num(u.gross) : 0;
+  const mcRaw = u ? u.medicare : null;
+  const hasSplit = mcRaw != null && String(mcRaw).trim() !== "" && Number.isFinite(parseFloat(mcRaw));
+  const share = hasSplit && gross > 0 ? Math.max(0, Math.min(1, num(mcRaw) / gross)) : null;
+  const packaged = si === "N" || si === "Q4";
+  const pct = share != null ? `${Math.round(share * 1000) / 10}%` : "";
+  if (packaged) {
+    const note = "Packaged with other outpatient services, so Medicare does not pay it separately at the lab fee schedule. Counted, not valued.";
+    return { value: 0, share, units: 0, packaged, note, text: `Not valued: the code is packaged under OPPS (SI=${si}), so Medicare does not pay it separately at CLFS.${pct ? ` Medicare share of the line's charges is ${pct}.` : ""}` };
+  }
+  if (!u || units <= 0) {
+    const note = "No billed units for this line in the Revenue and Usage file, so there is no annual figure. Counted, not valued.";
+    return { value: 0, share, units: 0, packaged, note, text: "Not valued: no billed units in the R&U file." };
+  }
+  if (share == null) {
+    const note = "No Medicare split for this line in the Revenue and Usage file, so the Medicare share of its volume is unknown. Counted, not valued.";
+    return { value: 0, share: null, units: 0, packaged, note, text: "Not valued: the R&U file has no Medicare split for this line, so the Medicare share of its volume is unknown." };
+  }
+  const mcUnits = units * share;
+  if (price >= clfsRate) {
+    const note = `Priced at or above the Medicare lab fee, so Medicare pays its full fee on this line (Medicare share ${pct}). Raising the price toward the commercial band is a pricing decision, not a Medicare loss. Counted, not valued.`;
+    return { value: 0, share, units: mcUnits, packaged, note, text: `Not valued: the price is at or above CLFS, so Medicare (the lesser of charge or fee) pays the full CLFS rate; Medicare share of the line's charges is ${pct}.` };
+  }
+  const value = (clfsRate - price) * mcUnits;
+  return { value, share, units: mcUnits, packaged, note: "",
+    text: `Medicare pays the lesser of the charge and CLFS, so ${Math.round(mcUnits).toLocaleString("en-US")} Medicare units (Medicare share ${pct} of ${Math.round(units).toLocaleString("en-US")} units, Medicare $ / gross charges, Medicare Advantage excluded) lose $${(clfsRate - price).toFixed(2)} each: $${value.toFixed(2)} a year.` };
+}
+
 // Office/outpatient E/M visit codes that a hospital outpatient department must
 // bill as G0463 (OPPS clinic visit) rather than 992xx — the common SI=B remap.
 const CLINIC_VISIT_EM = new Set(["99201", "99202", "99203", "99204", "99205", "99211", "99212", "99213", "99214", "99215"]);
@@ -393,18 +431,25 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
         const markup = price / clfsRate;
         if (markup < 3.0) {
           const floor = 3.0 * clfsRate;
-          // Annualized: the per-unit gap to the 3.0x floor times the line's R&U
-          // units. With no R&U units the finding is count-only (no $ headline); a
-          // one-unit gap is not an annual figure.
-          const l3Units = ruUnits(usageByCode, item);
+          // Valued on Medicare volume only (Dec 2026 answers, item 5). Medicare
+          // pays the lesser of the charge and the CLFS rate, so the provable loss
+          // is (CLFS - price) on the Medicare share of the line's units, and only
+          // when the price is below CLFS. Lab packaged under OPPS (Q4 / N) is not
+          // paid separately at CLFS, so it is not valued. Medicare share =
+          // Medicare $ / gross charges from the R&U file (Medicare Advantage
+          // excluded: MA plans pay under their own contracts, not the lesser-of
+          // rule). No Medicare split on the line = counted, not valued.
+          const lab = labMedicareValue(usageByCode, item, price, clfsRate, si);
+          const sharePct = lab.share != null ? `${Math.round(lab.share * 1000) / 10}%` : null;
           out.push({
             rule_id: "L3.low", charge_item_id: item.id,
             title: `Lab priced below CLFS band — ${code} at ${markup.toFixed(1)}x CLFS - ${procNum}`,
-            description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. The target self-pay/commercial band is 3.0x to 3.5x CLFS, so repricing to the 3.0x floor ($${floor.toFixed(2)}) is a revenue opportunity.`,
+            description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. The target self-pay/commercial band is 3.0x to 3.5x CLFS (floor $${floor.toFixed(2)}). ${lab.text}`,
             severity: markup < 1.0 ? "high" : "medium",
             category: "Laboratory Pricing (CLFS)",
-            financial_impact: l3Units > 0 ? (floor - price) * l3Units : undefined,
-            recommendation: `Reprice toward the 3.0x CLFS floor ($${floor.toFixed(2)}) per the facility's lab markup policy.`,
+            financial_impact: lab.value > 0 ? lab.value : undefined,
+            recommendation: `Reprice toward the 3.0x CLFS floor ($${floor.toFixed(2)}) per the facility's lab markup policy.${sharePct ? ` Medicare share of this line's charges: ${sharePct} (Medicare Advantage excluded); ${lab.value > 0 ? "the value counts Medicare volume only." : "not valued."}` : ""}`,
+            payload: { medicare_share: lab.share, medicare_units: lab.units, value_note: lab.value > 0 ? null : lab.note, packaged: lab.packaged },
           });
         } else if (markup > 4.5) {
           out.push({

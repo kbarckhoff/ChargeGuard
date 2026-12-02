@@ -9,7 +9,7 @@
 // realize, dependency notes, internal-only or excluded findings.
 
 import {
-  DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES, REALIZATION_LABELS,
+  DEFAULT_CONFIDENCE_WEIGHTS, DEFAULT_REALIZATION_RATES, REALIZATION_LABELS, normWeights,
   type Confidence, type RealizationKey,
 } from "../greg-model";
 import { BAND_FACTORS, PHASES, type Opportunity } from "../opportunity";
@@ -99,7 +99,8 @@ export function buildDecideModel(args: {
     const has = typeof custom === "number" && Number.isFinite(custom);
     return { label: REALIZATION_LABELS[k], rate: has ? (custom as number) : DEFAULT_REALIZATION_RATES[k], custom: has && custom !== DEFAULT_REALIZATION_RATES[k] };
   });
-  const weights = (Object.keys(DEFAULT_CONFIDENCE_WEIGHTS) as Confidence[]).map((k) => ({ label: k, weight: args.confidenceWeights?.[k] ?? DEFAULT_CONFIDENCE_WEIGHTS[k] }));
+  const cw = normWeights(args.confidenceWeights as any);
+  const weights = (Object.keys(DEFAULT_CONFIDENCE_WEIGHTS) as Confidence[]).map((k) => ({ label: k, weight: cw?.[k] ?? DEFAULT_CONFIDENCE_WEIGHTS[k] }));
   const bands = (Object.keys(BAND_FACTORS) as Confidence[]).map((k) => ({ label: k, low: BAND_FACTORS[k][0], high: BAND_FACTORS[k][1] }));
 
   const references = Object.entries(args.references || {})

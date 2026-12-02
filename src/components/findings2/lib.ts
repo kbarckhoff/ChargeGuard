@@ -143,11 +143,12 @@ export interface FindingFilters {
   level: string;
   q: string;
   mine?: boolean;      // only findings assigned to the signed-in analyst
+  unvalidated?: boolean; // internal: only findings whose rule is not validated in the Rule library
 }
-export const EMPTY_FILTERS: FindingFilters = { report: "All", keys: [], status: "", dept: "", level: "", q: "", mine: false };
+export const EMPTY_FILTERS: FindingFilters = { report: "All", keys: [], status: "", dept: "", level: "", q: "", mine: false, unvalidated: false };
 
 export function hasFindingFilter(f: FindingFilters): boolean {
-  return f.report !== "All" || f.keys.length > 0 || !!f.status || !!f.dept || !!f.level || !!f.mine;
+  return f.report !== "All" || f.keys.length > 0 || !!f.status || !!f.dept || !!f.level || !!f.mine || !!f.unvalidated;
 }
 
 export function matchFinding(f: LightFinding, flt: FindingFilters): boolean {

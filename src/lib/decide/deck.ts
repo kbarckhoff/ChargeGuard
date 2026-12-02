@@ -116,7 +116,7 @@ export async function buildDeckPptx(m: DecideModel): Promise<Buffer> {
     const top = m.actions.slice(0, 12);
     s.addTable([
       ["Rank", "Action", "Owner", "Phase", "Net", "Confidence"].map((h, i) => th(h, i === 0 || i === 4)),
-      ...top.map((a) => [td(String(a.rank), true), td(a.text + (a.cadence === "One-time" ? " (one-time)" : "")), td(a.owner), td(`Phase ${a.phase}`), td(a.net > 0 ? usd(a.net) : "Count only", true), td(a.confidence)]),
+      ...top.map((a) => [td(String(a.rank), true), td(a.text + (a.cadence === "One-time" ? " (one-time)" : "")), td(a.owner), td(`Phase ${a.phase}`), td(a.net > 0 ? usd(a.net) : "Not valued", true), td(a.confidence)]),
     ], { x: 0.5, y: 1.2, w: 12.3, colW: [0.6, 6.2, 2.4, 0.9, 1.1, 1.1], fontFace: FONT, fontSize: 10, border: { type: "solid", pt: 0.5, color: RULE }, valign: "middle", autoPage: false });
     if (m.actions.length > top.length) s.addText(`Top ${top.length} of ${m.actions.length} actions. The full list is in the client workbook.`, { x: 0.5, y: 6.55, w: 12, h: 0.3, fontFace: FONT, fontSize: 10, color: MUTED });
   }

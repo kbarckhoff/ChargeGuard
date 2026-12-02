@@ -14,7 +14,7 @@ let pass = 0, fail = 0;
 const check = (name: string, cond: boolean, got?: any) => { cond ? (pass++, console.log(`  PASS  ${name}`)) : (fail++, console.log(`  FAIL  ${name}${got !== undefined ? "  got=" + JSON.stringify(got) : ""}`)); };
 
 console.log("\n(1) Questions");
-check("30 questions, ids q1..q30", SETUP_QUESTIONS.length === 30 && SETUP_QUESTIONS.every((q, i) => q.id === `q${i + 1}`));
+check("31 questions, ids q1..q31 (q31: soft-coded vs hard-coded areas, Dec 2026)", SETUP_QUESTIONS.length === 31 && SETUP_QUESTIONS.every((q, i) => q.id === `q${i + 1}`));
 {
   // Rapid asks 10: facility basics (q1-q3), single vs multi-dose drugs (q5, for the drug waste check),
   // profile (q16), 42 CFR Part 2 (q17), ED levels (q18), and the charge-capture companions Rapid runs on
@@ -23,11 +23,11 @@ check("30 questions, ids q1..q30", SETUP_QUESTIONS.length === 30 && SETUP_QUESTI
   check("Rapid asks 10", ids.length === 10 && JSON.stringify(ids) === JSON.stringify(["q1", "q2", "q3", "q5", "q16", "q17", "q18", "q24", "q25", "q28"]), ids);
   check("Rapid asks the Part 2 privacy gate (q17) and ED levels (q18)", ids.includes("q17") && ids.includes("q18"));
 }
-check("Full asks 30", questionsForTier("full").length === 30);
+check("Full asks 31", questionsForTier("full").length === 31);
 
 console.log("\n(2) Tier scoping");
 check("rapid runs CC2.or_no_anesthesia", engineRuleRunsInTier("CC2.or_no_anesthesia", "rapid"));
-check("rapid runs CC10.fluid", engineRuleRunsInTier("CC10.fluid", "rapid"));
+check("rapid does not run CC10.fluid (needs R&U and a baseline: Full only)", !engineRuleRunsInTier("CC10.fluid", "rapid") && engineRuleRunsInTier("CC10.fluid", "full"));
 check("rapid runs DEN.CO45", engineRuleRunsInTier("DEN.CO45", "rapid"));
 check("rapid runs NCCI.ptp.1", engineRuleRunsInTier("NCCI.ptp.1", "rapid"));
 check("rapid skips 12 (retired, CDM)", !engineRuleRunsInTier("12", "rapid"));
