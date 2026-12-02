@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import Papa from "papaparse";
 import { fail, ownerRequest } from "@/lib/route-helpers";
-import { loadLevelBenchmarks, dataYearFromFileName } from "@/lib/reference-wave4-load";
+import { loadLevelBenchmarks, dataYearFromFileName, STEP_BUDGET_MS } from "@/lib/reference-wave4-load";
+import { runReferenceStep, refreshStatusCode } from "@/lib/reference-dispatch";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -9,11 +10,13 @@ export const maxDuration = 60;
 // Load the national level distribution benchmarks (X1 to X4) from data.cms.gov
 // into level_benchmarks (+ the HCPCS to APC map in apc_hcpcs_map). Platform admin only.
 //
-// POST JSON {} or { only?: ["em" | "apc"] }
+// POST JSON {} or { only?: ["em" | "apc"], restart?: true }
 //      the server resolves the newest release of "Medicare Physician & Other
 //      Practitioners - by Geography and Service" and "Medicare Outpatient
 //      Hospitals - by Geography and Service" from the data.cms.gov catalog and
-//      pulls the national rows through the data API.
+//      pulls the national rows through the data API. Resumable: an answer of
+//      202 { status: "partial", next: true, progress } means call again (same
+//      as POST /api/admin/reference-refresh { key: "level_benchmarks" }).
 // POST multipart "physician" and / or "outpatient" = CSV exports of those
 //      datasets (national rows are enough; the full files are larger than the
 //      ~4.5 MB request limit on Vercel), optional "year" (else read from the
@@ -21,6 +24,7 @@ export const maxDuration = 60;
 // (The CSV upload at /api/admin/gpci/level-benchmarks stays for peer-group shares
 // from any other named source.)
 export async function POST(request: Request) {
+  const t0 = Date.now();
   const auth = await ownerRequest();
   if (!auth.ok) return auth.res;
   const ct = request.headers.get("content-type") || "";
@@ -46,8 +50,8 @@ export async function POST(request: Request) {
     }
     const body = await request.json().catch(() => ({}));
     const only = Array.isArray(body?.only) ? body.only.filter((k: any) => k === "em" || k === "apc") : undefined;
-    const r = await loadLevelBenchmarks(auth.admin, { only });
-    return NextResponse.json({ ok: r.status === "loaded" && !(r.problems || []).length, ...r }, { status: r.status === "loaded" ? 200 : 422 });
+    const r = await runReferenceStep(auth.admin, "level_benchmarks", { deadline: t0 + STEP_BUDGET_MS, only: only?.length ? only : undefined, restart: !!body?.restart });
+    return NextResponse.json({ ok: r.status === "loaded" && !(r.problems || []).length, ...r }, { status: refreshStatusCode(r) });
   } catch (e: any) {
     return fail(`The level benchmarks could not be loaded: ${e?.message || "unknown error"}`, 500);
   }

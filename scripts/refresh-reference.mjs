@@ -379,13 +379,16 @@ const SOURCES = {
 // Each resolves the newest release, validates it and replaces its rows itself
 // (level_benchmarks + apc_hcpcs_map, clia_waived_tests, lab_ncd*), and records
 // vintage + source URL on cms_reference_sources. Hand-downloaded files:
-//   CLIA_FILE=./waivetbl.pdf  LAB_NCD_FILE=./lab-code-list.zip
+//   CLIA_FILE=./waived-list.xlsx  LAB_NCD_FILE=./lab-code-list.zip
 const wave4 = () => import("../src/lib/reference-wave4-load.ts");
 const sheetsForWave4 = async (buf) => (await readSheets(buf)).map((s) => ({ name: s.name, rows: s.rows }));
 const fileArg = async (env) => { if (!process.env[env]) return {}; const fs = await import("node:fs"); return { buf: new Uint8Array(fs.readFileSync(process.env[env])), fileName: process.env[env].split(/[\\/]/).pop() }; };
+// level_benchmarks and clia_waived are resumable in the app (60 s requests); here
+// they run to the end in one process. CLIA is built from the CMS "New Waived
+// Tests" change requests (CLIA_FULL=true rebuilds from 2010; CLIA_FILE loads a list by hand).
 const OWN_TABLE = {
   level_benchmarks: { cadence: "annual", effective: "2000-01-01", run: async () => (await wave4()).loadLevelBenchmarks(db) },
-  clia_waived: { cadence: "quarterly", effective: "2000-01-01", run: async () => (await wave4()).loadCliaWaived(db, { ...(await fileArg("CLIA_FILE")), readSheets: sheetsForWave4 }) },
+  clia_waived: { cadence: "quarterly", effective: "2000-01-01", run: async () => (await wave4()).loadCliaWaived(db, { ...(await fileArg("CLIA_FILE")), full: String(process.env.CLIA_FULL).toLowerCase() === "true", readSheets: sheetsForWave4 }) },
   lab_ncd: { cadence: "quarterly", effective: "2000-01-01", run: async () => (await wave4()).loadLabNcd(db, { ...(await fileArg("LAB_NCD_FILE")), readSheets: sheetsForWave4 }) },
 };
 

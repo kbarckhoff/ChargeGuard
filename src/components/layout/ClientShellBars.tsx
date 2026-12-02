@@ -97,7 +97,6 @@ export function ClientTopBar({ clientName, engagements, initials, userName }: { 
       <EngagementSwitcher engagements={engagements} />
       <div className="flex-1" />
       {cur && <span className="text-[11px] text-[#64748b]">Data period {periodLabel(cur.start, cur.end)}</span>}
-      <a className="text-[11px] text-[#475569] hover:underline cursor-pointer">Help</a>
       <div className="w-7 h-7 rounded-full bg-[#0f172a] text-white text-[11px] font-bold grid place-items-center" title={userName}>{initials}</div>
     </div>
   );
@@ -110,7 +109,7 @@ export function ClientTabBar({ engagements }: { engagements: ShellEngagement[] }
   const gearOn = GEAR.find(([href]) => pathname.startsWith(href));
 
   return (
-    <div className="bg-white border-b border-[#e5e9f0] flex items-end px-4 shrink-0 overflow-x-auto">
+    <div className="bg-white border-b border-[#e5e9f0] flex items-end px-4 shrink-0 relative z-20">
       {TABS.map(([href, label]) => {
         const on = pathname === href || pathname.startsWith(href + "/");
         return (

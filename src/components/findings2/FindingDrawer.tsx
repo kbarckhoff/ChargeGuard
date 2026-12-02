@@ -73,9 +73,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
   const tabName = tabOf(f);
   const code = line ? String(line.procedure_number || "") : "";
 
-  const otherAssignee = f.assigned_to && f.assigned_to !== userId ? (f.assigned_name || "another analyst") : null;
   const run = async (body: Record<string, any>, msg: string) => {
-    if (otherAssignee && !window.confirm(`This finding is assigned to ${otherAssignee}. Change it anyway?`)) return;
     setBusy(true); setErr(null); setConflict(null);
     const r = await postUpdate({ auditId, findingIds: [f.id], expectedUpdatedAt: f.updated_at || undefined, ...body });
     setBusy(false);
@@ -84,15 +82,6 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
     if (r.updated === 0) { setErr(r.message || "Nothing changed."); return; }
     setDisp("");
     onChanged(msg);
-  };
-
-  const assign = async (action: "assign_me" | "unassign") => {
-    if (action === "assign_me" && otherAssignee && !window.confirm(`This finding is assigned to ${otherAssignee}. Take it over?`)) return;
-    setBusy(true); setErr(null);
-    const r = await postUpdate({ auditId, action, findingIds: [f.id] });
-    setBusy(false);
-    if (!r.ok) { setErr(r.error || "Could not save"); return; }
-    onChanged(action === "assign_me" ? "Assigned to you" : "Unassigned");
   };
 
   const money = (() => {
@@ -260,18 +249,11 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
               <span className="tabular-nums font-semibold">{moneyLabel(f)}</span>
             </div>
             <div className="flex items-center gap-2 text-[12px] text-[#475569] flex-wrap">
-              <span>{f.assigned_to ? (f.assigned_to === userId ? "Assigned to you" : `Assigned to ${f.assigned_name || "another analyst"}`) : "Not assigned"}</span>
-              {f.assigned_to === userId ? (
-                <button className="f2btn t sm" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => assign("unassign")}>Unassign</button>
-              ) : (
-                <button className="f2btn s sm" disabled={locked || busy} title={locked ? LOCK_REASON : undefined} onClick={() => assign("assign_me")}>Assign to me</button>
-              )}
               <span className="flex-1" />
               {f.last_edited_by || f.last_edited_name ? (
                 <span className="text-[11px] text-[#64748B]">Last edited by {f.last_edited_by === userId ? "you" : f.last_edited_name || "another analyst"}, {whenLabel(f.updated_at)}</span>
               ) : null}
             </div>
-            {otherAssignee ? <div className="f2callout att"><span className="ic">!</span><div>{otherAssignee} is working on this finding. Check with them before you change it.</div></div> : null}
             {conflict ? (
               <div className="f2callout err"><span className="ic">!</span><div className="flex-1">{conflict}
                 <div className="mt-1.5"><button className="f2btn s sm" onClick={() => { setConflict(null); onReload(); }}>Reload</button></div></div></div>

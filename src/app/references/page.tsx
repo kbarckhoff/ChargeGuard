@@ -1,6 +1,8 @@
 import { referenceCoverage } from "@/lib/cms-reference";
 import { allSourceStatus, nextRelease, type SourceStatus } from "@/lib/reference-sources";
 import { createClient } from "@supabase/supabase-js";
+import { createClient as createSessionClient } from "@/lib/supabase/server";
+import { loaderKind, MANUAL_NOTE } from "@/lib/reference-dispatch";
 import { Database, Layers, Stethoscope, FlaskConical, Pill, Archive, ShieldCheck, CalendarClock, Syringe, FileText, AlertTriangle, CheckCircle2, Lock, ExternalLink, XCircle, ChartColumn, TestTube, ClipboardCheck } from "lucide-react";
 import LoadSourceButton from "./LoadSourceButton";
 
@@ -10,14 +12,14 @@ const ICONS: Record<string, any> = {
   level_benchmarks: ChartColumn, clia_waived: TestTube, lab_ncd: ClipboardCheck,
 };
 
-// Sources a platform admin can load from this page (the server downloads the newest CMS release).
-const LOAD_ROUTE: Record<string, string> = {
-  level_benchmarks: "/api/admin/level-benchmarks",
-  clia_waived: "/api/admin/clia-waived",
-  lab_ncd: "/api/admin/lab-ncd",
+// Every source with a loader gets the same platform-admin button (LoadSourceButton,
+// POST /api/admin/reference-refresh { key }); manual sources show how they are updated.
+// Very large files that may not finish inside one 60 s request (the scheduled GitHub Action also loads them).
+const LARGE_NOTE: Record<string, string> = {
+  ncci_ptp: "Large file: if a refresh here runs out of time, the scheduled GitHub Action loads it.",
 };
 // Row-count unit per source (most sources count HCPCS codes).
-const UNIT: Record<string, string> = { level_benchmarks: "benchmark rows", clia_waived: "waived codes", lab_ncd: "ICD-10 entries" };
+const UNIT: Record<string, string> = { level_benchmarks: "benchmark rows", clia_waived: "waived codes", lab_ncd: "ICD-10 entries", ncci_ptp: "code pairs" };
 
 const DESC: Record<string, string> = {
   addendum_b: "Payment status per HCPCS (bundled, packaged, separately payable, pass-through). Drives which lines are eligible for repricing.",
@@ -29,12 +31,12 @@ const DESC: Record<string, string> = {
   vaccine: "Locality-adjusted vaccine administration rates (G0008/G0009/G0010/M0201).",
   cpt: "AMA CPT descriptions and annual code changes. Licensed content, supplied manually each year.",
   level_benchmarks: "National Medicare level mix for the ED, clinic visit, endoscopy and surgical APC level distributions. From data.cms.gov; the newest data year is picked automatically.",
-  clia_waived: "Lab tests granted waived status under CLIA and whether they take modifier QW. Drives the waived-test modifier check.",
+  clia_waived: "Lab tests granted waived status under CLIA and whether they take modifier QW. Built from CMS New Waived Tests change requests (CMS retired the single list). Drives the waived-test modifier check.",
   lab_ncd: "Lab national coverage determinations: the covered tests and the ICD-10-CM codes that support or do not support coverage. Drives the medical necessity review list. Local MAC policies are not loaded.",
 };
 
 function fmtDate(d: Date | null): string {
-  if (!d) return "—";
+  if (!d) return "not set";
   return d.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
 }
 
@@ -69,6 +71,18 @@ export default async function BenchmarksPage() {
   };
   const sources = allSourceStatus();
 
+  // Only platform admins see the refresh buttons.
+  let isOwner = false;
+  try {
+    const sc = await createSessionClient();
+    const { data: { user } } = await sc.auth.getUser();
+    if (user) {
+      const adm = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
+      const { data: me } = await adm.from("users").select("is_platform_owner").eq("id", user.id).maybeSingle();
+      isOwner = !!me?.is_platform_owner;
+    }
+  } catch { /* no session: no buttons */ }
+
   // Live refresh status from the metadata table the refresh job writes to.
   type RefreshMeta = { status?: string; last_refreshed?: string; last_checked?: string; last_error?: string | null; row_count?: number; vintage?: string; source_url?: string | null };
   const refreshByKey: Record<string, RefreshMeta> = {};
@@ -76,7 +90,7 @@ export default async function BenchmarksPage() {
     const db = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
     const { data } = await db.from("cms_reference_sources").select("key, status, last_refreshed, last_checked, last_error, row_count, vintage, source_url");
     for (const r of data || []) refreshByKey[r.key as string] = r;
-  } catch { /* table may not exist yet — page still renders from the static registry */ }
+  } catch { /* table may not exist yet; the page still renders from the static registry */ }
   const curQ = currentQuarterRank();
   // How many sources are behind the current release (real quarter comparison,
   // falling back to the calendar heuristic when the vintage isn't parseable).
@@ -179,13 +193,20 @@ export default async function BenchmarksPage() {
                       <ExternalLink size={10} /> {meta?.source_url ? "Source file" : "CMS source"}
                     </a>
                   </div>
-                  {LOAD_ROUTE[s.key] && <LoadSourceButton route={LOAD_ROUTE[s.key]} label={notLoaded ? "Load now" : "Refresh now"} />}
                   {failed && (
                     <div className="mt-2 flex items-start gap-1.5 text-[11px] text-[#b42318] bg-[#fdeceb] border border-[#f7cfcb] rounded px-2 py-1.5">
                       <XCircle size={12} className="mt-px shrink-0" />
                       <span>Last refresh failed{meta?.last_checked ? ` (${fmtDate(new Date(meta.last_checked))})` : ""}{meta?.last_error ? `: ${meta.last_error}` : ""}. Still serving the last good data.</span>
                     </div>
                   )}
+                  {loaderKind(s.key) === "manual" ? (
+                    <p className="mt-3 text-[11px] text-[#64748b]">{MANUAL_NOTE[s.key] || "Updated by hand."}</p>
+                  ) : isOwner && loaderKind(s.key) ? (
+                    <>
+                      <LoadSourceButton sourceKey={s.key} label={notLoaded ? "Load now" : "Refresh now"} />
+                      {LARGE_NOTE[s.key] && <p className="mt-1 text-[11px] text-[#94a3b8]">{LARGE_NOTE[s.key]}</p>}
+                    </>
+                  ) : null}
                 </div>
               );
             })}

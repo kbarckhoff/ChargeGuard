@@ -1,18 +1,25 @@
 import { NextResponse } from "next/server";
 import { fail, ownerRequest } from "@/lib/route-helpers";
-import { loadCliaWaived } from "@/lib/reference-wave4-load";
+import { loadCliaWaived, STEP_BUDGET_MS } from "@/lib/reference-wave4-load";
 import { appReadSheets } from "@/lib/reference-wave4";
+import { runReferenceStep, refreshStatusCode } from "@/lib/reference-dispatch";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-// Load the CMS "Tests granted waived status under CLIA" list into
-// clia_waived_tests (which codes take modifier QW). Platform admin only.
+// The CLIA waived-test list (which codes take modifier QW) in clia_waived_tests.
+// Platform admin only. CMS retired its single waived-test list, so the list is
+// built from the CMS "New Waived Tests" change requests.
 //
-// POST JSON {} or { url }  the server downloads the list (default: the waived-test
-//      link on the CMS CLIA test categorization page, else the CMS waivetbl.pdf).
-// POST multipart "file"    the list downloaded by hand (pdf, xlsx or csv).
+// POST JSON {} or { full?, restart? }  crawl the CMS transmittal pages (first
+//      build: every year since 2010; later: this year and last year) and union
+//      the codes. Resumable: 202 { status: "partial", next: true, progress }
+//      means call again (same as /api/admin/reference-refresh { key: "clia_waived" }).
+// POST JSON { url }  add the codes of one CMS change request PDF to the list.
+// POST multipart "file"  a list downloaded by hand (xlsx, csv or pdf with a CPT /
+//      HCPCS code column) replaces the list. The FDA CLIA download has no CPT codes.
 export async function POST(request: Request) {
+  const t0 = Date.now();
   const auth = await ownerRequest();
   if (!auth.ok) return auth.res;
   const ct = request.headers.get("content-type") || "";
@@ -27,6 +34,10 @@ export async function POST(request: Request) {
       const body = await request.json().catch(() => ({}));
       if (body?.url && !/^https:\/\/www\.cms\.gov\/[^?#]+\.(pdf|xlsx|csv|zip)$/i.test(String(body.url))) return fail("The url must be a CMS file link (https://www.cms.gov/...pdf, .xlsx, .csv or .zip).");
       url = body?.url ? String(body.url) : null;
+      if (!url) {
+        const r = await runReferenceStep(auth.admin, "clia_waived", { deadline: t0 + STEP_BUDGET_MS, full: !!body?.full, restart: !!body?.restart });
+        return NextResponse.json({ ok: r.status === "loaded", ...r }, { status: refreshStatusCode(r) });
+      }
     }
     const r = await loadCliaWaived(auth.admin, { buf, fileName, url, readSheets: appReadSheets });
     return NextResponse.json({ ok: r.status === "loaded", ...r }, { status: r.status === "loaded" ? 200 : 422 });

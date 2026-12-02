@@ -1,15 +1,27 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
 import { dueSources, allSourceStatus } from "@/lib/reference-sources";
-import { refreshSource, type RefreshOutcome } from "@/lib/reference-refresh";
+import { runReferenceStep, runReferenceUntil, loaderKind, type RefreshStep } from "@/lib/reference-dispatch";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 // Vercel Cron hits this on the CMS release calendar (see vercel.json). It finds
-// every free source whose next release is out and refreshes it, validating each
+// every free source whose next release is out and refreshes it through the same
+// loaders as the References page button (reference-dispatch.ts), validating each
 // download before it replaces live data. Guarded by CRON_SECRET so only the
 // scheduler (or an authorized manual trigger) can run it.
+//
+// One request has 60 s. Resumable sources (level benchmarks, CLIA) loop here
+// until 45 s are used, saving progress as they go; whatever is left (a partial
+// resumable source, or sources not started) is continued by a follow-up request
+// to this route (?force=<key>&chain=<n>, at most 20 links), sent after the
+// response. The GitHub Action (scripts/refresh-reference.mjs) also loads every
+// source without a time limit.
 export const dynamic = "force-dynamic";
 // Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+const BUDGET_MS = 45_000;
+const MAX_CHAIN = 20;
 
 function authorized(req: Request): boolean {
   const secret = process.env.CRON_SECRET;
@@ -21,6 +33,7 @@ function authorized(req: Request): boolean {
 }
 
 export async function GET(req: Request) {
+  const t0 = Date.now();
   if (!authorized(req)) {
     return NextResponse.json({ error: "Unauthorized (set CRON_SECRET and send it)" }, { status: 401 });
   }
@@ -28,43 +41,61 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   // ?dry=1 reports what WOULD refresh without pulling anything.
   const dry = url.searchParams.get("dry") === "1";
-  // ?force=<key> refreshes one source regardless of its due date (manual trigger).
-  const force = url.searchParams.get("force");
+  // ?force=<key>[,<key>] refreshes those sources regardless of their due date (manual trigger, and the continuation link).
+  const force = (url.searchParams.get("force") || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const chain = Math.max(0, parseInt(url.searchParams.get("chain") || "0", 10) || 0);
 
-  const due = force
-    ? allSourceStatus().filter((s) => s.key === force && s.free && s.cadence !== "manual")
-    : dueSources();
+  const due = (force.length
+    ? allSourceStatus().filter((s) => force.includes(s.key))
+    : dueSources()
+  ).filter((s) => s.free && s.cadence !== "manual" && loaderKind(s.key) && loaderKind(s.key) !== "manual");
 
   if (dry) {
     return NextResponse.json({
       dry: true,
       now: new Date().toISOString(),
-      due: due.map((s) => ({ key: s.key, name: s.name, nextDue: s.nextDue, cmsUrl: s.cmsUrl })),
+      due: due.map((s) => ({ key: s.key, name: s.name, nextDue: s.nextDue, cmsUrl: s.cmsUrl, loader: loaderKind(s.key) })),
     });
   }
 
-  const results: RefreshOutcome[] = [];
+  const db = createAdminClient();
+  const deadline = t0 + BUDGET_MS;
+  const results: RefreshStep[] = [];
   const deferred: string[] = [];
-  const t0 = Date.now();
   for (const s of due) {
-    // One request has 60 s: do not start a source after 25 s; run it with ?force=<key>
-    // (the GitHub Action, scripts/refresh-reference.mjs, also loads every source).
-    if (results.length && Date.now() - t0 > 25_000) { deferred.push(s.key); continue; }
-    // Each refresher downloads, validates, and (on pass) swaps in the new data.
+    // Do not start another source with less than 15 s left; it goes to the follow-up request.
+    if (results.length && deadline - Date.now() < 15_000) { deferred.push(s.key); continue; }
+    // Each loader downloads, validates, and (on pass) swaps in the new data.
     // A validation failure keeps the current data and records the error.
-    results.push(await refreshSource(s));
+    results.push(loaderKind(s.key) === "resumable" ? await runReferenceUntil(db, s.key, deadline) : await runReferenceStep(db, s.key));
   }
 
-  const refreshed = results.filter((r) => r.status === "refreshed");
+  const refreshed = results.filter((r) => r.status === "loaded");
   const failed = results.filter((r) => r.status === "failed");
-  const pending = results.filter((r) => r.status === "parser_pending");
+  const partial = results.filter((r) => r.status === "partial");
+  const continueKeys = [...partial.map((r) => r.key), ...deferred];
+  let continuation: string | null = null;
+  if (continueKeys.length && chain < MAX_CHAIN) {
+    const next = new URL(url.origin + url.pathname);
+    next.searchParams.set("force", continueKeys.join(","));
+    next.searchParams.set("chain", String(chain + 1));
+    continuation = next.pathname + next.search;
+    // After the response: start the follow-up request. It runs as its own
+    // function call; this one only waits long enough for it to be accepted.
+    after(async () => {
+      try {
+        await fetch(next.toString(), { headers: { authorization: `Bearer ${process.env.CRON_SECRET}` }, signal: AbortSignal.timeout(5_000) });
+      } catch { /* the follow-up keeps running after this side stops waiting */ }
+    });
+  }
 
   return NextResponse.json({
     now: new Date().toISOString(),
     checked: due.length,
     refreshed: refreshed.map((r) => ({ key: r.key, rows: r.rows, vintage: r.vintage })),
     failed: failed.map((r) => ({ key: r.key, error: r.error })),
-    pending: pending.map((r) => ({ key: r.key, cmsUrl: r.cmsUrl })),
+    partial: partial.map((r) => ({ key: r.key, progress: r.progress?.label })),
     deferred,
+    continuation,
   }, { status: failed.length ? 207 : 200 });
 }

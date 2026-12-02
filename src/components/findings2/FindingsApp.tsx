@@ -262,10 +262,6 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           ) : null}
         </Field>
 
-        <label className="flex items-center gap-2 text-[12px] text-[#1E293B] cursor-pointer">
-          <input type="checkbox" checked={!!filters.mine} onChange={(e) => changeFilters({ mine: e.target.checked })} />
-          Assigned to me
-        </label>
         <Field label="Status">
           <select className="f2input" value={filters.status} onChange={(e) => changeFilters({ status: e.target.value })}>
             <option value="">All statuses</option>
@@ -390,7 +386,6 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
       <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none flex-wrap">
         <span className="text-[11px] text-[#64748B]">Line items selected: {sel.length}</span>
         {sel.length ? <button className="text-[11px] text-[#197FF9]" onClick={() => setSel([])}>Clear</button> : null}
-        {filters.mine ? <span className="f2tag">Assigned to me <button onClick={() => changeFilters({ mine: false })} aria-label="Clear assigned filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         {filters.keys.length ? <span className="f2tag">Findings: {filters.keys.length} selected <button onClick={() => changeFilters({ keys: [] })} aria-label="Clear findings filter"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         {Object.keys(colFilters).length ? <span className="f2tag">Column filters: {Object.keys(colFilters).length} <button onClick={() => { setColFilters({}); setPage(1); }} aria-label="Clear column filters"><X size={12} strokeWidth={1.75} aria-hidden /></button></span> : null}
         <div className="flex-1" />

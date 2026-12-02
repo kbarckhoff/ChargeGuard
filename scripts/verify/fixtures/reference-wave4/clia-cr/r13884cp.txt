@@ -1,0 +1,70 @@
+CMS Manual System Department of Health &
+Human Services (DHHS)
+Pub 100-04 Medicare Claims Processing Centers for Medicare &
+Medicaid Services (CMS)
+Transmittal 13884 Date: August 24, 2026
+Change Request 14569
+SUBJECT: October 2026 Quarterly Update to the Clinical Laboratory Fee Schedule (CLFS) and
+Clinical Laboratory Improvement Amendments (CLIA): Healthcare Common Procedure Coding
+System (HCPCS) Codes, Waived Tests, and Reasonable Charge Payments
+I. SUMMARY OF CHANGES: The purpose of this Change Request (CR) is to inform contractors of
+quarterly updates to the CLFS.
+EFFECTIVE DATE: October 1, 2026
+*Unless otherwise specified, the effective date is the date of service.
+IMPLEMENTATION DATE: October 5, 2026
+o Deleted Codes Effective October 1, 2026
+Please see the table attached to the Transmittal entitled "Quarter 4 of
+2026_Update_CLFS_CLIA," Tab "Q4 Deleted Codes." The listed codes are being
+deleted with a delete date of October 1, 2026.
+o Tests marked with an indicator of 'Y' in column G listed on "Quarter 4 of
+2026_Update_CLFS_CLIA," indicate the test(s) are approved by the Food and Drug
+Administration (FDA) as waived tests under CLIA. The HCPCS codes for these new tests
+must include the QW modifier to be recognized as waived tests.
+ATTACHMENTS: 1
+New Codes Effective October 1, 2026
+Laboratory HCPCS
+Code
+Effective
+Date
+Short
+Descriptor
+Long Descriptor TOS CLIA waived?
+"Y" or "N"
+CLIA Waived
+Effective Date
+Human Papillomavirus (HPV) Type
+16, Droplet Digital PCR, Blood, Mayo
+Clinic, Laboratory Developed Test
+0661U 10/1/2026 HPV
+GENOTYPE 16
+CFDNA DDPCR
+Human papillomavirus (HPV), genotype 16, cell-free DNA (cfDNA), whole blood, digital droplet PCR (ddPCR),
+quantitative
+5 N
+Alinity i TBI, Abbott Laboratories 0698U 10/1/2026 NEURO TBI
+ALYS GFAP
+UCHL1
+Neurology (traumatic brain injury), analysis of glial fibrillary acidic protein (GFAP) and ubiquitin carboxy-terminal
+hydrolase L1 (UCHL1), immunoassay, serum or plasma, individual components reported with the overall result of
+positive or negative based on threshold comparison
+5 N
+FebriDx Bacterial/Non-Bacterial
+Point-of-Care Assay, Lumos
+Diagnostics, LLC, Lumos
+Diagnostics, LLC
+0442U-QW 10/1/2026 Nfct ds respir
+nfctj mxa&crp
+Infectious disease (respiratory infection), myxovirus resistance protein a (mxa) and c-reactive protein (crp),
+fingerstick whole blood specimen, each biomarker reported as present or absent
+n/a
+becau
+se the
+TOS
+is the same
+Y 3/24/2026
+Deleted Codes Effective October 1, 2026
+The following codes are being deleted with a deletion date of October 1, 2026.
+CPT Code Short Descriptor Delete Date
+0556U NFCT DS P-S DNA&RNA 12 TRGTS 10/1/2026
+0557U NFCT DS BV DNA MRK VAG FLUID 10/1/2026
+0585U TGSAP SO NEO CFDNA 521 GENES 10/1/2026

@@ -11,8 +11,8 @@
 //                     Hospitals - by Geography and Service" (national, by APC) gives
 //                     the surgical APC level families and the HCPCS to APC map.
 //                     -> level_benchmarks, apc_hcpcs_map
-//   clia_waived       CMS "Tests granted waived status under CLIA" (quarterly).
-//                     -> clia_waived_tests
+//   clia_waived       Built from the CMS "New Waived Tests" change requests
+//                     (CMS retired the single waived-test list). -> clia_waived_tests
 //   lab_ncd           CMS "Lab NCDs - ICD-10" quarterly code list (per NCD: the
 //                     covered HCPCS and the ICD-10-CM codes that support / do not
 //                     support coverage). -> lab_ncd, lab_ncd_hcpcs, lab_ncd_icd10
@@ -121,9 +121,53 @@ export function dataYearFromFileName(name: string | null | undefined): number | 
   return y ? +y[1] : null;
 }
 
-async function getJson(url: string, f: Fetcher): Promise<any> {
-  const r = await f(url, { headers: { "User-Agent": UA, Accept: "application/json" } });
-  if (!r.ok) throw new Error(`${url} returned HTTP ${r.status}`);
+// ── Fetch with retry (data.cms.gov and cms.gov both answer 503 / 429 under load) ──
+/** Tries per request, first backoff, per-request timeout. Tests lower baseMs. */
+export const retryConfig = { tries: 3, baseMs: 1000, timeoutMs: 25_000 };
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const TRANSIENT = new Set([429, 500, 502, 503, 504]);
+/** Raised when a request is cut short by the step deadline (not a source failure: the step resumes later). */
+export class DeadlineError extends Error { deadline = true; }
+
+/**
+ * fetch with up to retryConfig.tries attempts: HTTP 429 / 5xx and network
+ * errors wait (1 s, 2 s, ... or Retry-After up to 5 s) and try again. With a
+ * deadline, a request is aborted at the deadline and no retry starts after it
+ * (DeadlineError), so a step never overruns its time budget.
+ */
+export async function fetchRetry(url: string, f: Fetcher, init: any = {}, deadline = Infinity): Promise<any> {
+  const tries = Math.max(1, retryConfig.tries);
+  let lastErr = "";
+  for (let a = 1; a <= tries; a++) {
+    const left = deadline - Date.now();
+    if (left <= 0) throw new DeadlineError(`${url}: out of time`);
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const ms = Math.min(retryConfig.timeoutMs, left);
+    const timer = ctl ? setTimeout(() => ctl.abort(), ms) : null;
+    let r: any;
+    try { r = await f(url, { ...init, ...(ctl ? { signal: ctl.signal } : {}) }); }
+    catch (e: any) {
+      if (Date.now() >= deadline) throw new DeadlineError(`${url}: out of time`);
+      lastErr = e?.name === "AbortError" ? `no answer within ${Math.round(ms / 1000)} s` : (e?.message || String(e));
+      if (a < tries) { await sleep(retryConfig.baseMs * a); continue; }
+      throw new Error(`${url}: ${lastErr} (tried ${a} times)`);
+    } finally { if (timer) clearTimeout(timer); }
+    if (TRANSIENT.has(r?.status) && a < tries) {
+      lastErr = `HTTP ${r.status}`;
+      const ra = parseFloat(String(r.headers?.get?.("retry-after") ?? ""));
+      const wait = Number.isFinite(ra) ? Math.min(5000, ra * 1000) : retryConfig.baseMs * a;
+      if (Date.now() + wait >= deadline) throw new DeadlineError(`${url}: HTTP ${r.status}, out of time to retry`);
+      await sleep(wait);
+      continue;
+    }
+    return r;
+  }
+  throw new Error(`${url}: ${lastErr} (tried ${tries} times)`);
+}
+
+async function getJson(url: string, f: Fetcher, deadline = Infinity): Promise<any> {
+  const r = await fetchRetry(url, f, { headers: { "User-Agent": UA, Accept: "application/json" } }, deadline);
+  if (!r.ok) { const e: any = new Error(`${url} returned HTTP ${r.status}${TRANSIENT.has(r.status) ? ` after ${retryConfig.tries} tries` : ""}`); e.status = r.status; throw e; }
   return r.json();
 }
 
@@ -135,19 +179,19 @@ async function getJson(url: string, f: Fetcher): Promise<any> {
  * read from the current file's name. The pinned id is the fallback when the
  * catalog cannot be read.
  */
-export async function resolveDataCmsRelease(spec: DataCmsSpec, f: Fetcher = defaultFetch): Promise<DataCmsRelease> {
+export async function resolveDataCmsRelease(spec: DataCmsSpec, f: Fetcher = defaultFetch, deadline = Infinity): Promise<DataCmsRelease> {
   let uuid = spec.uuid, resolvedBy: DataCmsRelease["resolvedBy"] = "pinned";
   try {
-    const cat = await getJson(`https://data.cms.gov/jsonapi/taxonomy_term/dataset?filter[name]=${encodeURIComponent(spec.title)}`, f);
+    const cat = await getJson(`https://data.cms.gov/jsonapi/taxonomy_term/dataset?filter[name]=${encodeURIComponent(spec.title)}`, f, deadline);
     const hit = (cat?.data || []).find((d: any) => !d?.attributes?.field_term_retired && String(d?.attributes?.name || "").trim() === spec.title) || (cat?.data || [])[0];
     if (hit?.id) { uuid = String(hit.id); resolvedBy = "catalog"; }
-  } catch { /* catalog unreachable: use the pinned id */ }
+  } catch (e) { if (e instanceof DeadlineError) throw e; /* catalog unreachable: use the pinned id */ }
   let fileName: string | null = null, fileUrl: string | null = null;
   try {
-    const meta = await getJson(`https://data.cms.gov/data-api/v1/dataset/${uuid}/data-viewer?size=1`, f);
+    const meta = await getJson(`https://data.cms.gov/data-api/v1/dataset/${uuid}/data-viewer?size=1`, f, deadline);
     fileName = meta?.meta?.data_file_name ?? null;
     fileUrl = meta?.meta?.data_file_url ? `https://data.cms.gov${meta.meta.data_file_url}` : null;
-  } catch { /* year unknown: validation reports it */ }
+  } catch (e) { if (e instanceof DeadlineError) throw e; /* year unknown: validation reports it */ }
   return { spec, uuid, resolvedBy, fileName, fileUrl, year: dataYearFromFileName(fileName), apiUrl: `https://data.cms.gov/data-api/v1/dataset/${uuid}/data` };
 }
 
@@ -163,6 +207,78 @@ export async function fetchDataCmsRows(uuid: string, filters: Record<string, str
   }
   throw new Error(`more than ${maxPages * pageSize} rows; filter did not apply (API layout changed?)`);
 }
+
+/**
+ * One data-api sub-query, fetched in pages that survive between requests.
+ * Only the named columns come back (data-api `column=`), the filters run on
+ * the server (`filter[col]=value`), and `keep` re-checks a filter on the rows
+ * in case the server ignored it.
+ */
+export interface DataSubQuery {
+  name: string;
+  filters: Record<string, string>;
+  columns: string[];
+  keep?: Record<string, string> | null;
+  offset: number;
+  total: number | null;          // rows the filter matches (data/stats), null when unknown
+  statsTried: boolean;
+  noColumns?: boolean;           // the API refused `column=`: fetch whole rows
+  done: boolean;
+  rows: Record<string, any>[];
+}
+export const DATA_PAGE = { size: 5000, concurrency: 4, maxPages: 40 };
+const qsFilters = (filters: Record<string, string>) => Object.entries(filters).map(([k, v]) => `filter[${encodeURIComponent(k)}]=${encodeURIComponent(v)}`).join("&");
+export function dataPageUrl(uuid: string, q: DataSubQuery, offset: number, size: number): string {
+  const cols = !q.noColumns && q.columns.length ? `&column=${q.columns.map(encodeURIComponent).join(",")}` : "";
+  return `https://data.cms.gov/data-api/v1/dataset/${uuid}/data?${qsFilters(q.filters)}${cols}&size=${size}&offset=${offset}`;
+}
+const compactRow = (r: Record<string, any>, cols: string[]) => (cols.length && cols.every((c) => c in r) ? Object.fromEntries(cols.map((c) => [c, r[c]])) : r);
+const keepRow = (r: Record<string, any>, keep?: Record<string, string> | null) => !keep || Object.entries(keep).every(([k, v]) => !(k in r) || String(r[k] ?? "").trim().toUpperCase() === v.toUpperCase());
+
+/**
+ * Advance one sub-query by one batch of pages fetched in parallel (bounded by
+ * DATA_PAGE.concurrency). Pages are applied in offset order and only up to the
+ * first page that did not arrive, so a later call resumes exactly there.
+ * Returns the number of pages applied. A DeadlineError means "continue next
+ * call"; any other error is a real failure (after retries).
+ */
+export async function advanceSubQuery(uuid: string, q: DataSubQuery, f: Fetcher, deadline = Infinity, o: { size?: number; concurrency?: number } = {}): Promise<number> {
+  if (q.done) return 0;
+  const size = o.size ?? DATA_PAGE.size, conc = Math.max(1, o.concurrency ?? DATA_PAGE.concurrency);
+  if (!q.statsTried) {
+    q.statsTried = true;
+    try {
+      const st = await getJson(`https://data.cms.gov/data-api/v1/dataset/${uuid}/data/stats?${qsFilters(q.filters)}`, f, deadline);
+      const n = Number(st?.found_rows ?? st?.total_rows);
+      q.total = Number.isFinite(n) && n >= 0 ? n : null;
+    } catch (e) { if (e instanceof DeadlineError) { q.statsTried = false; throw e; } q.total = null; }
+    if (q.total === 0) { q.done = true; return 0; }
+  }
+  const remainingPages = q.total != null ? Math.ceil((q.total - q.offset) / size) : conc;
+  const n = Math.max(1, Math.min(conc, remainingPages));
+  const offsets = Array.from({ length: n }, (_, i) => q.offset + i * size);
+  if (offsets[0] / size >= DATA_PAGE.maxPages) throw new Error(`more than ${DATA_PAGE.maxPages * size} rows for ${q.name}; the filter did not apply (API layout changed?)`);
+  const got = await Promise.allSettled(offsets.map((off) => getJson(dataPageUrl(uuid, q, off, size), f, deadline)));
+  let applied = 0;
+  for (const g of got) {
+    if (g.status === "rejected") {
+      const e: any = g.reason;
+      // The API refused the column list (unknown column name): drop it and refetch this page next batch.
+      if (!q.noColumns && (e?.status === 400 || e?.status === 422) && applied === 0) { q.noColumns = true; return 0; }
+      if (applied > 0 && e instanceof DeadlineError) return applied;
+      throw e;
+    }
+    const page = g.value;
+    if (!Array.isArray(page)) throw new Error("data.cms.gov did not return a row list (API layout changed?)");
+    for (const r of page) if (keepRow(r, q.keep)) q.rows.push(compactRow(r, q.noColumns ? [] : q.columns));
+    q.offset += size;
+    applied++;
+    if (page.length < size || (q.total != null && q.offset >= q.total)) { q.done = true; break; }
+  }
+  return applied;
+}
+const pagesOf = (q: DataSubQuery, size: number) => (q.total != null ? Math.max(1, Math.ceil(q.total / size)) : Math.max(1, Math.round(q.offset / size) + (q.done ? 0 : 1)));
+const pagesDone = (q: DataSubQuery, size: number) => (q.done ? pagesOf(q, size) : Math.round(q.offset / size));
 
 // Level sets (codes and labels match level-distribution.ts; the harness checks they agree).
 export const EM_SETS: Record<"ED" | "CLINIC_NEW" | "CLINIC_EST", [string, string][]> = {
@@ -383,7 +499,7 @@ export function parseCliaGrid(grid: Grid): { rows: CliaRow[]; badCodes: number; 
 export function cliaProblems(rows: CliaRow[], o: { badCodes?: number; seen?: number; min?: number } = {}): string[] {
   const p: string[] = [];
   const min = o.min ?? CLIA_MIN_CODES;
-  if (!rows.length) return ["no waived-test codes found (layout changed, or the PDF text could not be read; upload the list as .xlsx or .csv)"];
+  if (!rows.length) return ["no waived-test codes found (layout changed, or the PDF text could not be read; upload a list with a CPT / HCPCS code column as .xlsx or .csv; the FDA CLIA download has no CPT codes)"];
   if (rows.length < min) p.push(`only ${rows.length} waived-test codes parsed (expected at least ${min}); likely a layout change`);
   const qw = rows.filter((r) => r.qw_required).length;
   if (qw / rows.length < 0.6) p.push(`only ${qw} of ${rows.length} codes carry QW (expected most of the list); the code column is likely misread`);
@@ -693,9 +809,9 @@ export function rankLabel(rank: number): string | null {
   return mo ? `${cap(MONTHS[mo - 1])} ${y}` : String(y);
 }
 
-async function fetchBuf(url: string, f: Fetcher): Promise<{ buf: Uint8Array; lastModified: string | null } | null> {
+async function fetchBuf(url: string, f: Fetcher, deadline = Infinity): Promise<{ buf: Uint8Array; lastModified: string | null } | null> {
   try {
-    const r = await f(url, { headers: { "User-Agent": UA }, redirect: "follow" });
+    const r = await fetchRetry(url, f, { headers: { "User-Agent": UA }, redirect: "follow" }, deadline);
     if (!r.ok) return null;
     const buf = new Uint8Array(await r.arrayBuffer());
     if (buf.length < 64) return null;
@@ -703,13 +819,13 @@ async function fetchBuf(url: string, f: Fetcher): Promise<{ buf: Uint8Array; las
     const head = Buffer.from(buf.subarray(0, 64)).toString("latin1").toLowerCase();
     if (/<!doctype html|<html/.test(head)) return null;
     return { buf, lastModified: r.headers?.get?.("last-modified") ?? null };
-  } catch { return null; }
+  } catch (e) { if (e instanceof DeadlineError) throw e; return null; }
 }
-async function pageHtml(url: string, f: Fetcher): Promise<string> {
-  try { const r = await f(url, { headers: { "User-Agent": UA } }); return r.ok ? await r.text() : ""; } catch { return ""; }
+async function pageHtml(url: string, f: Fetcher, deadline = Infinity): Promise<string> {
+  try { const r = await fetchRetry(url, f, { headers: { "User-Agent": UA } }, deadline); return r.ok ? await r.text() : ""; } catch (e) { if (e instanceof DeadlineError) throw e; return ""; }
 }
 
-/** Newest CLIA waived-test list: a spreadsheet link on the CLIA page if there is one, else the PDF. */
+/** Old single-list download (CMS retired waivetbl.pdf; kept for a hand-picked url only, the loader uses the change requests). */
 export async function downloadCliaList(o: { url?: string | null; landing?: string } = {}, f: Fetcher = defaultFetch): Promise<{ buf: Uint8Array; url: string; lastModified: string | null }> {
   const tried: string[] = [];
   const cands: string[] = [];
@@ -831,75 +947,202 @@ async function persistBenchmarks(db: any, rows: LevelBenchRow[], notes: string[]
   }
 }
 
-/**
- * Level distribution benchmarks: resolve both datasets, pull the national rows
- * from the data API (or use rows passed in, e.g. an uploaded CSV), build,
- * validate each part, and store each part that passes.
- */
-export async function loadLevelBenchmarks(db: any, o: { fetcher?: Fetcher; physicianRows?: Record<string, any>[] | null; outpatientRows?: Record<string, any>[] | null; physicianYear?: number | null; outpatientYear?: number | null; only?: ("em" | "apc")[]; apcMin?: { families: number; mapped: number } } = {}): Promise<LoadResult> {
-  const f = o.fetcher || defaultFetch;
-  const want = (k: "em" | "apc") => !o.only || o.only.includes(k);
-  const problems: string[] = [], notes: string[] = [], loaded: string[] = [];
-  const detail: Record<string, any> = {};
-  let rowsWritten = 0, srcUrl: string | null = null;
-  let emYear: number | null = null, apcYear: number | null = null;
-
-  if (want("em")) {
-    try {
-      let rows = o.physicianRows ?? null, rel: { year: number | null; sourceUrl: string | null; datasetId: string | null; file?: string | null };
-      if (rows) rel = { year: o.physicianYear ?? null, sourceUrl: null, datasetId: null, file: "uploaded file" };
-      else {
-        const r = await resolveDataCmsRelease(DATA_CMS.physicianGeo, f);
-        rows = await fetchDataCmsRows(r.uuid, { Rndrng_Prvdr_Geo_Lvl: "National", Place_Of_Srvc: "F" }, f);
-        rel = { year: r.year, sourceUrl: r.apiUrl, datasetId: r.uuid, file: r.fileName };
-        detail.physician = { uuid: r.uuid, resolvedBy: r.resolvedBy, file: r.fileName, year: r.year };
-      }
-      const b = buildEmBenchmarks(rows, rel);
-      const p = [...b.problems];
-      if ((b.stats.national ?? 0) < LEVEL_MIN_ROWS.physician && !o.physicianRows) p.push(`physician file: only ${b.stats.national ?? 0} national rows (expected at least ${LEVEL_MIN_ROWS.physician})`);
-      if (o.physicianRows && (b.stats.considered ?? 0) < 15) p.push(`physician file: only ${b.stats.considered ?? 0} E/M, ED and endoscopy rows (expected the national facility rows for those codes)`);
-      detail.physicianStats = b.stats;
-      if (p.length) problems.push(...p);
-      else {
-        rowsWritten += await persistBenchmarks(db, b.rows, notes);
-        loaded.push(`E/M, ED and endoscopy CY${rel.year}`);
-        emYear = rel.year; srcUrl = rel.sourceUrl;
-        detail.physicianLines = [...new Set(b.rows.map((x) => x.service_line))];
-      }
-    } catch (e: any) { problems.push(`physician file: ${e?.message || e}`); }
+// ── Resumable jobs ──────────────────────────────────────────
+// A load that cannot finish inside one request (the 60 s function limit) saves
+// its progress in reference_load_jobs (one row per source key) and answers
+// { status: "partial", next: true }; the admin button, the generic admin route
+// and the cron call again until it is done. Without that table a load still
+// runs, but if it runs out of time it says to run the migration.
+export const JOBS_MIGRATION = "supabase-reference-jobs-migration.sql";
+export interface JobStore { available: boolean; get(key: string): Promise<any | null>; put(key: string, state: any): Promise<void>; clear(key: string): Promise<void> }
+export async function dbJobStore(db: any): Promise<JobStore> {
+  const probe = await db.from("reference_load_jobs").select("key").limit(1);
+  if (probe?.error) {
+    const mem = new Map<string, any>();
+    return { available: false, get: async (k) => mem.get(k) ?? null, put: async (k, s) => { mem.set(k, s); }, clear: async (k) => { mem.delete(k); } };
   }
+  return {
+    available: true,
+    get: async (k) => { const { data } = await db.from("reference_load_jobs").select("key, state, updated_at").eq("key", k).maybeSingle(); return data?.state ?? null; },
+    put: async (k, s) => { const { error } = await db.from("reference_load_jobs").upsert({ key: k, state: s, updated_at: new Date().toISOString() }, { onConflict: "key" }); if (error) console.warn(`[reference] progress for ${k} not saved:`, error.message); },
+    clear: async (k) => { await db.from("reference_load_jobs").delete().eq("key", k); },
+  };
+}
+/** Memory-only store: for the GitHub Action script and tests that run a load to the end in one process. */
+export function memoryJobStore(): JobStore {
+  const mem = new Map<string, any>();
+  return { available: true, get: async (k) => mem.get(k) ?? null, put: async (k, s) => { mem.set(k, JSON.parse(JSON.stringify(s))); }, clear: async (k) => { mem.delete(k); } };
+}
+export interface StepOpts { fetcher?: Fetcher; store?: JobStore; budgetMs?: number; deadline?: number; reserveMs?: number; restart?: boolean; readSheets?: ReadSheets; now?: Date }
+export interface StepResult extends Omit<LoadResult, "status"> { status: "loaded" | "failed" | "partial"; next?: boolean; progress?: { label: string; done: number; total: number } }
+/** Time budget for one request: 45 s leaves room inside the 60 s function limit. */
+export const STEP_BUDGET_MS = 45_000;
+const JOB_MAX_AGE_MS = 24 * 3600_000;
+const stepDeadline = (o: StepOpts) => o.deadline ?? (Date.now() + (o.budgetMs ?? STEP_BUDGET_MS));
+const outOfTime = (store: JobStore, key: string): string[] => (store.available ? [] : [`could not finish inside one request and progress cannot be saved between requests: run ${JOBS_MIGRATION}, then press Load now again`]);
+/** Run steps until the load is no longer partial (scripts, cron loops, tests). */
+/** A finished step as a LoadResult (a load still partial after the step limit counts as failed). */
+export const asLoadResult = (r: StepResult): LoadResult => (r.status === "partial" ? { ...r, status: "failed", problems: [...(r.problems || []), `not finished: ${r.progress?.label || "still loading"}`] } : { ...r, status: r.status });
+export async function runToEnd(step: (o: StepOpts) => Promise<StepResult>, o: StepOpts & { maxSteps?: number } = {}): Promise<StepResult> {
+  const store = o.store || memoryJobStore();
+  let r: StepResult;
+  let i = 0;
+  do { r = await step({ ...o, store, deadline: o.deadline, restart: i === 0 ? o.restart : false }); i++; } while (r.status === "partial" && i < (o.maxSteps ?? 500));
+  return r;
+}
 
-  if (want("apc")) {
-    try {
-      let rows = o.outpatientRows ?? null, rel: { year: number | null; sourceUrl: string | null; datasetId: string | null };
-      if (rows) rel = { year: o.outpatientYear ?? null, sourceUrl: null, datasetId: null };
-      else {
-        const r = await resolveDataCmsRelease(DATA_CMS.outpatientGeo, f);
-        rows = await fetchDataCmsRows(r.uuid, { Rndrng_Prvdr_Geo_Lvl: "National" }, f);
-        rel = { year: r.year, sourceUrl: r.apiUrl, datasetId: r.uuid };
-        detail.outpatient = { uuid: r.uuid, resolvedBy: r.resolvedBy, file: r.fileName, year: r.year };
-      }
-      const b = buildApcBenchmarks(rows, rel, o.apcMin);
-      const p = [...b.problems];
-      if ((b.stats.national ?? 0) < LEVEL_MIN_ROWS.outpatient && !o.outpatientRows) p.push(`outpatient file: only ${b.stats.national ?? 0} national rows (expected at least ${LEVEL_MIN_ROWS.outpatient})`);
-      detail.outpatientStats = b.stats;
-      if (p.length) problems.push(...p);
-      else {
-        rowsWritten += await persistBenchmarks(db, b.benchmarks, notes);
-        const { error: delErr } = await db.from("apc_hcpcs_map").delete().eq("year", rel.year);
-        if (delErr) notes.push(missingTable(delErr) ? `HCPCS to APC map not stored: ${MIGRATION}` : `HCPCS to APC map not stored: ${delErr.message}`);
-        else { await insertBatches(db, "apc_hcpcs_map", b.map); detail.apcMapped = b.map.length; }
-        loaded.push(`surgical APC levels CY${rel.year}`);
-        apcYear = rel.year; srcUrl = srcUrl || rel.sourceUrl;
-      }
-    } catch (e: any) { problems.push(`outpatient file: ${e?.message || e}`); }
-  }
+// ── Level benchmarks: parts, each built from data-api sub-queries ──
+type LevelPartKey = "em" | "apc";
+interface LevelPartResult { loaded: string | null; rows: number; problems: string[]; notes: string[]; srcUrl: string | null; year: number | null; detail: Record<string, any> }
+interface LevelPart { part: LevelPartKey; resolved: boolean; uuid: string | null; year: number | null; fileName: string | null; apiUrl: string | null; resolvedBy: string | null; subs: DataSubQuery[]; done: boolean; result: LevelPartResult | null }
+interface LevelJob { v: 1; kind: "level_benchmarks"; only: LevelPartKey[]; started: string; parts: LevelPart[] }
+export const LEVEL_PART_LABEL: Record<LevelPartKey, string> = { em: "E/M, ED and endoscopy levels", apc: "surgical levels" };
+const GEO = "Rndrng_Prvdr_Geo_Lvl";
+const sub = (name: string, filters: Record<string, string>, columns: string[], keep: Record<string, string> | null = null): DataSubQuery => ({ name, filters, columns, keep, offset: 0, total: null, statsTried: false, done: false, rows: [] });
+function newLevelPart(part: LevelPartKey): LevelPart {
+  const subs = part === "em"
+    ? [sub("physician national facility rows", { [GEO]: "National", Place_Of_Srvc: "F" }, [GEO, "HCPCS_Cd", "Place_Of_Srvc", "Tot_Srvcs"], { Place_Of_Srvc: "F" })]
+    : [
+        sub("APC rows", { [GEO]: "National", Srvc_Lvl: "APC" }, [GEO, "Srvc_Lvl", "APC_Cd", "APC_Desc", "HCPCS_Cd", "CAPC_Srvcs"], { Srvc_Lvl: "APC" }),
+        sub("APC-HCPCS rows", { [GEO]: "National", Srvc_Lvl: "APC-HCPCS" }, [GEO, "Srvc_Lvl", "APC_Cd", "APC_Desc", "HCPCS_Cd", "CAPC_Srvcs"], { Srvc_Lvl: "APC-HCPCS" }),
+      ];
+  return { part, resolved: false, uuid: null, year: null, fileName: null, apiUrl: null, resolvedBy: null, subs, done: false, result: null };
+}
 
+/** Build, validate and store the E/M part (rows from the API or an upload). */
+async function storeEmPart(db: any, rows: Record<string, any>[], rel: { year: number | null; sourceUrl: string | null; datasetId: string | null }, uploaded: boolean): Promise<LevelPartResult> {
+  const out: LevelPartResult = { loaded: null, rows: 0, problems: [], notes: [], srcUrl: null, year: null, detail: {} };
+  const b = buildEmBenchmarks(rows, rel);
+  const p = [...b.problems];
+  if ((b.stats.national ?? 0) < LEVEL_MIN_ROWS.physician && !uploaded) p.push(`physician file: only ${b.stats.national ?? 0} national rows (expected at least ${LEVEL_MIN_ROWS.physician})`);
+  if (uploaded && (b.stats.considered ?? 0) < 15) p.push(`physician file: only ${b.stats.considered ?? 0} E/M, ED and endoscopy rows (expected the national facility rows for those codes)`);
+  out.detail.physicianStats = b.stats;
+  if (p.length) { out.problems.push(...p); return out; }
+  out.rows = await persistBenchmarks(db, b.rows, out.notes);
+  out.loaded = `E/M, ED and endoscopy CY${rel.year}`;
+  out.year = rel.year; out.srcUrl = rel.sourceUrl;
+  out.detail.physicianLines = [...new Set(b.rows.map((x) => x.service_line))];
+  return out;
+}
+/** Build, validate and store the surgical APC part and the HCPCS to APC map. */
+async function storeApcPart(db: any, rows: Record<string, any>[], rel: { year: number | null; sourceUrl: string | null; datasetId: string | null }, uploaded: boolean, apcMin?: { families: number; mapped: number }): Promise<LevelPartResult> {
+  const out: LevelPartResult = { loaded: null, rows: 0, problems: [], notes: [], srcUrl: null, year: null, detail: {} };
+  const b = buildApcBenchmarks(rows, rel, apcMin);
+  const p = [...b.problems];
+  if ((b.stats.national ?? 0) < LEVEL_MIN_ROWS.outpatient && !uploaded) p.push(`outpatient file: only ${b.stats.national ?? 0} national rows (expected at least ${LEVEL_MIN_ROWS.outpatient})`);
+  out.detail.outpatientStats = b.stats;
+  if (p.length) { out.problems.push(...p); return out; }
+  out.rows = await persistBenchmarks(db, b.benchmarks, out.notes);
+  const { error: delErr } = await db.from("apc_hcpcs_map").delete().eq("year", rel.year);
+  if (delErr) out.notes.push(missingTable(delErr) ? `HCPCS to APC map not stored: ${MIGRATION}` : `HCPCS to APC map not stored: ${delErr.message}`);
+  else { await insertBatches(db, "apc_hcpcs_map", b.map); out.detail.apcMapped = b.map.length; }
+  out.loaded = `surgical APC levels CY${rel.year}`;
+  out.year = rel.year; out.srcUrl = rel.sourceUrl;
+  return out;
+}
+/** The cms_reference_sources row and the combined result once every requested part is done. */
+async function finishLevel(db: any, parts: { part: LevelPartKey; r: LevelPartResult }[], extraDetail: Record<string, any> = {}): Promise<LoadResult> {
+  const problems = parts.flatMap((x) => x.r.problems), notes = parts.flatMap((x) => x.r.notes);
+  const loaded = parts.map((x) => x.r.loaded).filter(Boolean) as string[];
+  const rowsWritten = parts.reduce((s, x) => s + x.r.rows, 0);
+  const srcUrl = parts.map((x) => x.r.srcUrl).find(Boolean) || null;
+  const detail: Record<string, any> = { ...extraDetail };
+  for (const x of parts) Object.assign(detail, x.r.detail);
+  detail.years = { em: parts.find((x) => x.part === "em")?.r.year ?? null, apc: parts.find((x) => x.part === "apc")?.r.year ?? null };
   const vintage = loaded.length ? `${loaded.join("; ")} (national)` : null;
   if (loaded.length) await sourceRow(db, "level_benchmarks", { vintage, source_url: srcUrl || DATA_CMS.physicianGeo.landing, status: problems.length ? "error" : "ok", row_count: rowsWritten, last_refreshed: new Date().toISOString(), last_error: problems.length ? `Partly loaded. ${problems.join("; ")}`.slice(0, 900) : (notes.join("; ") || null) });
   else await sourceRow(db, "level_benchmarks", { status: "error", last_error: problems.join("; ").slice(0, 900) });
-  detail.years = { em: emYear, apc: apcYear };
   return { key: "level_benchmarks", status: loaded.length ? "loaded" : "failed", rows: rowsWritten, vintage, sourceUrl: srcUrl, problems, notes, detail };
+}
+
+/**
+ * One request's worth of the level benchmark download. Each part (em, apc) is
+ * resolved from the data.cms.gov catalog, its sub-queries are paged in
+ * parallel batches until the time budget is spent, and a part whose rows are
+ * all in is built, validated and stored. Progress (offset per sub-query, rows
+ * so far, finished parts) is saved after every batch, so the next call picks up
+ * where this one stopped. { only: ["em"] } or ["apc"] loads one half.
+ */
+export async function stepLevelBenchmarks(db: any, o: StepOpts & { only?: LevelPartKey[]; apcMin?: { families: number; mapped: number }; pageSize?: number; concurrency?: number } = {}): Promise<StepResult> {
+  const f = o.fetcher || defaultFetch;
+  const store = o.store || await dbJobStore(db);
+  const deadline = stepDeadline(o);
+  const only: LevelPartKey[] = (o.only && o.only.length ? (["em", "apc"] as LevelPartKey[]).filter((k) => o.only!.includes(k)) : ["em", "apc"]);
+  const size = o.pageSize ?? DATA_PAGE.size;
+  const reserve = o.reserveMs ?? 2000;
+  let worked = false;
+  let job: LevelJob | null = o.restart ? null : await store.get("level_benchmarks");
+  if (job && (job.kind !== "level_benchmarks" || job.only.join() !== only.join() || Date.now() - Date.parse(job.started) > JOB_MAX_AGE_MS)) job = null;
+  if (!job) job = { v: 1, kind: "level_benchmarks", only, started: new Date().toISOString(), parts: only.map(newLevelPart) };
+  const save = () => store.put("level_benchmarks", job);
+  const progress = (p: LevelPart) => {
+    const done = p.subs.reduce((s, q) => s + pagesDone(q, size), 0), total = Math.max(done, p.subs.reduce((s, q) => s + pagesOf(q, size), 0));
+    return { label: `Loading ${LEVEL_PART_LABEL[p.part]}, ${done} of ${total}`, done, total };
+  };
+  for (const p of job.parts) {
+    if (p.done) continue;
+    try {
+      if (!p.resolved) {
+        if (worked && Date.now() > deadline - reserve) throw new DeadlineError("budget spent");
+        worked = true;
+        const r = await resolveDataCmsRelease(p.part === "em" ? DATA_CMS.physicianGeo : DATA_CMS.outpatientGeo, f, deadline);
+        Object.assign(p, { resolved: true, uuid: r.uuid, year: r.year, fileName: r.fileName, apiUrl: r.apiUrl, resolvedBy: r.resolvedBy });
+        await save();
+      }
+      while (p.subs.some((q) => !q.done)) {
+        const q = p.subs.find((x) => !x.done)!;
+        if (worked && Date.now() > deadline - reserve) throw new DeadlineError("budget spent");
+        await advanceSubQuery(p.uuid!, q, f, deadline, { size, concurrency: o.concurrency });
+        worked = true;
+        // The APC rows matched nothing: the service-level filter is not in this release. Fall back to all national rows once.
+        if (q.done && !q.rows.length && q.filters.Srvc_Lvl && p.part === "apc" && p.subs[0] === q) {
+          const { Srvc_Lvl: _s, ...nat } = q.filters;
+          p.subs = [sub("national rows", nat, [], null)];
+        }
+        await save();
+      }
+      const rows = p.subs.flatMap((q) => q.rows);
+      const rel = { year: p.year, sourceUrl: p.apiUrl, datasetId: p.uuid };
+      p.result = p.part === "em" ? await storeEmPart(db, rows, rel, false) : await storeApcPart(db, rows, rel, false, o.apcMin);
+      p.result.detail[p.part === "em" ? "physician" : "outpatient"] = { uuid: p.uuid, resolvedBy: p.resolvedBy, file: p.fileName, year: p.year, pages: p.subs.reduce((s, q) => s + pagesDone(q, size), 0), columnsTrimmed: p.subs.every((q) => !q.noColumns && q.columns.length > 0) };
+      for (const q of p.subs) q.rows = [];   // stored: drop the staged rows
+      p.done = true;
+      await save();
+    } catch (e: any) {
+      if (e instanceof DeadlineError) {
+        const left = outOfTime(store, "level_benchmarks");
+        if (left.length) { await store.clear("level_benchmarks"); await sourceRow(db, "level_benchmarks", { status: "error", last_error: left[0] }); return { key: "level_benchmarks", status: "failed", problems: left }; }
+        await save();
+        return { key: "level_benchmarks", status: "partial", next: true, progress: progress(p), detail: { parts: job.parts.map((x) => ({ part: x.part, done: x.done })) } };
+      }
+      // A real failure (after retries): the part fails; progress stays saved so the next call resumes this part.
+      const msg = `${p.part === "em" ? "physician" : "outpatient"} file: ${e?.message || e}`;
+      await save();
+      const finished = job.parts.filter((x) => x.done && x.result).map((x) => ({ part: x.part, r: x.result! }));
+      const res = await finishLevel(db, [...finished, { part: p.part, r: { loaded: null, rows: 0, problems: [msg], notes: [], srcUrl: null, year: null, detail: {} } }]);
+      return { ...res, notes: [...(res.notes || []), `Progress is saved: Load now continues ${LEVEL_PART_LABEL[p.part]} from page ${p.subs.reduce((s, q) => s + pagesDone(q, size), 0) + 1}.`] };
+    }
+  }
+  const res = await finishLevel(db, job.parts.map((x) => ({ part: x.part, r: x.result! })));
+  await store.clear("level_benchmarks");
+  return res;
+}
+
+/**
+ * Level distribution benchmarks. Rows passed in (an uploaded CSV) are built and
+ * stored directly; otherwise the download runs through stepLevelBenchmarks to
+ * the end in this process (the GitHub Action script; requests use the step).
+ */
+export async function loadLevelBenchmarks(db: any, o: { fetcher?: Fetcher; physicianRows?: Record<string, any>[] | null; outpatientRows?: Record<string, any>[] | null; physicianYear?: number | null; outpatientYear?: number | null; only?: ("em" | "apc")[]; apcMin?: { families: number; mapped: number }; store?: JobStore } = {}): Promise<LoadResult> {
+  const want = (k: LevelPartKey) => !o.only || o.only.includes(k);
+  if (o.physicianRows || o.outpatientRows) {
+    const parts: { part: LevelPartKey; r: LevelPartResult }[] = [];
+    const guard = async (part: LevelPartKey, fn: () => Promise<LevelPartResult>) => { try { parts.push({ part, r: await fn() }); } catch (e: any) { parts.push({ part, r: { loaded: null, rows: 0, problems: [`${part === "em" ? "physician" : "outpatient"} file: ${e?.message || e}`], notes: [], srcUrl: null, year: null, detail: {} } }); } };
+    if (want("em") && o.physicianRows) await guard("em", () => storeEmPart(db, o.physicianRows!, { year: o.physicianYear ?? null, sourceUrl: null, datasetId: null }, true));
+    if (want("apc") && o.outpatientRows) await guard("apc", () => storeApcPart(db, o.outpatientRows!, { year: o.outpatientYear ?? null, sourceUrl: null, datasetId: null }, true, o.apcMin));
+    return finishLevel(db, parts);
+  }
+  return asLoadResult(await runToEnd((s) => stepLevelBenchmarks(db, { ...s, only: o.only, apcMin: o.apcMin }), { fetcher: o.fetcher, store: o.store || memoryJobStore(), deadline: Infinity, restart: true }));
 }
 
 /** "December 2023 (list dated December 5, 2023)" from the list text, else from the file date. */
@@ -924,11 +1167,27 @@ export async function parseCliaBuffer(buf: Uint8Array, name: string, readSheets:
   return { rows, problems: cliaProblems(rows), text, form: text.trim() ? "text" : "none" };
 }
 
-export async function loadCliaWaived(db: any, o: { buf?: Uint8Array | null; fileName?: string | null; url?: string | null; readSheets: ReadSheets; fetcher?: Fetcher }): Promise<LoadResult> {
+/**
+ * CLIA waived tests. A file (an uploaded list, xlsx / csv / pdf with CPT codes)
+ * replaces the list directly; a CMS change-request URL adds that CR's codes to
+ * the stored list; otherwise the list is built from the CMS "New Waived Tests"
+ * change requests (stepCliaWaived, run to the end here: the GitHub Action;
+ * requests use the step).
+ */
+export async function loadCliaWaived(db: any, o: { buf?: Uint8Array | null; fileName?: string | null; url?: string | null; readSheets: ReadSheets; fetcher?: Fetcher; full?: boolean; store?: JobStore }): Promise<LoadResult> {
+  if (!o.buf) {
+    try {
+      if (o.url) return await addCliaFromCr(db, { url: o.url, readSheets: o.readSheets, fetcher: o.fetcher });
+      return asLoadResult(await runToEnd((s) => stepCliaWaived(db, { ...s, full: o.full, readSheets: o.readSheets }), { fetcher: o.fetcher, store: o.store || memoryJobStore(), deadline: Infinity, restart: true }));
+    } catch (e: any) {
+      const msg = e?.message || String(e);
+      await sourceRow(db, "clia_waived", { status: "error", last_error: msg.slice(0, 900) });
+      return { key: "clia_waived", status: "failed", problems: [msg] };
+    }
+  }
   try {
-    let buf = o.buf ?? null, url: string | null = null, lastModified: string | null = null;
-    if (!buf) { const d = await downloadCliaList({ url: o.url }, o.fetcher || defaultFetch); buf = d.buf; url = d.url; lastModified = d.lastModified; }
-    const name = o.fileName || url || "waived-tests";
+    const buf = o.buf, url: string | null = null, lastModified: string | null = null;
+    const name = o.fileName || "waived-tests";
     const p = await parseCliaBuffer(buf, name, o.readSheets);
     if (p.problems.length) {
       await sourceRow(db, "clia_waived", { status: "error", last_error: p.problems.join("; ").slice(0, 900) });
@@ -945,6 +1204,396 @@ export async function loadCliaWaived(db: any, o: { buf?: Uint8Array | null; file
     await sourceRow(db, "clia_waived", { status: "error", last_error: msg.slice(0, 900) });
     return { key: "clia_waived", status: "failed", problems: [msg] };
   }
+}
+
+// ══════════════════════════════════════════════════════════════
+// CLIA waived tests built from CMS "New Waived Tests" change requests
+// ══════════════════════════════════════════════════════════════
+// CMS no longer posts one complete waived-test list (waivetbl.pdf is gone; the
+// CLIA page links the FDA CLIA database, which has no CPT codes). Each FDA
+// waiver reaches Medicare as a change request (CR) under Pub 100-04 titled
+// "New Waived Tests" (from 2025 folded into the quarterly "CLFS and CLIA"
+// update), listing the HCPCS code with QW, its effective date and the test.
+// The list is the union of those CRs:
+//   1. Read the yearly transmittal index pages (/transmittals/<year>-transmittals,
+//      all rows per page, following the pager if the site ignores that):
+//      current year back to 2010 on the first build, current + previous year
+//      on later refreshes. 2010 to 2012 are only in the CMS web archive.
+//   2. Keep transmittals whose subject mentions waived tests or CLIA, and the
+//      quarterly Clinical Laboratory Fee Schedule (CLFS) updates.
+//   3. For each, open its page, take the CR PDF and any xlsx / zip attachment
+//      from "Downloads" (else /files/document/<id>.pdf), and read every code
+//      written with QW (text) or marked waived "Y" (spreadsheet), plus the
+//      "do not require a QW modifier" exceptions and the deleted-codes table.
+//   4. Union: a code keeps the CR that first added it (earliest effective date).
+export const TRANSMITTALS_BASE = "https://www.cms.gov/medicare/regulations-guidance/transmittals";
+export const CLIA_FIRST_YEAR = 2010;
+/** 2010 to 2012 transmittal lists are archived (linked from the CMS Transmittals page). */
+export const CLIA_ARCHIVE_INDEX: Record<number, string> = {
+  2012: "https://wayback.archive-it.org/2744/20120406025352/https://www.cms.gov/Regulations-and-Guidance/Guidance/Transmittals/2012-Transmittals.html",
+  2011: "http://wayback.archive-it.org/2744/20111201152556/http://www.cms.gov/Transmittals/2011Trans/list.asp",
+  2010: "http://wayback.archive-it.org/2744/20111201152559/http://www.cms.gov/Transmittals/2010Trans/list.asp",
+};
+export const CLIA_CR_MIN = 100;
+export const CLIA_CODE_RE = /^[0-9]{4}[0-9A-Z]$|^[A-Z][0-9]{4}$/;
+export const CLIA_SOURCE_TEXT = "Built from CMS New Waived Tests change requests (CMS retired the single list)";
+export const transmittalIndexUrl = (year: number) => CLIA_ARCHIVE_INDEX[year] && year < 2013 ? CLIA_ARCHIVE_INDEX[year] : `${TRANSMITTALS_BASE}/${year}-transmittals?items_per_page=All`;
+
+export interface TransmittalRow { id: string; title: string; year: number; issued: string | null; cr: string | null; detail: string | null; pdf: string | null }
+const stripTags = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&#8230;|&hellip;/g, "…").replace(/&#039;|&#39;/g, "'").replace(/&quot;/g, "\"").replace(/\s+/g, " ").trim();
+const absUrl = (href: string, base: string) => { try { return new URL(href.replace(/&amp;/g, "&"), base).toString(); } catch { return href; } };
+const MONTH_RE = "(january|february|march|april|may|june|july|august|september|october|november|december)";
+/** ISO date from "January 1, 2026", "10/1/2026" or "2026-01-01". */
+export function isoDate(s: string | null | undefined): string | null {
+  const t = String(s || "").replace(/\s+/g, " ").trim();
+  let m = t.match(new RegExp(`${MONTH_RE}\\.?\\s+(\\d{1,2}),?\\s*(\\d{4})`, "i"));
+  if (m) return `${m[3]}-${String(MONTHS.indexOf(m[1].toLowerCase()) + 1).padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  m = t.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+  m = t.match(/(\d{4})-(\d{2})-(\d{2})/);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+}
+const longDate = (iso: string | null) => { if (!iso) return null; const [y, m, d] = iso.split("-").map(Number); return `${cap(MONTHS[m - 1])} ${d}, ${y}`; };
+
+/** Transmittal subjects that can carry waived-test codes. */
+export const isCliaTransmittal = (title: string) => /waived/i.test(title) || /\bCLIA\b|clinical laboratory improvement/i.test(title) || (/clinical laboratory fee schedule|\bCLFS\b/i.test(title) && /quarter|update/i.test(title));
+
+/** Rows of a transmittal index page (Drupal table on cms.gov, or the archived 2010 to 2012 lists) and the next-page link. */
+export function parseTransmittalIndex(html: string, year: number, pageUrl: string): { rows: TransmittalRow[]; next: string | null } {
+  const rows: TransmittalRow[] = [];
+  const seen = new Set<string>();
+  const trs = String(html).match(/<tr\b[\s\S]*?<\/tr>/gi) || [];
+  // Columns by header name (Transmittal #, Issue Date, Subject, ..., CR #, Provider Education ...).
+  const head = (trs.find((t) => /<th\b/i.test(t)) || "").match(/<th\b[\s\S]*?<\/th>/gi)?.map((h) => stripTags(h).toLowerCase()) || [];
+  const iSubj = head.findIndex((h) => /subject|title/.test(h));
+  const iIssue = head.findIndex((h) => /issue/.test(h));
+  const iCr = head.findIndex((h) => /^cr\b|cr #|change request/.test(h));
+  for (const tr of trs) {
+    const anchors = [...tr.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)].map((m) => ({ href: absUrl(m[1], pageUrl), text: stripTags(m[2]) }));
+    let id: string | null = null;
+    for (const a of anchors) { const m = (a.text.match(/^\s*(R\d{2,6}[A-Z]{2,4})\s*$/i) || a.href.match(/\/(r\d{2,6}[a-z]{2,4})(?:\.pdf)?(?:[?#].*)?$/i)); if (m) { id = m[1].toUpperCase(); break; } }
+    if (!id || seen.has(id)) continue;
+    const cells = (tr.match(/<td\b[\s\S]*?<\/td>/gi) || []).map(stripTags);
+    if (!cells.length) continue;
+    seen.add(id);
+    const issued = (iIssue >= 0 ? isoDate(cells[iIssue]) : null) || cells.map((c) => isoDate(c)).find(Boolean) || null;
+    const title = (iSubj >= 0 && cells[iSubj]) || cells.filter((c) => c.toUpperCase() !== id && !/^\d{4}-\d{2}-\d{2}$|^\d{1,2}\/\d{1,2}\/\d{4}$|^\d{1,6}$/.test(c)).sort((a, b) => b.length - a.length)[0] || "";
+    const cr = (iCr >= 0 && /^\d{3,6}$/.test(cells[iCr] || "") ? cells[iCr] : null) || cells.slice(1).find((c) => /^\d{3,6}$/.test(c)) || null;
+    const detail = anchors.find((a) => /\/transmittals\//i.test(a.href) && !/\.pdf$/i.test(a.href) && /r\d{2,6}[a-z]{2,4}$/i.test(a.href))?.href || null;
+    const pdf = anchors.find((a) => /\.pdf$/i.test(a.href) && new RegExp(id, "i").test(a.href))?.href || null;
+    rows.push({ id, title, year, issued, cr, detail, pdf });
+  }
+  let next: string | null = null;
+  for (const m of String(html).matchAll(/<a\b([^>]*)>/gi)) {
+    const attrs = m[1];
+    if (!/rel=["']next["']|title=["'][^"']*next page/i.test(attrs)) continue;
+    const h = attrs.match(/href=["']([^"']+)["']/i);
+    if (h) { next = absUrl(h[1], pageUrl); break; }
+  }
+  return { rows, next };
+}
+
+/** Download links in a transmittal page's "Downloads" section (CR PDF first, then attachments, the MLN article last). */
+export function transmittalDocLinks(html: string, id: string, pageUrl = TRANSMITTALS_BASE): string[] {
+  const h = String(html);
+  const i = h.search(/>\s*Downloads\s*</i);
+  const end = i < 0 ? -1 : h.slice(i).search(/Get email updates|<footer|<h2\b(?![^>]*>\s*Downloads)/i);
+  const part = i < 0 ? h : h.slice(i, end > 0 ? i + end : undefined);
+  const out: string[] = [];
+  for (const m of part.matchAll(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    let u = m[1].replace(/&amp;/g, "&");
+    const fp = u.match(/[?&]file=([^&]+)/); if (fp) u = decodeURIComponent(fp[1]);
+    const abs = absUrl(u, pageUrl);
+    if (!/\.(pdf|xlsx|xls|zip|csv)$/i.test(abs.split("?")[0])) continue;
+    // Outside a Downloads section, only files named for this transmittal or the lab updates count.
+    if (i < 0 && !(new RegExp(id, "i").test(abs) || /waive|clia|clfs|clab|lab/i.test(abs + " " + stripTags(m[2])))) continue;
+    if (!out.includes(abs)) out.push(abs);
+  }
+  const rank = (u: string) => (new RegExp(`${id}\\.pdf$`, "i").test(u) ? 0 : /\/mm\d+|mln/i.test(u) ? 2 : 1);
+  return out.sort((a, b) => rank(a) - rank(b));
+}
+
+export interface CrHit { code: string; qw: boolean; eff: string | null; name: string }
+export interface CrParse { cr: string | null; effective: string | null; title: string | null; hits: CrHit[]; exempt: string[]; deleted: { code: string; date: string | null }[] }
+const CODE5 = "(\\d{4}[0-9A-Z]|[A-Z]\\d{4})";
+const QW_TOKEN = new RegExp(`(?<![0-9A-Z])${CODE5}\\s?-?\\s?QW(?![0-9A-Z])`, "g");
+const DATE_TOKEN = new RegExp(`${MONTH_RE}\\.?\\s+\\d{1,2},?\\s*\\d{4}|\\d{1,2}\\/\\d{1,2}\\/\\d{4}`, "i");
+
+/**
+ * One CR's text. Codes written with QW ("87494QW", "0442U-QW") are waived and
+ * take QW; the date right after the code is its effective date (else the CR's
+ * EFFECTIVE DATE); the text after the date is the test name. A sentence saying
+ * codes "do not require a QW modifier" lists waived codes that are QW-exempt.
+ * A "Deleted Codes" table lists codes removed from HCPCS.
+ */
+export function parseWaivedCrText(text: string): CrParse {
+  const raw = String(text || "");
+  const t = raw.replace(/\s+/g, " ");
+  const cr = (t.match(/Change Request:?\s*(?:No\.?\s*)?(\d{3,6})/i) || t.match(/\bCR\s*#?\s*(\d{4,6})\b/))?.[1] || null;
+  const effective = isoDate((t.match(new RegExp(`EFFECTIVE DATE:?\\s*(${MONTH_RE}\\.?\\s+\\d{1,2},?\\s*\\d{4})`, "i")) || [])[1]);
+  const title = (t.match(/SUBJECT:\s*(.{4,240}?)\s+(?:I\.\s|EFFECTIVE DATE)/i) || [])[1]?.trim() || null;
+  const hits: CrHit[] = [];
+  for (const m of t.matchAll(QW_TOKEN)) {
+    const end = (m.index ?? 0) + m[0].length;
+    const tail = t.slice(end, end + 220);
+    const dm = tail.slice(0, 40).match(DATE_TOKEN);
+    const eff = dm ? isoDate(dm[0]) : effective;
+    let name = dm ? tail.slice((dm.index ?? 0) + dm[0].length) : tail;
+    const cut = name.search(new RegExp(`(?<![0-9A-Z])${CODE5}\\s?-?\\s?QW|\\bThis recurring|\\bNote:|\\bContractors shall`));
+    if (cut >= 0) name = name.slice(0, cut);
+    hits.push({ code: m[1], qw: true, eff, name: name.replace(/^[\s,;:.-]+/, "").trim().slice(0, 80) });
+  }
+  const exempt = new Set<string>();
+  for (const sentence of t.split(/(?<=\.)\s+(?=[A-Z])/)) {
+    if (!/(do|does|will) not require[^.]*\bQW\b|\bQW\b[^.]*not (be )?required|exempt[^.]*\bQW\b/i.test(sentence)) continue;
+    for (const m of sentence.matchAll(new RegExp(`(?<![0-9A-Z])${CODE5}(?![0-9A-Z])`, "g"))) if (CLIA_CODE_RE.test(m[1]) && /\d{4}/.test(m[1])) exempt.add(m[1]);
+  }
+  const deleted: { code: string; date: string | null }[] = [];
+  const lines = raw.split(/\r?\n/);
+  // The deleted-codes table is the last "Deleted Codes" heading (the body mentions it before the attachment).
+  let di = -1;
+  lines.forEach((l, i) => { if (/deleted codes/i.test(l) && !/please see|tab\b/i.test(l)) di = i; });
+  if (di >= 0) for (const l of lines.slice(di + 1)) {
+    const m = l.trim().match(new RegExp(`^${CODE5}\\b.*?(\\d{1,2}\\/\\d{1,2}\\/\\d{4})\\s*$`));
+    if (m) deleted.push({ code: m[1], date: isoDate(m[2]) });
+  }
+  return { cr, effective, title, hits, exempt: [...exempt], deleted };
+}
+
+/** A CR attachment sheet ("Q4 New Codes"): code column and the CLIA waived Y / N column, found by name. */
+export function parseWaivedCrGrid(grid: Grid): CrHit[] {
+  const hi = findHeaderRow(grid, [[/\bhcpcs\b/, /\bcpt\b/, /\bcode\b/], [/waived/]]);
+  if (hi < 0) return [];
+  const h = grid[hi];
+  const ic = colOf(h, /^hcpcs( code)?$/, /^cpt( code)?$/, /hcpcs code/, /\bcode\b/);
+  const hn = h.map(normHdr);
+  const iw = hn.findIndex((x) => /waived/.test(x) && !/date/.test(x));
+  const ie = (() => { const a = hn.findIndex((x) => /waived/.test(x) && /date/.test(x)); return a >= 0 ? a : hn.findIndex((x) => /effective/.test(x)); })();
+  const iname = colOf(h, /short desc/, /descriptor/, /laboratory/, /test name/);
+  const out: CrHit[] = [];
+  for (const r of grid.slice(hi + 1)) {
+    const cell = String(r[ic] ?? "").toUpperCase().trim();
+    const m = cell.match(new RegExp(`^${CODE5}(\\s?-?\\s?QW)?$`));
+    if (!m) continue;
+    const yes = /^(Y|YES)$/i.test(String(iw >= 0 ? r[iw] ?? "" : "").trim());
+    if (!yes && !m[2]) continue;
+    const ev = ie >= 0 ? r[ie] : null;
+    const eff = ev instanceof Date ? ev.toISOString().slice(0, 10) : isoDate(String(ev ?? ""));
+    out.push({ code: m[1], qw: true, eff, name: String(iname >= 0 ? r[iname] ?? "" : "").replace(/\s+/g, " ").trim().slice(0, 80) });
+  }
+  return out;
+}
+
+export interface CliaCrRow { hcpcs: string; qw_required: boolean; tests: number; test_names: string | null; source_transmittal: string | null; cr_number: string | null; effective_date: string | null; source_url: string | null }
+interface CodeAcc { qw: boolean; eff: string | null; tr: string; cr: string | null; url: string; names: string[]; n: number }
+interface CliaDoc { id: string; url: string; hits: number; exempt: number; error?: string }
+interface CliaCand { id: string; title: string; year: number; issued: string | null; cr: string | null; detail: string | null; pdf: string | null; done: boolean }
+interface CliaJob { v: 1; kind: "clia_waived"; mode: "full" | "incremental"; started: string; years: number[]; index: { url: string; year: number; done: boolean; error?: string }[]; cands: CliaCand[]; codes: Record<string, CodeAcc>; exempt: Record<string, { tr: string; cr: string | null; eff: string | null; url: string }>; deleted: Record<string, string | null>; docs: CliaDoc[]; notes: string[]; newest?: { eff: string; cr: string | null; tr: string; url: string } | null }
+
+const earlier = (a: string | null, b: string | null) => (a && b ? a < b : !!a && !b);
+function addHit(job: CliaJob, h: CrHit, src: { tr: string; cr: string | null; url: string; eff: string | null }) {
+  if (!CLIA_CODE_RE.test(h.code)) return;
+  const eff = h.eff || src.eff;
+  const cur = job.codes[h.code];
+  if (!cur) { job.codes[h.code] = { qw: h.qw, eff, tr: src.tr, cr: src.cr, url: src.url, names: h.name ? [h.name] : [], n: 1 }; return; }
+  cur.n++;
+  if (h.name && cur.names.length < 5 && !cur.names.includes(h.name)) cur.names.push(h.name);
+  if (earlier(eff, cur.eff)) Object.assign(cur, { eff, tr: src.tr, cr: src.cr, url: src.url });
+}
+
+/** Rows for clia_waived_tests from the crawl (plus the stored rows on an incremental refresh). */
+export function buildCliaCrRows(job: Pick<CliaJob, "codes" | "exempt" | "deleted">, existing: CliaCrRow[] = []): CliaCrRow[] {
+  const by = new Map<string, CliaCrRow>();
+  for (const r of existing) if (r?.hcpcs) by.set(r.hcpcs, { ...r });
+  for (const [code, a] of Object.entries(job.codes)) {
+    const prev = by.get(code);
+    const row: CliaCrRow = { hcpcs: code, qw_required: a.qw, tests: a.n + (prev?.tests || 0), test_names: [...new Set([...(prev?.test_names ? prev.test_names.split("; ") : []), ...a.names])].slice(0, 5).join("; ") || null, source_transmittal: a.tr, cr_number: a.cr, effective_date: a.eff, source_url: a.url };
+    if (prev && !earlier(a.eff, prev.effective_date) && prev.source_transmittal) Object.assign(row, { source_transmittal: prev.source_transmittal, cr_number: prev.cr_number, effective_date: prev.effective_date, source_url: prev.source_url });
+    by.set(code, row);
+  }
+  for (const [code, x] of Object.entries(job.exempt)) {
+    const r = by.get(code);
+    if (r) r.qw_required = false;
+    else by.set(code, { hcpcs: code, qw_required: false, tests: 1, test_names: null, source_transmittal: x.tr, cr_number: x.cr, effective_date: x.eff, source_url: x.url });
+  }
+  for (const [code, date] of Object.entries(job.deleted)) {
+    const r = by.get(code);
+    if (r && (!date || !r.effective_date || date > r.effective_date)) by.delete(code);
+  }
+  return [...by.values()].sort((a, b) => a.hcpcs.localeCompare(b.hcpcs));
+}
+/** Validation before the list may replace the stored one. */
+export function cliaCrProblems(rows: CliaCrRow[], min = CLIA_CR_MIN): string[] {
+  const p: string[] = [];
+  const bad = rows.filter((r) => !CLIA_CODE_RE.test(r.hcpcs)).map((r) => r.hcpcs);
+  if (bad.length) p.push(`${bad.length} codes are not CPT / HCPCS codes (${bad.slice(0, 5).join(", ")})`);
+  if (rows.length < min) p.push(`only ${rows.length} distinct waived codes found in the CMS change requests (expected at least ${min}); the transmittal pages or CR layout may have changed`);
+  const qw = rows.filter((r) => r.qw_required).length;
+  if (rows.length && qw / rows.length < 0.6) p.push(`only ${qw} of ${rows.length} codes carry QW (expected most of them)`);
+  return p;
+}
+/** "October 2026 (CR 14569)": the month of the newest CR effective date (the newest CR read, or the newest code date on file). */
+export function cliaCrVintage(rows: CliaCrRow[], newest?: { eff: string; cr: string | null } | null): string | null {
+  const top = rows.filter((r) => r.effective_date).sort((a, b) => String(b.effective_date).localeCompare(String(a.effective_date)))[0];
+  const pick = newest && (!top || newest.eff >= String(top.effective_date)) ? { eff: newest.eff, cr: newest.cr } : top ? { eff: String(top.effective_date), cr: top.cr_number } : null;
+  if (!pick) return null;
+  const [y, m] = pick.eff.split("-").map(Number);
+  return `${cap(MONTHS[m - 1])} ${y}${pick.cr ? ` (CR ${pick.cr})` : ""}`;
+}
+
+async function readExistingClia(db: any): Promise<{ rows: CliaCrRow[]; sourced: number; columns: boolean }> {
+  const rows: CliaCrRow[] = [];
+  for (let from = 0; from < 20000; from += 1000) {
+    const { data, error } = await db.from("clia_waived_tests").select("hcpcs, qw_required, tests, test_names, source_transmittal, cr_number, effective_date, source_url").range(from, from + 999);
+    if (error) return { rows: [], sourced: 0, columns: !missingColumn(error) };
+    rows.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return { rows, sourced: rows.filter((r) => r.source_transmittal).length, columns: true };
+}
+
+/** Read one transmittal: its documents, hits merged into the job. */
+async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets: ReadSheets, deadline: number) {
+  let links: string[] = [];
+  if (c.detail) links = transmittalDocLinks(await pageHtml(c.detail, f, deadline), c.id, c.detail);
+  if (c.pdf && !links.includes(c.pdf)) links.unshift(c.pdf);
+  if (!links.length) links = [`https://www.cms.gov/files/document/${c.id.toLowerCase()}.pdf`];
+  let found = 0;
+  for (const url of links) {
+    if (found && /\/mm\d+|mln/i.test(url)) continue;   // the MLN article repeats the CR
+    const got = await fetchBuf(url, f, deadline);
+    if (!got) { job.docs.push({ id: c.id, url, hits: 0, exempt: 0, error: "not downloadable" }); continue; }
+    const { tables, texts } = await readAnyFile(got.buf, url.split("/").pop() || url, readSheets);
+    const parsed = texts.map((t) => parseWaivedCrText(t.text));
+    const crNo = parsed.map((p) => p.cr).find(Boolean) || c.cr;
+    const crEff = parsed.map((p) => p.effective).find(Boolean) || c.issued;
+    const src = { tr: c.id, cr: crNo, url, eff: crEff };
+    let hits = 0, ex = 0;
+    for (const p of parsed) {
+      for (const h of p.hits) { addHit(job, h, src); hits++; }
+      for (const code of p.exempt) { if (!job.exempt[code] || earlier(crEff, job.exempt[code].eff)) job.exempt[code] = { tr: c.id, cr: crNo, eff: crEff, url }; ex++; }
+      for (const d of p.deleted) { const prev = job.deleted[d.code]; if (prev === undefined || (d.date && (!prev || d.date > prev))) job.deleted[d.code] = d.date; }
+    }
+    for (const t of tables) for (const h of parseWaivedCrGrid(t.rows)) { addHit(job, h, src); hits++; }
+    job.docs.push({ id: c.id, url, hits, exempt: ex });
+    found += hits + ex;
+    if (hits + ex > 0 && crEff && (!job.newest || crEff > job.newest.eff)) job.newest = { eff: crEff, cr: crNo, tr: c.id, url };
+  }
+}
+
+/**
+ * One request's worth of the CLIA crawl: index pages first, then the matching
+ * transmittals, a few at a time, saving progress after each batch. When every
+ * transmittal is read the union is validated and, only if it passes, replaces
+ * clia_waived_tests (a failed check keeps the last good list).
+ */
+export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; concurrency?: number; min?: number } = {}): Promise<StepResult> {
+  const f = o.fetcher || defaultFetch;
+  const store = o.store || await dbJobStore(db);
+  const readSheets = o.readSheets;
+  if (!readSheets) throw new Error("stepCliaWaived needs readSheets");
+  const deadline = stepDeadline(o);
+  const reserve = o.reserveMs ?? 2000;
+  const conc = Math.max(1, o.concurrency ?? 4);
+  const now = o.now || new Date();
+  let job: CliaJob | null = o.restart ? null : await store.get("clia_waived");
+  if (job && (job.kind !== "clia_waived" || Date.now() - Date.parse(job.started) > JOB_MAX_AGE_MS || (o.full && job.mode !== "full"))) job = null;
+  if (!job) {
+    const ex = await readExistingClia(db);
+    const mode: CliaJob["mode"] = !o.full && ex.sourced >= (o.min ?? CLIA_CR_MIN) ? "incremental" : "full";
+    const y = now.getUTCFullYear();
+    const years = mode === "full" ? Array.from({ length: y - CLIA_FIRST_YEAR + 1 }, (_, i) => y - i) : [y, y - 1];
+    job = { v: 1, kind: "clia_waived", mode, started: new Date().toISOString(), years, index: years.map((yr) => ({ url: transmittalIndexUrl(yr), year: yr, done: false })), cands: [], codes: {}, exempt: {}, deleted: {}, docs: [], notes: ex.columns ? [] : [`clia_waived_tests has no source columns yet: ${JOBS_MIGRATION}`] };
+  }
+  const save = () => store.put("clia_waived", job);
+  let worked = false;
+  const progress = () => {
+    const idxDone = job!.index.filter((x) => x.done).length, idxAll = job!.index.length;
+    if (idxDone < idxAll) return { label: `Reading CMS transmittal lists, ${idxDone} of ${idxAll}`, done: idxDone, total: idxAll };
+    const cd = job!.cands.filter((c) => c.done).length;
+    return { label: `Reading waived-test change requests, ${cd} of ${job!.cands.length}`, done: cd, total: job!.cands.length };
+  };
+  try {
+    // 1. Index pages (a "next page" link adds another index entry).
+    while (job.index.some((x) => !x.done)) {
+      if (worked && Date.now() > deadline - reserve) throw new DeadlineError("budget spent");
+      const batch = job.index.filter((x) => !x.done).slice(0, conc);
+      await Promise.all(batch.map(async (it) => {
+        const html = await pageHtml(it.url, f, deadline);
+        if (!html) { it.error = "index page not readable"; if (it.year >= 2013) job!.notes.push(`${it.year} transmittal list could not be read`); it.done = true; return; }
+        const { rows, next } = parseTransmittalIndex(html, it.year, it.url);
+        for (const r of rows) if (isCliaTransmittal(r.title) && !job!.cands.some((c) => c.id === r.id)) job!.cands.push({ ...r, done: false });
+        if (next && !job!.index.some((x) => x.url === next) && job!.index.filter((x) => x.year === it.year).length < 40) job!.index.push({ url: next, year: it.year, done: false });
+        it.done = true;
+      }));
+      worked = true;
+      await save();
+    }
+    // 2. Transmittals, oldest first (so the CR that first added a code is read first).
+    job.cands.sort((a, b) => String(a.issued || a.year).localeCompare(String(b.issued || b.year)) || a.id.localeCompare(b.id));
+    while (job.cands.some((c) => !c.done)) {
+      if (worked && Date.now() > deadline - reserve) throw new DeadlineError("budget spent");
+      const batch = job.cands.filter((c) => !c.done).slice(0, conc);
+      const res = await Promise.allSettled(batch.map((c) => readTransmittal(job!, c, f, readSheets, deadline)));
+      res.forEach((r, i) => { if (r.status === "fulfilled") batch[i].done = true; else if (!(r.reason instanceof DeadlineError)) { batch[i].done = true; job!.docs.push({ id: batch[i].id, url: batch[i].detail || "", hits: 0, exempt: 0, error: String(r.reason?.message || r.reason) }); } });
+      worked = true;
+      await save();
+      if (res.some((r) => r.status === "rejected" && r.reason instanceof DeadlineError)) throw new DeadlineError("budget spent");
+    }
+  } catch (e: any) {
+    if (!(e instanceof DeadlineError)) throw e;
+    const left = outOfTime(store, "clia_waived");
+    if (left.length) { await sourceRow(db, "clia_waived", { status: "error", last_error: left[0] }); return { key: "clia_waived", status: "failed", problems: left }; }
+    await save();
+    return { key: "clia_waived", status: "partial", next: true, progress: progress(), detail: { mode: job.mode, transmittals: job.cands.length } };
+  }
+  // 3. Union, validate, store.
+  const existing = job.mode === "incremental" ? (await readExistingClia(db)).rows : [];
+  const rows = buildCliaCrRows(job, existing);
+  const read = job.docs.filter((d) => d.hits + d.exempt > 0);
+  const problems = cliaCrProblems(rows, o.min ?? CLIA_CR_MIN);
+  if (!job.cands.length) problems.unshift("no waived-test change requests found on the CMS transmittal pages (page layout changed, or cms.gov could not be reached)");
+  else if (!read.length && job.mode === "full") problems.unshift(`none of the ${job.cands.length} change requests could be read`);
+  const detail = { mode: job.mode, years: [job.years[job.years.length - 1], job.years[0]], transmittals: job.cands.length, documentsRead: read.length, documentsFailed: job.docs.filter((d) => d.error).length, codes: rows.length, qwExempt: rows.filter((r) => !r.qw_required).map((r) => r.hcpcs), newThisRun: Object.keys(job.codes).filter((c) => !existing.some((r) => r.hcpcs === c)).length };
+  await store.clear("clia_waived");
+  if (problems.length) {
+    await sourceRow(db, "clia_waived", { status: "error", last_error: `${problems.join("; ")}. Still using the last good list.`.slice(0, 900) });
+    return { key: "clia_waived", status: "failed", problems, notes: job.notes, detail };
+  }
+  const vintage = cliaCrVintage(rows, job.newest) || cliaVintage("", null, "");
+  const newestUrl = job.newest?.url || rows.filter((r) => r.effective_date).sort((a, b) => String(b.effective_date).localeCompare(String(a.effective_date)))[0]?.source_url || TRANSMITTALS_BASE;
+  const n = await replaceCliaRows(db, rows, vintage, job.notes);
+  await sourceRow(db, "clia_waived", { vintage, source_url: newestUrl, status: "ok", row_count: n, last_refreshed: new Date().toISOString(), last_error: job.notes.length ? job.notes.join("; ").slice(0, 900) : null });
+  return { key: "clia_waived", status: "loaded", rows: n, vintage, sourceUrl: newestUrl, notes: job.notes, detail };
+}
+
+/** Replace clia_waived_tests with the CR-built list (falls back to the original columns before the migration). */
+async function replaceCliaRows(db: any, rows: CliaCrRow[], vintage: string, notes: string[]): Promise<number> {
+  const { error: delErr } = await db.from("clia_waived_tests").delete().neq("hcpcs", "");
+  if (delErr) throw new Error(missingTable(delErr) ? `the clia_waived_tests table is missing (${MIGRATION})` : delErr.message);
+  const full = rows.map((r) => ({ ...r, vintage }));
+  try { return await insertBatches(db, "clia_waived_tests", full); }
+  catch (e: any) {
+    if (!missingColumn(e?.cause)) throw e;
+    notes.push(`stored without the source change request columns: run ${JOBS_MIGRATION}`);
+    return insertBatches(db, "clia_waived_tests", rows.map(({ hcpcs, qw_required, tests, test_names, source_url }) => ({ hcpcs, qw_required, tests, test_names, vintage, source_url })));
+  }
+}
+
+/** Add the codes from one CR document (a CMS URL given by an admin) to the stored list. */
+export async function addCliaFromCr(db: any, o: { url: string; readSheets: ReadSheets; fetcher?: Fetcher; min?: number }): Promise<LoadResult> {
+  const f = o.fetcher || defaultFetch;
+  const id = (o.url.match(/(r\d{2,6}[a-z]{2,4})(?:\.pdf)?$/i)?.[1] || o.url.split("/").pop() || "CR").toUpperCase();
+  const job: CliaJob = { v: 1, kind: "clia_waived", mode: "incremental", started: new Date().toISOString(), years: [], index: [], cands: [], codes: {}, exempt: {}, deleted: {}, docs: [], notes: [] };
+  await readTransmittal(job, { id, title: "", year: 0, issued: null, cr: null, detail: null, pdf: o.url, done: false }, f, o.readSheets, Infinity);
+  const existing = (await readExistingClia(db)).rows;
+  const rows = buildCliaCrRows(job, existing);
+  const problems = [...(Object.keys(job.codes).length ? [] : ["no codes with QW found in that document"]), ...cliaCrProblems(rows, o.min ?? CLIA_CR_MIN)];
+  if (problems.length) { await sourceRow(db, "clia_waived", { status: "error", last_error: problems.join("; ").slice(0, 900) }); return { key: "clia_waived", status: "failed", problems, sourceUrl: o.url }; }
+  const vintage = cliaCrVintage(rows, job.newest) || cliaVintage("", null, "");
+  const n = await replaceCliaRows(db, rows, vintage, job.notes);
+  await sourceRow(db, "clia_waived", { vintage, source_url: o.url, status: "ok", row_count: n, last_refreshed: new Date().toISOString(), last_error: null });
+  return { key: "clia_waived", status: "loaded", rows: n, vintage, sourceUrl: o.url, notes: job.notes, detail: { added: Object.keys(job.codes) } };
 }
 
 /** Parse a Lab NCD buffer (zip with xlsx / csv / pdf, or one of those). Tables win over PDF text when they parse. */

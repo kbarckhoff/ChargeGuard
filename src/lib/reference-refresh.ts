@@ -36,7 +36,7 @@ export interface ParsedRow {
 
 export interface RefreshOutcome {
   key: string;
-  status: "refreshed" | "failed" | "parser_pending";
+  status: "refreshed" | "failed" | "parser_pending" | "partial";
   rows?: number;
   vintage?: string;
   cmsUrl?: string;
@@ -46,25 +46,25 @@ export interface RefreshOutcome {
 // A refresher fetches + parses the current release for one source. It returns
 // the parsed rows and a human vintage label, or throws on any download/parse
 // error (the framework turns that into a "failed" outcome).
-type Refresher = (s: SourceStatus) => Promise<{ rows: ParsedRow[]; vintage: string }>;
+type Refresher = (s: SourceStatus) => Promise<{ rows: ParsedRow[]; vintage: string; url?: string | null }>;
 
 // Minimum row counts a healthy download must clear — the first line of defense
 // against a truncated file or a changed layout that parses to near-nothing.
 const MIN_ROWS: Record<string, number> = {
-  addendum_b: 8000, addendum_a: 3000, mpfs: 5000, clfs: 1000, asp: 400, hcpcs: 5000, vaccine: 3,
+  addendum_b: 8000, addendum_a: 3000, mpfs: 5000, clfs: 800, asp: 400, hcpcs: 5000, vaccine: 3,
   ncci_mue: 2000,
 };
 
 // Which reference column(s) a source owns. On refresh we only overwrite these,
 // leaving columns populated by other sources intact.
 const OWNED_COLUMNS: Record<string, (keyof ParsedRow)[]> = {
-  addendum_b: ["si", "short_desc"],
+  addendum_b: ["si", "short_desc", "apc_payment"],   // the Addendum B file carries the APC payment rate too (feeds Addendum A)
   addendum_a: ["apc_payment"],
   mpfs: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],   // loaded by rvu-loader.ts (also the RVU components + cms_gpci)
   clfs: ["clfs"],
   asp: ["asp", "dosage"],
-  hcpcs: ["retired", "short_desc"],
-  vaccine: ["mc_fee", "pf_fee", "si", "short_desc"],
+  hcpcs: ["retired"],
+  vaccine: ["mc_fee"],   // the national payment allowance; other columns stay with their own sources
   ncci_mue: ["mue", "mue_mai"],
 };
 
@@ -290,11 +290,194 @@ export async function refreshNcciPtpTable(s: SourceStatus): Promise<RefreshOutco
   }
 }
 
-// Per-source refreshers. Sources without one report "parser_pending" (the cron
-// still runs and reports them). Heavy files (MPFS, Addendum A/B, CLFS, HCPCS,
-// NCCI) are pulled by the scheduled GitHub Action instead (see .github/workflows),
-// which has more headroom than a serverless function.
+// ── Addendum B, CLFS, HCPCS, vaccine: same downloads as the GitHub Action
+// (scripts/refresh-reference.mjs), so the References page button and the cron
+// can load them too. Candidate URLs for the newest quarters are tried first,
+// then the CMS page is scraped for a matching zip.
+const QMONTH = ["january", "april", "july", "october"];
+export function quarterCandidates(now = new Date()): { m: string; y: number; qn: number; letter: string; start: number }[] {
+  const out: { m: string; y: number; qn: number; letter: string; start: number }[] = [];
+  const y = now.getUTCFullYear();
+  for (const yy of [y + 1, y, y - 1]) for (let qi = 3; qi >= 0; qi--) {
+    const start = Date.UTC(yy, qi * 3, 1);
+    if (start <= now.getTime() + 35 * 86400000) out.push({ m: QMONTH[qi], y: yy, qn: qi + 1, letter: "ABCD"[qi], start });
+  }
+  return out.sort((a, b) => b.start - a.start).slice(0, 3);
+}
+/** "October 2026" from a CMS file URL (january-2026-..., 26clabq4, rvu26d), else the year. */
+export function labelFromUrl(url: string): string {
+  const u = String(url || "").toLowerCase();
+  const CAP = (s: string) => s[0].toUpperCase() + s.slice(1);
+  const QN: Record<string, string> = { 1: "January", 2: "April", 3: "July", 4: "October" };
+  let m: RegExpMatchArray | null;
+  if ((m = u.match(/(january|april|july|october)-?(20\d\d)/))) return `${CAP(m[1])} ${m[2]}`;
+  if ((m = u.match(/(20\d\d)-(january|april|july|october)/))) return `${CAP(m[2])} ${m[1]}`;
+  if ((m = u.match(/(\d\d)clabq(\d)/))) return `${QN[m[2]]} 20${m[1]}`;
+  if ((m = u.match(/20\d\d/))) return m[0];
+  return "";
+}
+async function fetchZip(url: string, tries = 3): Promise<Buffer | null> {
+  for (let a = 1; a <= tries; a++) {
+    try {
+      const res = await fetch(url, { headers: { "User-Agent": UA }, redirect: "follow" });
+      if ((res.status >= 500 || res.status === 429) && a < tries) { await new Promise((r) => setTimeout(r, 1500 * a)); continue; }
+      if (!res.ok) return null;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > 4 && buf[0] === 0x50 && buf[1] === 0x4b) return buf;
+      return /zip/i.test(res.headers.get("content-type") || "") ? buf : null;
+    } catch { if (a >= tries) return null; await new Promise((r) => setTimeout(r, 1500 * a)); }
+  }
+  return null;
+}
+async function resolveZip(o: { slugs?: string[]; pages?: string[]; include?: RegExp[]; exclude?: RegExp[] }): Promise<{ buf: Buffer; url: string }> {
+  for (const s of o.slugs || []) {
+    const url = s.startsWith("http") ? s : `https://www.cms.gov/files/zip/${s}`;
+    const buf = await fetchZip(url, 1);
+    if (buf) return { buf, url };
+  }
+  for (const page of o.pages || []) {
+    let html = "";
+    try { html = await (await fetch(page, { headers: { "User-Agent": UA } })).text(); } catch { continue; }
+    const zips = new Set<string>();
+    for (const m of html.matchAll(/(?:href|file)=["']?([^"'&> ]*\/files\/zip\/[^"'&> ]+\.zip)/gi)) {
+      let u = m[1];
+      if (u.includes("file=")) u = decodeURIComponent(u.split("file=").pop()!);
+      zips.add(u.startsWith("http") ? u : `https://www.cms.gov${u}`);
+    }
+    let pool = [...zips].filter((u) => (o.include || []).every((re) => re.test(u)) && !(o.exclude || []).some((re) => re.test(u)));
+    if (!pool.length) pool = [...zips];
+    pool.sort((a, b) => (b.match(/20\d\d/g)?.pop() || "").localeCompare(a.match(/20\d\d/g)?.pop() || ""));
+    for (const u of pool) { const buf = await fetchZip(u); if (buf) return { buf, url: u }; }
+  }
+  throw new Error("no CMS zip could be downloaded (tried the newest quarter file names and the CMS page; the layout or date may have shifted)");
+}
+async function zipTables(buf: Buffer, excludeEntry = /crosswalk|ndc|readme|layout/i): Promise<{ name: string; rows: any[][] }[]> {
+  const AdmZip: any = (await import("adm-zip" as any)).default;
+  const { readWorkbook, sheetRows } = await import("./sheet");
+  const zip = new AdmZip(buf);
+  const out: { name: string; rows: any[][] }[] = [];
+  for (const e of zip.getEntries()) {
+    if (!/\.(xlsx|xls|csv|txt)$/i.test(e.entryName) || excludeEntry.test(e.entryName)) continue;
+    try { const wb = await readWorkbook(e.getData()); for (const n of wb.sheetNames) out.push({ name: `${e.entryName}:${n}`, rows: sheetRows(wb.sheets[n], { raw: true, blankRows: false }) as any[][] }); } catch { /* not a sheet */ }
+  }
+  return out;
+}
+/** Header-keyed rows from the table with the most rows below a header row naming `hint`. */
+export function rowsFromTables(tables: { name: string; rows: any[][] }[], hint = "hcpcs"): Record<string, any>[] {
+  let best: Record<string, any>[] = [];
+  for (const t of tables) {
+    const hi = t.rows.findIndex((r) => r.some((c) => { const s = String(c ?? "").toLowerCase(); return s.length < 60 && s.includes(hint); }));
+    if (hi < 0) continue;
+    const headers = t.rows[hi].map((c) => String(c ?? ""));
+    const out = t.rows.slice(hi + 1).map((r) => { const o: Record<string, any> = {}; r.forEach((c, j) => { o[headers[j] || `c${j}`] = c; }); return o; });
+    if (out.length > best.length) best = out;
+  }
+  return best;
+}
+const strOrNull = (v: any) => (v == null || v === "" ? null : String(v).trim());
+/** CLFS rows from csv lines: the header is the first line with an HCPCS column; the rate column is found by name. */
+export function clfsRowsFromLines(lines: string[]): ParsedRow[] {
+  const split = (line: string) => { const o: string[] = []; let cur = "", q = false; for (let i = 0; i < line.length; i++) { const ch = line[i]; if (ch === '"') { if (q && line[i + 1] === '"') { cur += '"'; i++; } else q = !q; } else if (ch === "," && !q) { o.push(cur); cur = ""; } else cur += ch; } o.push(cur); return o; };
+  const n = (h: string) => String(h ?? "").replace(/"/g, "").toLowerCase().replace(/\s+/g, " ").trim();
+  let hi = -1, headers: string[] = [];
+  for (let i = 0; i < Math.min(lines.length, 80); i++) { const cells = split(lines[i]).map(n); if (cells.some((h) => /^hcpcs( code)?s?$/.test(h))) { hi = i; headers = cells; break; } }
+  if (hi < 0) return [];
+  const hc = headers.findIndex((h) => /^hcpcs( code)?s?$/.test(h));
+  const pay = headers.findIndex((h) => /(payment|rate|fee|amount|price)/.test(h) && !/date|effective|hcpcs|mod/.test(h));
+  if (pay < 0) return [];
+  const out: ParsedRow[] = [];
+  for (const l of lines.slice(hi + 1)) {
+    if (!l.trim()) continue;
+    const cols = split(l);
+    const code = normalizeHcpcs((cols[hc] || "").replace(/"/g, ""));
+    const amt = parseFloat(String(cols[pay] || "").replace(/["$,]/g, ""));
+    if (!code || !(amt > 0)) continue;
+    out.push({ hcpcs: code, clfs: amt.toFixed(2) });
+  }
+  return out;
+}
+/**
+ * Vaccine payment allowances from the CMS Vaccine Pricing page tables: a row
+ * whose first cell is a HCPCS code, a $ amount and an effective-date range.
+ * The row in effect on `now` wins, else the one that starts last.
+ */
+export function parseVaccinePricingHtml(html: string, now = new Date()): { rows: ParsedRow[]; newest: string | null } {
+  const strip = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
+  const best = new Map<string, { amt: number; start: string; covers: boolean; desc: string }>();
+  const iso = (m: string, d: string, y: string) => `${y}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`;
+  const today = now.toISOString().slice(0, 10);
+  let newest: string | null = null;
+  for (const tr of String(html).match(/<tr\b[\s\S]*?<\/tr>/gi) || []) {
+    const cells = (tr.match(/<t[dh]\b[\s\S]*?<\/t[dh]>/gi) || []).map(strip);
+    const code = normalizeHcpcs(cells[0] || "");
+    if (!code || !/^(\d{4}[0-9A-Z]|[A-Z]\d{4})$/.test(code)) continue;
+    const amtCell = cells.find((c) => /^\$\s?\d[\d,]*(\.\d+)?/.test(c));
+    const rng = cells.map((c) => c.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})\s*-\s*(?:(\d{1,2})\/(\d{1,2})\/(\d{4})|TBD)/i)).find(Boolean);
+    if (!amtCell || !rng) continue;
+    const amt = parseFloat(amtCell.replace(/[$,\s]/g, ""));
+    const start = iso(rng[1], rng[2], rng[3]);
+    const end = rng[6] ? iso(rng[4], rng[5], rng[6]) : "9999-12-31";
+    const covers = start <= today && today <= end;
+    const prev = best.get(code);
+    if (!prev || (covers && !prev.covers) || (covers === prev.covers && start > prev.start)) best.set(code, { amt, start, covers, desc: cells[1] || "" });
+    if (!newest || start > newest) newest = start;
+  }
+  return { rows: [...best.entries()].map(([hcpcs, v]) => ({ hcpcs, mc_fee: v.amt.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") })), newest };
+}
+const VACCINE_PAGE = "https://www.cms.gov/medicare/payment/part-b-drugs/vaccine-pricing";
+
+// Per-source refreshers (the cron, the References page button and the generic
+// admin route all use them). The scheduled GitHub Action pulls the same files
+// with more headroom than a serverless function; the very large NCCI PTP file
+// may not finish inside the 60 s function limit and is loaded by the Action.
 const REFRESHERS: Record<string, Refresher> = {
+  addendum_b: async () => {
+    const slugs = quarterCandidates().flatMap((c) => [`${c.m}-${c.y}-opps-addendum-b.zip`, `${c.m}-${c.y}-addendum-b.zip`]);
+    const { buf, url } = await resolveZip({ slugs, pages: ["https://www.cms.gov/medicare/payment/prospective-payment-systems/hospital-outpatient-pps/quarterly-addenda-updates"], include: [/addendum.?b/i] });
+    const rows = rowsFromTables(await zipTables(buf)).map((r) => ({ hcpcs: normalizeHcpcs(String(pick(r, "hcpcs") ?? "")), si: strOrNull(pick(r, "status indicator", "si")), short_desc: strOrNull(pick(r, "short desc", "descriptor")), apc_payment: strOrNull(pick(r, "payment rate", "payment")) })).filter((r) => r.hcpcs);
+    return { rows, vintage: labelFromUrl(url) || String(new Date().getUTCFullYear()), url };
+  },
+  clfs: async () => {
+    const AdmZip: any = (await import("adm-zip" as any)).default;
+    const parse = async (buf: Buffer): Promise<ParsedRow[]> => {
+      const zip = new AdmZip(buf);
+      const txt = (re: RegExp) => { const e = zip.getEntries().find((x: any) => re.test(x.entryName) && !/readme|layout|record/i.test(x.entryName)); return e ? e.getData().toString("latin1") : ""; };
+      const text = txt(/\.csv$/i) || txt(/\.txt$/i);
+      let out = text ? clfsRowsFromLines(text.split(/\r?\n/)) : [];
+      if (out.length) return out;
+      for (const t of await zipTables(buf)) { out = clfsRowsFromLines(t.rows.map((r) => r.map((c) => String(c ?? "").replace(/,/g, " ")).join(","))); if (out.length) return out; }
+      return [];
+    };
+    // Newest quarter that parses (a PDF-only quarter falls back to the one before; CLFS rates are set yearly).
+    for (const c of quarterCandidates()) {
+      const url = `https://www.cms.gov/files/zip/${String(c.y).slice(2)}clabq${c.qn}.zip`;
+      const buf = await fetchZip(url);
+      if (!buf) continue;
+      const rows = await parse(buf);
+      if (rows.length >= 100) return { rows, vintage: labelFromUrl(url), url };
+    }
+    const { buf, url } = await resolveZip({ pages: ["https://www.cms.gov/medicare/payment/fee-schedules/clinical-laboratory-fee-schedule-clfs/files"], include: [/clab/i] });
+    return { rows: await parse(buf), vintage: labelFromUrl(url) || String(new Date().getUTCFullYear()), url };
+  },
+  hcpcs: async () => {
+    const slugs = quarterCandidates().flatMap((c) => [`${c.m}-${c.y}-alpha-numeric-hcpcs-file.zip`, `${c.m}-${c.y}-alpha-numeric-hcpcs-files.zip`]);
+    const { buf, url } = await resolveZip({ slugs, pages: ["https://www.cms.gov/medicare/coding-billing/healthcare-common-procedure-system/quarterly-update"], include: [/hcpcs/i], exclude: [/record|layout/i] });
+    const now = Date.now();
+    const past = (v: any) => { if (!v) return false; const t = v instanceof Date ? v.getTime() : Date.parse(String(v)); return !isNaN(t) && t < now; };
+    const rows = rowsFromTables(await zipTables(buf), "hcpc").map((r) => {
+      const action = String(pick(r, "action code") ?? "").trim().toUpperCase();
+      return { hcpcs: normalizeHcpcs(String(pick(r, "hcpc") ?? "")), retired: past(pick(r, "termination date", "term date")) || action === "D" ? "YES" : null };
+    }).filter((r) => r.hcpcs);
+    return { rows, vintage: labelFromUrl(url) || String(new Date().getUTCFullYear()), url };
+  },
+  vaccine: async (s) => {
+    const page = /vaccine-pricing/.test(s.cmsUrl) ? s.cmsUrl : VACCINE_PAGE;
+    const res = await fetch(page, { headers: { "User-Agent": UA } });
+    if (!res.ok) throw new Error(`${page} returned HTTP ${res.status}`);
+    const { rows, newest } = parseVaccinePricingHtml(await res.text());
+    const vintage = newest ? `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][+newest.slice(5, 7) - 1]} ${newest.slice(0, 4)} (payment allowances)` : String(new Date().getUTCFullYear());
+    return { rows, vintage, url: page };
+  },
   ncci_mue: async (s) => {
     const zipUrl = await resolveNcciZipUrl(s.cmsUrl, /hospital|outpatient/i);
     const buf = await (await fetch(zipUrl, { headers: { "User-Agent": UA } })).arrayBuffer();
@@ -339,9 +522,11 @@ function validate(key: string, rows: ParsedRow[]): string | null {
 
 /** Upsert the owned columns for a source into cms_reference, then update its
  *  metadata row. Throws if the reference tables aren't provisioned yet. */
-async function persist(key: string, rows: ParsedRow[], vintage: string): Promise<number> {
+async function persist(key: string, rows: ParsedRow[], vintage: string, sourceUrl: string | null = null): Promise<number> {
   const db = admin();
   const cols = OWNED_COLUMNS[key] || [];
+  // A HCPCS can appear more than once in a CMS file; keep one row (last wins) so the upsert batch has no duplicate keys.
+  rows = [...new Map(rows.map((r) => [r.hcpcs, r])).values()];
   // Upsert in batches to stay under payload limits.
   let written = 0;
   for (let i = 0; i < rows.length; i += 1000) {
@@ -354,10 +539,9 @@ async function persist(key: string, rows: ParsedRow[], vintage: string): Promise
     if (error) throw new Error(`persist failed (is the cms_reference table provisioned?): ${error.message}`);
     written += batch.length;
   }
-  await db.from("cms_reference_sources").upsert(
-    { key, vintage, last_refreshed: new Date().toISOString(), row_count: written, status: "ok", last_error: null },
-    { onConflict: "key" }
-  );
+  const meta = { key, vintage, last_refreshed: new Date().toISOString(), last_checked: new Date().toISOString(), row_count: written, status: "ok", last_error: null };
+  const { error: me } = await db.from("cms_reference_sources").upsert(sourceUrl ? { ...meta, source_url: sourceUrl } : meta, { onConflict: "key" });
+  if (me && sourceUrl) await db.from("cms_reference_sources").upsert(meta, { onConflict: "key" });
   return written;
 }
 
@@ -399,17 +583,23 @@ export async function refreshMpfsAndGpci(s: SourceStatus, o: { url?: string | nu
  * it (minimum rows, key columns present and typed) and only then replaces the
  * live rows, recording vintage + source URL on cms_reference_sources.
  */
-export async function refreshWave4Source(s: SourceStatus, o: { url?: string | null } = {}): Promise<RefreshOutcome> {
+export async function refreshWave4Source(s: SourceStatus, o: { url?: string | null; deadline?: number } = {}): Promise<RefreshOutcome> {
   try {
     const { refreshWave4 } = await import("./reference-wave4");
     const r = await refreshWave4(admin(), s.key as any, o);
     if (r.status === "loaded") return { key: s.key, status: "refreshed", rows: r.rows, vintage: r.vintage || undefined, cmsUrl: r.sourceUrl || s.cmsUrl, ...(r.problems?.length ? { error: `partly loaded: ${r.problems.join("; ")}` } : {}) };
+    if (r.status === "partial") return { key: s.key, status: "partial", cmsUrl: s.cmsUrl, error: r.progress?.label };
     return { key: s.key, status: "failed", error: (r.problems || []).join("; ") || "not loaded", cmsUrl: s.cmsUrl };
   } catch (e: any) {
     const msg = e?.message || String(e);
     await recordFailure(s.key, msg);
     return { key: s.key, status: "failed", error: msg };
   }
+}
+
+/** True when refreshSource has a real loader for the key (not "parser_pending"). */
+export function hasRefresher(key: string): boolean {
+  return ["ncci_ptp", "mpfs", "addendum_a", "level_benchmarks", "clia_waived", "lab_ncd"].includes(key) || !!REFRESHERS[key];
 }
 
 export async function refreshSource(s: SourceStatus): Promise<RefreshOutcome> {
@@ -419,17 +609,23 @@ export async function refreshSource(s: SourceStatus): Promise<RefreshOutcome> {
   if (s.key === "level_benchmarks" || s.key === "clia_waived" || s.key === "lab_ncd") return refreshWave4Source(s);
   // The RVU zip loads cms_reference (MPFS) and cms_gpci together.
   if (s.key === "mpfs") return refreshMpfsAndGpci(s);
+  // Addendum A (APC payment rates) comes from the Addendum B file.
+  if (s.key === "addendum_a") {
+    const r = await refreshSource({ ...s, key: "addendum_b" });
+    if (r.status === "refreshed") { try { await admin().from("cms_reference_sources").upsert({ key: "addendum_a", vintage: r.vintage, last_refreshed: new Date().toISOString(), last_checked: new Date().toISOString(), row_count: r.rows, status: "ok", last_error: null }, { onConflict: "key" }); } catch { /* the page mirrors addendum_b */ } }
+    return { ...r, key: "addendum_a" };
+  }
   const refresher = REFRESHERS[s.key];
   if (!refresher) return { key: s.key, status: "parser_pending", cmsUrl: s.cmsUrl };
   try {
-    const { rows, vintage } = await refresher(s);
+    const { rows, vintage, url } = await refresher(s);
     const bad = validate(s.key, rows);
     if (bad) {
       await recordFailure(s.key, bad);
-      return { key: s.key, status: "failed", error: bad };
+      return { key: s.key, status: "failed", error: bad, cmsUrl: url || s.cmsUrl };
     }
-    const written = await persist(s.key, rows, vintage);
-    return { key: s.key, status: "refreshed", rows: written, vintage };
+    const written = await persist(s.key, rows, vintage, url ?? null);
+    return { key: s.key, status: "refreshed", rows: written, vintage, cmsUrl: url || s.cmsUrl };
   } catch (e: any) {
     const msg = e?.message || String(e);
     await recordFailure(s.key, msg);

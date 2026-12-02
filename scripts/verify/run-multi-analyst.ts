@@ -153,7 +153,7 @@ async function concurrency() {
   check("drawer: sends its updated_at", /expectedUpdatedAt: f\.updated_at/.test(drawer));
   check("drawer: offers Reload on conflict", /r\.conflict[\s\S]*onReload\(\)/.test(drawer));
   check("drawer: shows last edited by", /Last edited by/.test(drawer));
-  check("drawer: warns when assigned to someone else", /is assigned to \$\{otherAssignee\}/.test(drawer));
+  check("drawer: no assignment controls (no assignment step in the process)", !/Assign to me|assign_me/.test(drawer));
 }
 
 async function ownerOnlySettings() {

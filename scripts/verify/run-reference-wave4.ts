@@ -18,7 +18,7 @@ import {
   dataYearFromFileName, resolveDataCmsRelease, buildEmBenchmarks, buildApcBenchmarks, apcFamilyOf, loadLevelBenchmarks, DATA_CMS, EM_SETS, ENDO_FAMILY_DEFS, SOURCE_PHYS, SOURCE_OPPS,
   parseCliaText, parseCliaGrid, cliaProblems, loadCliaWaived, cliaVintage,
   parseLabNcdText, parseLabNcdGrids, labNcdProblems, loadLabNcd, LAB_NCD_MIN, releaseRank, cmsLinks,
-  pdfText, findHeaderRow, type LevelBenchRow,
+  pdfText, findHeaderRow, retryConfig, type LevelBenchRow,
 } from "@/lib/reference-wave4-load";
 import { appReadSheets } from "@/lib/reference-wave4";
 import { setCliaWaived, setApcMap, setLabNcdIndex, resetWave4, loadRelevantLabNcd, labNcdFor, ncdFails, icdOnList, loadWave4Aux, apcMapRows, cliaWaivedState } from "@/lib/reference-wave4-lookup";
@@ -31,6 +31,7 @@ import { readRefVintage, compactVintage, vintageChanges } from "@/lib/engagement
 import { SOURCES } from "@/lib/scan-jobs";
 import { loadClaims } from "./golden-load";
 
+retryConfig.baseMs = 5;   // the fake API answers unknown URLs with 503: keep retries fast
 let pass = 0, fail = 0;
 const check = (name: string, cond: boolean, got?: any) => { cond ? (pass++, console.log(`  PASS  ${name}`)) : (fail++, console.log(`  FAIL  ${name}${got !== undefined ? "  got=" + JSON.stringify(got).slice(0, 600) : ""}`)); };
 const ROOT = path.resolve(__dirname, "../../..");
