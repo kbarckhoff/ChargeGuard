@@ -343,7 +343,6 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const iconCell = (r: LineRow) => {
     const g = r.findings;
     const sts = g.map((x) => normStatus(x.client_status));
-    const open = sts.some((s) => (OPEN_STATUSES as string[]).includes(s));
     const resolved = g.length > 0 && sts.every((s) => RESOLVED.includes(s)) && sts.some((s) => s !== "internal_only");
     const internal = sts.includes("internal_only");
     // Three fixed slots (finding, note, internal) so icons line up on every row.
@@ -352,7 +351,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     return (
       <td>
         <span className="f2icons">
-          <span className="slot" title={n ? `${n} finding${n > 1 ? "s" : ""}${resolved ? ", all resolved" : ""}` : undefined}>{n ? (resolved ? Ico.check : open ? Ico.flag : null) : null}</span>
+          <span className="slot" title={n ? `${n} finding${n > 1 ? "s" : ""}${resolved ? ", all resolved" : ""}` : undefined}>{n ? (resolved ? Ico.check : Ico.flag) : null}</span>
           <span className="slot" title={r.hasNote ? "Has a note" : undefined}>{r.hasNote ? Ico.note : null}</span>
           <span className="slot" title={internal ? "Has internal-only findings" : undefined}>{internal ? Ico.lock : null}</span>
         </span>

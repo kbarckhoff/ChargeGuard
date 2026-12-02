@@ -5,6 +5,8 @@ import { resolveActiveOrg, listMemberOrgs } from "./active-org";
 import { listEngagements, pickEngagement } from "./active-engagement";
 import { normalizeTier, stageFor, TIERS, periodLabel } from "./greg-model";
 import { FACILITY_TYPES, normalizeFacility, type FacilityType } from "./rule-catalog";
+import { loadFindings, openItemsFor, weightsFrom, overridesFrom } from "./engagement-data";
+import { buildOpportunity } from "./opportunity";
 
 export interface PortfolioClient {
   id: string;
@@ -20,6 +22,10 @@ export interface PortfolioClient {
   setupIncomplete: boolean;
   findings: number;
   workbooksOut: number;
+  /** Net recurring per year, expected case: the same figure as the Summary headline. null = no run yet. */
+  netRecurring: number | null;
+  /** Setup questions still blocking rules (the Summary's open items). */
+  openItems: number;
   lastActivity: string | null;
 }
 
@@ -28,7 +34,7 @@ export interface Analyst { id: string; name: string }
 
 export interface PortfolioData {
   clients: PortfolioClient[];
-  kpis: { inProgress: number; workbooksOut: number };
+  kpis: { inProgress: number; workbooksOut: number; netRecurring: number | null; openItems: number };
   attention: AttentionItem[];
   activeOrgId: string | null;
   isOwner: boolean;
@@ -62,7 +68,7 @@ export async function loadPortfolio(db: any, userId: string): Promise<PortfolioD
     const facility = FACILITY_TYPES.find((f) => f.value === fac)?.label || "";
     if (!a) {
       return { id: o.id, name: o.name, type: facility, facility: fac, auditId: null, tierName: null, engagementLabel: null, period: null,
-        stage: 0, stageLabel: "No engagement yet", setupIncomplete: false, findings: 0, workbooksOut: 0, lastActivity: null };
+        stage: 0, stageLabel: "No engagement yet", setupIncomplete: false, findings: 0, workbooksOut: 0, netRecurring: null, openItems: 0, lastActivity: null };
     }
     const [chargeItems, claims, findings, wb] = await Promise.all([
       count(db, "charge_items", a.id),
@@ -73,11 +79,20 @@ export async function loadPortfolio(db: any, userId: string): Promise<PortfolioD
     const workbooksOut = wb?.error ? 0 : wb?.count || 0;
     const hasData = chargeItems + claims > 0;
     const { stage, label } = stageFor({ status: a.status, hasData, findings, workbooksOut });
+    // Same figures as the Summary page: the opportunity model over the findings,
+    // with this client's confidence weights and action overrides.
+    const { data: meta } = await db.from("audits").select("metadata").eq("id", a.id).maybeSingle();
+    const openItems = openItemsFor({ metadata: meta?.metadata }).length;
+    let netRecurring: number | null = null;
+    if (findings > 0) {
+      const { rows } = await loadFindings(db, a.id);
+      netRecurring = buildOpportunity(rows as any, { weights: weightsFrom(settingsById[o.id] || {}), overrides: overridesFrom({ metadata: meta?.metadata }) }).netRecurring;
+    }
     return {
       id: o.id, name: o.name, type: facility, facility: fac, auditId: a.id,
       tierName: TIERS[normalizeTier(a.tier)].name, engagementLabel: a.engagement_label || "Phase 0",
       period: a.data_period_start || a.data_period_end ? periodLabel(a.data_period_start, a.data_period_end) : null,
-      stage, stageLabel: label, setupIncomplete: !hasData, findings, workbooksOut,
+      stage, stageLabel: label, setupIncomplete: !hasData, findings, workbooksOut, netRecurring, openItems,
       lastActivity: a.updated_at || a.created_at,
     };
   }));
@@ -105,6 +120,8 @@ export async function loadPortfolio(db: any, userId: string): Promise<PortfolioD
     kpis: {
       inProgress: clients.filter((c) => c.auditId && c.stage > 0 && c.stage < 5).length,
       workbooksOut: clients.reduce((s, c) => s + c.workbooksOut, 0),
+      netRecurring: clients.some((c) => c.netRecurring != null) ? clients.reduce((s, c) => s + (c.netRecurring || 0), 0) : null,
+      openItems: clients.reduce((s, c) => s + c.openItems, 0),
     },
     attention,
     activeOrgId,

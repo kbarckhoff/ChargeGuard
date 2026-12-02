@@ -1,5 +1,6 @@
 "use client";
 
+import { money } from "@/lib/opportunity";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ChevronRight } from "lucide-react";
@@ -24,7 +25,7 @@ function Kpi({ label, value, info, band }: { label: string; value: string; info?
 
 function Progress({ c }: { c: PortfolioClient }) {
   return (
-    <div className="flex flex-col gap-[5px] min-w-[190px]">
+    <div className="flex flex-col gap-[5px] min-w-[160px]">
       <div className="h-1.5 bg-[#e5e9f0] rounded-[3px] overflow-hidden"><i className="block h-full bg-[#0f172a] rounded-[3px]" style={{ width: `${(c.stage / 5) * 100}%` }} /></div>
       <div className="text-[11px] text-[#64748b]">{c.stageLabel}</div>
     </div>
@@ -72,20 +73,21 @@ export function PortfolioView({ data, openStart }: { data: PortfolioData; openSt
       <PageHead title="Portfolio" sub="Every client engagement. Pick one to open its workspace."
         actions={data.isOwner ? <button className={BTN_P} onClick={() => setAddOpen(true)}>Add client</button> : null} />
       <div className="px-6 pb-6 flex flex-col gap-4">
-        <div className="grid grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-3">
           <Kpi label="Engagements in progress" value={String(data.kpis.inProgress)} />
-          <Kpi label="Net recurring opportunity identified" value="—" band="per year, expected case" info="Expected case, after realization rates. Recurring and one-time are never added together." />
-          <Kpi label="Open items waiting on clients" value="—" info="Setup questions not answered yet. Each one blocks at least one rule." />
+          <Kpi label="Net recurring opportunity identified" value={data.kpis.netRecurring == null ? "—" : money(data.kpis.netRecurring)} band="per year, expected case" info="Expected case, after realization rates. Recurring and one-time are never added together." />
+          <Kpi label="Open items waiting on clients" value={String(data.kpis.openItems)} info="Setup questions not answered yet. Each one blocks at least one rule." />
           <Kpi label="Workbooks out with hospitals" value={String(data.kpis.workbooksOut)} />
         </div>
-        <div className="flex gap-4 items-start">
+        <div className="flex flex-col xl:flex-row gap-4 items-stretch xl:items-start">
           <div className="flex-1 min-w-0 bg-white border border-[#e5e9f0] rounded-lg overflow-hidden">
             <div className="flex items-center gap-2.5 px-4 py-3.5 border-b border-[#e5e9f0]">
               <div className="text-[15px] font-semibold text-[#0f172a]">Clients</div>
               <div className="flex-1" />
               <input className={`${INPUT} !w-60`} placeholder="Search clients" value={q} onChange={(e) => setQ(e.target.value)} />
             </div>
-            <table className="w-full border-collapse">
+            <div className="overflow-x-auto">
+            <table className="w-full border-collapse min-w-[860px]">
               <thead><tr>
                 <th className={TH}>Client</th><th className={TH}>Engagement</th><th className={TH}>Progress</th>
                 <th className={`${TH} text-right`}>Net recurring</th><th className={`${TH} text-right`}>Open items</th>
@@ -94,20 +96,21 @@ export function PortfolioView({ data, openStart }: { data: PortfolioData; openSt
               <tbody>
                 {shown.map((c) => (
                   <tr key={c.id} onClick={() => open(c)} className={`cursor-pointer hover:bg-[#f8fafc] ${busy === c.id ? "opacity-60" : ""}`}>
-                    <td className={TD}><div className="font-semibold text-[#0f172a]">{c.name}</div><div className="text-[11px] text-[#64748b]">{c.type}</div></td>
-                    <td className={TD}>{c.tierName ? <>{c.tierName}<div className="text-[11px] text-[#64748b]">{c.engagementLabel}{c.period ? ` · ${c.period}` : ""}</div></> : <span className="text-[#64748b]">Not started</span>}</td>
+                    <td className={`${TD} whitespace-nowrap`}><div className="font-semibold text-[#0f172a]">{c.name}</div><div className="text-[11px] text-[#64748b]">{c.type}</div></td>
+                    <td className={`${TD} whitespace-nowrap`}>{c.tierName ? <>{c.tierName}<div className="text-[11px] text-[#64748b]">{c.engagementLabel}{c.period ? ` · ${c.period}` : ""}</div></> : <span className="text-[#64748b]">Not started</span>}</td>
                     <td className={TD}>{c.auditId ? <Progress c={c} /> : <button className="text-[12px] font-semibold text-[#197ff9] hover:underline" onClick={(e) => { e.stopPropagation(); open(c); }}>Start an engagement</button>}</td>
-                    <td className={`${TD} text-right tabular-nums`}>—</td>
-                    <td className={`${TD} text-right tabular-nums`}>—</td>
-                    <td className={TD}>{c.auditId ? (c.workbooksOut ? `${c.workbooksOut} out` : "Not built") : "—"}</td>
-                    <td className={`${TD} tabular-nums`}>{fmtDate(c.lastActivity)}</td>
+                    <td className={`${TD} text-right tabular-nums`}>{c.netRecurring == null ? "—" : money(c.netRecurring)}</td>
+                    <td className={`${TD} text-right tabular-nums`}>{c.auditId ? c.openItems : "—"}</td>
+                    <td className={`${TD} whitespace-nowrap`}>{c.auditId ? (c.workbooksOut ? `${c.workbooksOut} out` : "Not built") : "—"}</td>
+                    <td className={`${TD} tabular-nums whitespace-nowrap`}>{fmtDate(c.lastActivity)}</td>
                   </tr>
                 ))}
                 {shown.length === 0 && <tr><td colSpan={7} className={`${TD} text-center text-[#64748b] py-8`}>{data.clients.length ? "No clients match that search." : "No clients yet."}</td></tr>}
               </tbody>
             </table>
+            </div>
           </div>
-          <div className="w-[340px] shrink-0 bg-white border border-[#e5e9f0] rounded-lg overflow-hidden">
+          <div className="w-full xl:w-[340px] shrink-0 bg-white border border-[#e5e9f0] rounded-lg overflow-hidden">
             <div className="flex items-center gap-2.5 px-4 py-3.5 border-b border-[#e5e9f0]">
               <div className="text-[15px] font-semibold text-[#0f172a]">Needs your attention</div>
               <span className="text-[11px] text-[#64748b]">{data.attention.length}</span>
