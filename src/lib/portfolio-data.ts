@@ -1,7 +1,6 @@
 // Server-side loader for the Portfolio home: every client the user can open,
 // each with its newest engagement and a progress stage. Pass a service-role client.
-import { PRODUCT } from "./product";
-import { resolveActiveOrg, listMemberOrgs } from "./active-org";
+import { resolveActiveOrg, listAccessibleOrgs } from "./active-org";
 import { listEngagements, pickEngagement } from "./active-engagement";
 import { normalizeTier, stageFor, TIERS, periodLabel } from "./greg-model";
 import { FACILITY_TYPES, normalizeFacility, type FacilityType } from "./rule-catalog";
@@ -45,15 +44,10 @@ const count = async (db: any, table: string, auditId: string) =>
   (await db.from(table).select("id", { count: "exact", head: true }).eq("audit_id", auditId)).count || 0;
 
 export async function loadPortfolio(db: any, userId: string): Promise<PortfolioData> {
-  const { orgId: activeOrgId, ownOrg, isPlatformOwner } = await resolveActiveOrg(db, userId);
-
-  let orgs: { id: string; name: string }[];
-  if (isPlatformOwner) {
-    const { data } = await db.from("organizations").select("id, name").eq("product", PRODUCT).order("name");
-    orgs = data || [];
-  } else {
-    orgs = await listMemberOrgs(db, userId, ownOrg);
-  }
+  const ra = await resolveActiveOrg(db, userId);
+  const { orgId: activeOrgId, isWsAdmin, workspaceId } = ra;
+  // Clients in the active workspace: all of them for owners and workspace Admins.
+  const orgs = await listAccessibleOrgs(db, userId, ra);
   const ids = orgs.map((o) => o.id);
   const { data: settingsRows } = ids.length
     ? await db.from("organizations").select("id, settings").in("id", ids)
@@ -105,12 +99,13 @@ export async function loadPortfolio(db: any, userId: string): Promise<PortfolioD
   }
 
   let analysts: Analyst[] = [];
-  if (isPlatformOwner) {
-    const { data: users } = await db.from("users").select("id, full_name, email, org_id, app_role, is_platform_owner, is_active");
+  if (isWsAdmin) {
+    let { data: users, error: uErr } = await db.from("users").select("id, full_name, email, org_id, app_role, is_platform_owner, is_active, workspace_id");
+    if (uErr) ({ data: users } = await db.from("users").select("id, full_name, email, org_id, app_role, is_platform_owner, is_active"));
     const productOrgs = new Set(ids);
     analysts = (users || [])
       .filter((u: any) => u.is_active !== false && (u.is_platform_owner || u.app_role === "analyst" || u.app_role === "super_user"))
-      .filter((u: any) => u.is_platform_owner || productOrgs.has(u.org_id))
+      .filter((u: any) => u.is_platform_owner || (workspaceId ? u.workspace_id === workspaceId : productOrgs.has(u.org_id)))
       .map((u: any) => ({ id: u.id, name: u.full_name || u.email }))
       .sort((x: Analyst, y: Analyst) => x.name.localeCompare(y.name));
   }
@@ -125,7 +120,7 @@ export async function loadPortfolio(db: any, userId: string): Promise<PortfolioD
     },
     attention,
     activeOrgId,
-    isOwner: isPlatformOwner,
+    isOwner: isWsAdmin,
     analysts,
   };
 }

@@ -12,6 +12,9 @@ export default async function AdminClientPage({ params }: { params: Promise<{ id
     auth: { autoRefreshToken: false, persistSession: false },
   });
 
+  // Legacy client detail page: platform owners only (workspace Admins use Portfolio).
+  const { data: me } = await db.from("users").select("is_platform_owner").eq("id", user!.id).maybeSingle();
+  if (!me?.is_platform_owner) notFound();
   const { data: org } = await db.from("organizations").select("id, name, contact_email, created_at").eq("id", id).maybeSingle();
   if (!org) notFound();
 

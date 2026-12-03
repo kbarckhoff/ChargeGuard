@@ -68,7 +68,7 @@ export default async function WorkbooksPage({ searchParams }: { searchParams: Pr
       initialDept={dept && depts.some((x) => x.dept === dept) ? dept : depts[0]?.dept || null}
       openItems={openItems}
       lastRun={a.metadata?.last_run?.at || null}
-      validationOff={await ruleValidationOff(admin)}
+      validationOff={await ruleValidationOff(admin, ctx.orgId)}
       validationAck={validationAckOf(a)}
     />
   );

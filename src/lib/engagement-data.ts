@@ -2,6 +2,7 @@
 // Pass a service-role (admin) client. Everything is scoped to one engagement
 // (audits row) that the caller has already checked belongs to the active org.
 
+import { readRuleSourcesForOrg } from "./rule-library";
 import { resolveActiveOrg } from "./active-org";
 import { part2SafeAll } from "./part2";
 import { DEPARTMENTS, isMissingColumnError, normWeights, codingMethodFor, gregRefFor, SECONDARY_HIM, isNotValued, notValuedReason, type Confidence } from "./greg-model";
@@ -39,12 +40,12 @@ export interface EngagementCtx {
 /** Resolve the caller's org and check the engagement belongs to it. null = not found / not allowed. */
 export async function engagementFor(admin: any, userId: string, auditId: string | null | undefined): Promise<EngagementCtx | null> {
   if (!auditId) return null;
-  const { orgId, isPlatformOwner } = await resolveActiveOrg(admin, userId);
+  const { orgId, isWsAdmin } = await resolveActiveOrg(admin, userId);
   if (!orgId) return null;
   const { data: audit } = await admin.from("audits").select("*").eq("id", auditId).maybeSingle();
   if (!audit || audit.org_id !== orgId) return null;
   const { data: org } = await admin.from("organizations").select("settings").eq("id", orgId).maybeSingle();
-  return { userId, orgId, isOwner: isPlatformOwner, audit, locked: audit.status === "completed", settings: (org?.settings || {}) as Record<string, any> };
+  return { userId, orgId, isOwner: isWsAdmin, audit, locked: audit.status === "completed", settings: (org?.settings || {}) as Record<string, any> };
 }
 
 /** All findings for an engagement with the Greg-model columns. */
@@ -248,7 +249,7 @@ export async function departmentContents(admin: any, ctx: EngagementCtx, rows: W
  * can't be read: the scan then applies no validation (scan-route-v2), so every
  * rule's findings are client-facing.
  */
-export async function ruleValidationOff(admin: any): Promise<boolean> {
-  const { data, error } = await admin.from("rule_sources").select("rule_id").limit(1);
+export async function ruleValidationOff(admin: any, orgId: string | null | undefined): Promise<boolean> {
+  const { data, error } = await readRuleSourcesForOrg(admin, orgId, "rule_id");
   return !!error || !data?.length;
 }

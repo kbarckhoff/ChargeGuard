@@ -14,7 +14,7 @@ export interface AnalystRow {
 type Client = { id: string; name: string };
 const ROLE_TO_APP: Record<string, string> = { Admin: "super_user", "CDM analyst": "analyst" };
 
-export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: Client[] }) {
+export function AdminAnalysts({ rows, clients, workspaceName = null }: { rows: AnalystRow[]; clients: Client[]; workspaceName?: string | null }) {
   const router = useRouter();
   const [invite, setInvite] = useState(false);
   const [edit, setEdit] = useState<AnalystRow | null>(null);
@@ -36,9 +36,9 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
   const sendInvite = async () => {
     setErr(null);
     if (!/.+@.+\..+/.test(email.trim())) { setErr("Enter a valid email."); return; }
-    if (!picked.length) { setErr("Give them access to at least one client."); return; }
+    if (!picked.length && role !== "Admin") { setErr("Give them access to at least one client."); return; }
     setBusy(true);
-    const r = await postJson("/api/team/invite", { email: email.trim(), full_name: name.trim(), app_role: ROLE_TO_APP[role], org_id: picked[0] });
+    const r = await postJson("/api/team/invite", { email: email.trim(), full_name: name.trim(), app_role: ROLE_TO_APP[role], org_id: picked[0] || null });
     if (!r.ok) { setBusy(false); setErr(r.error || "Invite failed"); return; }
     if (picked.length > 1) {
       const g = await postJson("/api/team/grant", { email: email.trim(), orgIds: picked.slice(1) });
@@ -65,7 +65,7 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
     setBusy(false); setEdit(null); say("Saved"); router.refresh();
   };
 
-  const access = (u: AnalystRow) => (u.owner ? "All clients" : u.clientIds.map((id) => cname.get(id)).filter(Boolean).join(", ") || "None");
+  const access = (u: AnalystRow) => (u.owner ? "Every workspace" : u.role === "Admin" ? "All clients in this workspace" : u.clientIds.map((id) => cname.get(id)).filter(Boolean).join(", ") || "None");
   const seen = (u: AnalystRow) => (u.lastSignIn ? new Date(u.lastSignIn).toLocaleDateString("en-US") : "Never signed in");
 
   const clientChecks = (disabledHome?: string | null) => (
@@ -82,7 +82,7 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Admin" sub="The people who can work in Converge. Hospitals never get logins. Clients are added and managed on Portfolio." actions={<button className={BTN_P} onClick={openInvite}>Invite analyst</button>} />
+      <PageHead title={workspaceName ? `Admin: ${workspaceName}` : "Admin"} sub="The people who can work in this workspace. Hospitals never get logins. Clients are added and managed on Portfolio." actions={<button className={BTN_P} onClick={openInvite}>Invite analyst</button>} />
       <div className="px-6 pb-8 flex flex-col gap-4">
         <Card>
           <table className="w-full">
@@ -90,7 +90,7 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
             <tbody>
               {rows.map((u) => (
                 <tr key={u.id} className={u.active ? "" : "opacity-60"}>
-                  <td className={`${TD} font-semibold text-[#0f172a]`}>{u.name || "—"}{!u.active && <span className="text-[11px] font-normal text-[#64748b]"> (deactivated)</span>}</td>
+                  <td className={`${TD} font-semibold text-[#0f172a]`}>{u.name || "Not named"}{!u.active && <span className="text-[11px] font-normal text-[#64748b]"> (deactivated)</span>}</td>
                   <td className={TD}>{u.email}</td>
                   <td className={TD}><Tag>{u.role}</Tag></td>
                   <td className={TD}>{access(u)}</td>
@@ -104,7 +104,7 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
         </Card>
         <Card title="Roles">
           <table className="w-full"><tbody>
-            <tr><td className={`${TD} font-semibold text-[#0f172a] w-[160px]`}>Admin</td><td className={TD}>Everything a CDM analyst can do, plus users, the rule library and references. Platform owners are always Admin with access to every client.</td></tr>
+            <tr><td className={`${TD} font-semibold text-[#0f172a] w-[160px]`}>Admin</td><td className={TD}>Everything a CDM analyst can do for every client in this workspace, plus its people, clients and Rule library. Platform owners can open every workspace.</td></tr>
             <tr><td className={`${TD} font-semibold text-[#0f172a]`}>CDM analyst</td><td className={TD}>Runs engagements for the clients they&apos;re given: setup, findings, workbooks and reports.</td></tr>
           </tbody></table>
         </Card>
@@ -127,7 +127,7 @@ export function AdminAnalysts({ rows, clients }: { rows: AnalystRow[]; clients: 
               <Field label="Role">
                 <select className={INPUT} value={role} onChange={(e) => setRole(e.target.value as any)}><option>CDM analyst</option><option>Admin</option></select>
               </Field>
-              <Field label="Client access" hint="The first client picked is their home client.">{clientChecks()}</Field>
+              <Field label="Client access" hint={role === "Admin" ? "Admins can open every client in this workspace. Pick a home client, or none yet." : "The first client picked is their home client."}>{clientChecks()}</Field>
             </div>
           )}
         </Modal>

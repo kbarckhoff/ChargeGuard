@@ -1,3 +1,4 @@
+import { readRuleSourcesForOrg } from "@/lib/rule-library";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
@@ -55,7 +56,7 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
   // is not applied yet (the scan behaves the same way).
   let ruleSources: { rule_id: string; status: string }[] | null = null;
   {
-    const { data, error } = await admin.from("rule_sources").select("rule_id, status");
+    const { data, error } = await readRuleSourcesForOrg(admin, orgId, "rule_id, status");
     if (!error && data && data.length) ruleSources = data as any;
   }
   // Reference files the run uses (vintages).

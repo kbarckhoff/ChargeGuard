@@ -54,7 +54,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
   const [{ count: lineCount }, cols, ruleSources, { data: org }, { count: earlierCount }] = await Promise.all([
     admin.from("charge_items").select("id", { count: "exact", head: true }).eq("audit_id", picked.id),
     resolveColumns(admin, orgId, picked.id),
-    loadRuleSources(admin),
+    loadRuleSources(admin, orgId),
     admin.from("organizations").select("settings").eq("id", orgId).maybeSingle(),
     admin.from("audits").select("id", { count: "exact", head: true }).eq("org_id", orgId).neq("id", picked.id).lt("created_at", a.created_at || new Date().toISOString()),
   ]);

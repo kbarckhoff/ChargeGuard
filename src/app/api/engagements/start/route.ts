@@ -25,11 +25,12 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
 
     // Which client: an explicit org_id the user may act in, else the active one.
-    const { orgId: activeOrg, ownOrg, isPlatformOwner } = await resolveActiveOrg(db, user.id);
+    const { orgId: activeOrg, ownOrg, isPlatformOwner, isWsAdmin, workspaceId } = await resolveActiveOrg(db, user.id);
     let orgId = activeOrg;
     if (body.org_id && body.org_id !== activeOrg) {
-      const { data: o } = await db.from("organizations").select("id").eq("id", body.org_id).eq("product", PRODUCT).maybeSingle();
-      let allowed = !!o?.id && (isPlatformOwner || body.org_id === ownOrg);
+      const { data: o } = await db.from("organizations").select("id, workspace_id").eq("id", body.org_id).eq("product", PRODUCT).maybeSingle();
+      // Owners: any client. Workspace Admins: any client in their workspace.
+      let allowed = !!o?.id && (isPlatformOwner || body.org_id === ownOrg || (isWsAdmin && !!workspaceId && (o as any).workspace_id === workspaceId));
       if (o?.id && !allowed) {
         const { data: m } = await db.from("org_members").select("org_id").eq("user_id", user.id).eq("org_id", body.org_id).maybeSingle();
         allowed = !!m?.org_id;

@@ -1,6 +1,7 @@
 // Server-only helpers for the Findings page and /api/findings2 routes.
 // Pass a service-role (admin) client everywhere.
 
+import { readRuleSourcesForOrg } from "@/lib/rule-library";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
@@ -161,8 +162,8 @@ export function summarize(findings: LightFinding[]) {
   return { tabCounts, notTied, findingTypes, sections: reportSections(tabCounts) };
 }
 
-export async function loadRuleSources(db: any): Promise<Record<string, RuleSourceInfo>> {
-  const { data, error } = await db.from("rule_sources").select("rule_id, name, status, source, link, version_checked, checked_on");
+export async function loadRuleSources(db: any, orgId: string | null | undefined): Promise<Record<string, RuleSourceInfo>> {
+  const { data, error } = await readRuleSourcesForOrg(db, orgId, "rule_id, name, status, source, link, version_checked, checked_on");
   if (error || !data) return {};
   const out: Record<string, RuleSourceInfo> = {};
   for (const r of data as any[]) out[String(r.rule_id)] = r as RuleSourceInfo;

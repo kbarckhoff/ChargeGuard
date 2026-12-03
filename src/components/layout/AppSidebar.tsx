@@ -4,10 +4,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { Home, Database, BookOpen, Settings, Shield, LogOut } from "lucide-react";
+import { Home, Database, BookOpen, Settings, Shield, LogOut, Building2 } from "lucide-react";
 
 type Org = { id: string; name: string };
-type OrgInfo = { orgs: Org[]; activeOrgId: string | null; isPlatformOwner: boolean; isSuper: boolean; canAssign: boolean };
+type OrgInfo = {
+  orgs: Org[]; activeOrgId: string | null; isPlatformOwner: boolean; isSuper: boolean; canAssign: boolean;
+  isWsAdmin?: boolean; workspaces?: Org[]; activeWorkspaceId?: string | null;
+};
 
 // Cache the org/role payload so the sidebar renders the right nav instantly on
 // every client-side navigation instead of refetching and flickering. Backed by
@@ -41,6 +44,7 @@ function useOrgInfo(): OrgInfo | null {
       const next: OrgInfo = {
         orgs: d.orgs || [], activeOrgId: d.activeOrgId || null,
         isPlatformOwner: !!d.isPlatformOwner, isSuper: !!d.isSuper, canAssign: !!d.canAssign,
+        isWsAdmin: !!d.isWsAdmin, workspaces: d.workspaces || [], activeWorkspaceId: d.activeWorkspaceId || null,
       };
       writeCache(next); setInfo(next);
     }).catch(() => {});
@@ -53,7 +57,8 @@ function useOrgInfo(): OrgInfo | null {
 export const CLIENT_ROUTES = ["/setup", "/summary", "/findings", "/workbooks", "/reports", "/history", "/client-settings"];
 export const isClientRoute = (p: string) => CLIENT_ROUTES.some((r) => p === r || p.startsWith(r + "/"));
 
-type NavItem = { label: string; href: string; icon: typeof Home; match?: (p: string) => boolean; ownerOnly?: boolean };
+// adminOnly: platform owners and workspace Admins. platformOnly: platform owners.
+type NavItem = { label: string; href: string; icon: typeof Home; match?: (p: string) => boolean; adminOnly?: boolean; platformOnly?: boolean };
 type NavSection = { title: string; items: NavItem[] };
 
 const SECTIONS: NavSection[] = [
@@ -69,7 +74,8 @@ const SECTIONS: NavSection[] = [
     title: "Account",
     items: [
       { label: "Settings", href: "/settings", icon: Settings },
-      { label: "Admin", href: "/admin", icon: Shield, ownerOnly: true },
+      { label: "Admin", href: "/admin", icon: Shield, adminOnly: true },
+      { label: "Workspaces", href: "/workspaces", icon: Building2, platformOnly: true },
     ],
   },
 ];
@@ -103,6 +109,17 @@ export function AppSidebar() {
   const router = useRouter();
   const info = useOrgInfo();
   const isOwner = !!info?.isPlatformOwner;
+  const isAdmin = isOwner || !!info?.isWsAdmin;
+  const workspaces = info?.workspaces || [];
+  const activeWs = workspaces.find((w) => w.id === info?.activeWorkspaceId) || null;
+  const [switching, setSwitching] = useState(false);
+  const switchWorkspace = async (id: string) => {
+    setSwitching(true);
+    await fetch("/api/workspaces", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "switch", workspace_id: id }) });
+    try { sessionStorage.removeItem(CACHE_KEY); } catch { /* ignore */ }
+    orgCache = null;
+    window.location.href = "/portfolio";
+  };
   const inClient = isClientRoute(pathname);
   const activeName = inClient ? info?.orgs.find((o) => o.id === info.activeOrgId)?.name : undefined;
 
@@ -119,11 +136,22 @@ export function AppSidebar() {
       <Link href="/portfolio" className="flex items-center justify-start px-4 h-16">
         <img src="/logo-signin.png" alt="Converge" className="w-[44px] h-[44px] object-contain" />
       </Link>
+      {isOwner && workspaces.length > 0 ? (
+        <div className="px-4 pb-2">
+          <label className="block text-[10.5px] font-semibold uppercase tracking-wider text-[#94a3b8] pb-1" htmlFor="ws-switch">Workspace</label>
+          <select id="ws-switch" disabled={switching} value={info?.activeWorkspaceId || ""} onChange={(e) => switchWorkspace(e.target.value)}
+            className="w-full border border-[#cbd5e1] rounded-md bg-white px-2 py-1.5 text-[13px] text-[#0f172a]">
+            {workspaces.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+          </select>
+        </div>
+      ) : activeWs ? (
+        <div className="px-4 pb-2 text-[12px] text-[#64748b] truncate" title={activeWs.name}>{activeWs.name}</div>
+      ) : null}
       <nav className="flex-1 px-3 pt-2 flex flex-col gap-4 overflow-y-auto">
         {SECTIONS.map((section) => (
           <div key={section.title} className="flex flex-col gap-0.5">
             <div className="px-4 pb-1 text-[10.5px] font-semibold uppercase tracking-wider text-[#94a3b8]">{section.title}</div>
-            {section.items.filter((i) => !i.ownerOnly || isOwner).map((item) => {
+            {section.items.filter((i) => (!i.adminOnly || isAdmin) && (!i.platformOnly || isOwner)).map((item) => {
               const active = item.match ? item.match(pathname) : pathname === item.href || pathname.startsWith(item.href + "/");
               return <NavRow key={item.href} item={item} active={active} />;
             })}

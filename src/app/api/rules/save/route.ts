@@ -1,10 +1,11 @@
 import { NextResponse } from "next/server";
-import { fail, ownerRequest } from "@/lib/route-helpers";
+import { fail, wsAdminRequest } from "@/lib/route-helpers";
+import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
 import { CONFIDENCES } from "@/lib/greg-model";
 
 export const runtime = "nodejs";
 
-// POST /api/rules/save  (admin only)
+// POST /api/rules/save  (workspace admin; edits the active workspace's Rule library)
 // Body: { rule_id, source, link, version_checked, checked_on (yyyy-mm-dd), notes, validate?: boolean, unvalidate?: boolean,
 //         confidence?: "High" | "Medium" | "Low" | "" , cadence?: "recurring" | "one_time" | "" }
 // confidence / cadence override the rule's default on the next run ("" = use the
@@ -13,14 +14,14 @@ export const runtime = "nodejs";
 // marks it validated (needs a source); its findings can then go to clients on
 // the next run.
 export async function POST(request: Request) {
-  const r = await ownerRequest();
+  const r = await wsAdminRequest();
   if (!r.ok) return r.res;
-  const { admin, userId } = r;
+  const { admin, userId, workspaceId } = r;
   const b = await request.json().catch(() => ({}));
   const ruleId = String(b?.rule_id || "");
   if (!ruleId) return fail("Missing rule");
 
-  const { data: cur, error: e0 } = await admin.from("rule_sources").select("*").eq("rule_id", ruleId).maybeSingle();
+  const { data: cur, error: e0 } = await inWorkspace(admin.from("rule_sources").select("*").eq("rule_id", ruleId), workspaceId).maybeSingle();
   if (e0) return fail("The rule_sources table is missing. Run supabase-greg-model-migration.sql.", 409);
   if (!cur) return fail("Rule not found", 404);
 
@@ -53,7 +54,7 @@ export async function POST(request: Request) {
     patch.confidence = conf || null;
     patch.cadence = cad || null;
   }
-  const { data, error } = await admin.from("rule_sources").update(patch).eq("rule_id", ruleId).select("*").single();
+  const { data, error } = await inWorkspace(admin.from("rule_sources").update(patch).eq("rule_id", ruleId), workspaceId).select("*").single();
   if (error) return fail(error.message, 500);
-  return NextResponse.json({ ok: true, rule: data });
+  return NextResponse.json({ ok: true, rule: fillRuleMeta([data as any])[0] });
 }

@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   const { admin, ctx } = r;
   const existing = validationAckOf(ctx.audit);
   if (existing) return NextResponse.json({ ok: true, ack: existing });
-  if (!(await ruleValidationOff(admin))) return fail("Rule validation is on, so there is nothing to acknowledge.");
+  if (!(await ruleValidationOff(admin, ctx.orgId))) return fail("Rule validation is on, so there is nothing to acknowledge.");
 
   const user = await sessionUser();
   const ack = { user_id: ctx.userId, user_email: user?.email || null, at: new Date().toISOString() };

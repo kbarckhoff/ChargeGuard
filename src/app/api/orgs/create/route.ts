@@ -5,6 +5,7 @@ import { cookies } from "next/headers";
 import { seedOrgDepartments } from "@/lib/departments";
 import { ACTIVE_ORG_COOKIE } from "@/lib/active-org";
 import { PRODUCT } from "@/lib/product";
+import { resolveWorkspace } from "@/lib/workspace";
 
 export const runtime = "nodejs";
 
@@ -21,8 +22,9 @@ export async function POST(request: Request) {
     const { data: { user } } = await sc.auth.getUser();
     if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     const db = admin();
-    const { data: me } = await db.from("users").select("is_platform_owner").eq("id", user.id).single();
-    if (!me?.is_platform_owner) return NextResponse.json({ error: "Only the platform owner can add clients" }, { status: 403 });
+    // Platform owners and workspace Admins add clients to the active workspace.
+    const ws = await resolveWorkspace(db, user.id);
+    if (!ws.isWsAdmin) return NextResponse.json({ error: "Only an admin can add clients" }, { status: 403 });
 
     const { name } = await request.json();
     const clean = String(name || "").trim();
@@ -31,7 +33,7 @@ export async function POST(request: Request) {
     const slug = clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString(36);
     const { data: org, error } = await db
       .from("organizations")
-      .insert({ name: clean, slug, contact_email: user.email || null, product: PRODUCT })
+      .insert({ name: clean, slug, contact_email: user.email || null, product: PRODUCT, ...(ws.workspaceId ? { workspace_id: ws.workspaceId } : {}) })
       .select("id, name")
       .single();
     if (error || !org) return NextResponse.json({ error: error?.message || "Could not create client" }, { status: 500 });

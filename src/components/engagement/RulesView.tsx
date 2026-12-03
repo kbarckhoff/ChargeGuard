@@ -32,7 +32,7 @@ function metaOf(r: RuleSourceRow) {
   };
 }
 
-export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean; isOwner: boolean; initialRule: string | null }) {
+export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean; isOwner: boolean; initialRule: string | null; workspaceName?: string | null }) {
   const router = useRouter();
   const [rows, setRows] = useState(p.rows);
   const [search, setSearch] = useState("");
@@ -103,7 +103,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Rule library" sub="The Rule-to-Source Map. Each rule records its public source and when it was checked, and the confidence and cadence its findings carry. Rules that aren't validated still run, but their findings stay internal and out of every client output." />
+      <PageHead title={p.workspaceName ? `Rule library: ${p.workspaceName}` : "Rule library"} sub="The Rule-to-Source Map for this workspace. Each rule records its public source and when it was checked, and the confidence and cadence its findings carry. Rules that aren't validated still run, but their findings stay internal and out of every client output." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && rows.length > 0 && !metaColumns && (

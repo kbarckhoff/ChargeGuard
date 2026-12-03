@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { resolveWorkspace } from "@/lib/workspace";
 import { engagementFor, ruleValidationOff, type EngagementCtx } from "@/lib/engagement-data";
 import { VALIDATION_ACK_LABEL, VALIDATION_OFF_TEXT, validationAckOf } from "@/lib/greg-model";
 
@@ -35,6 +36,16 @@ export async function engagementRequest(auditId: string | null | undefined, opts
   return { ok: true, admin, ctx };
 }
 
+/** A platform owner, or an Admin of the active workspace (Rule library, clients, people). */
+export async function wsAdminRequest(): Promise<{ ok: true; admin: any; userId: string; workspaceId: string | null; isPlatformOwner: boolean } | { ok: false; res: NextResponse }> {
+  const user = await sessionUser();
+  if (!user) return { ok: false, res: fail("Not authenticated", 401) };
+  const admin = createAdminClient();
+  const ws = await resolveWorkspace(admin, user.id);
+  if (!ws.isWsAdmin) return { ok: false, res: fail("Only an admin can do this.", 403) };
+  return { ok: true, admin, userId: user.id, workspaceId: ws.workspaceId, isPlatformOwner: ws.isPlatformOwner };
+}
+
 export async function ownerRequest(): Promise<{ ok: true; admin: any; userId: string } | { ok: false; res: NextResponse }> {
   const user = await sessionUser();
   if (!user) return { ok: false, res: fail("Not authenticated", 401) };
@@ -51,7 +62,7 @@ export async function ownerRequest(): Promise<{ ok: true; admin: any; userId: st
  */
 export async function clientExportGate(admin: any, ctx: EngagementCtx): Promise<NextResponse | null> {
   if (validationAckOf(ctx.audit)) return null;
-  if (!(await ruleValidationOff(admin))) return null;
+  if (!(await ruleValidationOff(admin, ctx.orgId))) return null;
   return fail(`${VALIDATION_OFF_TEXT} Client files are blocked for this engagement until you tick "${VALIDATION_ACK_LABEL}" on Reports or Workbooks, or validate rules in the Rule library.`, 409);
 }
 

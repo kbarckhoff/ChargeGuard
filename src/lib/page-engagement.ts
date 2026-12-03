@@ -12,13 +12,13 @@ export async function pageEngagement(wantedId?: string | null): Promise<{
   const supabase = await createClient();
   const { data: { user } } = await supabase.auth.getUser();
   const admin = createAdminClient();
-  const { orgId, isPlatformOwner } = await resolveActiveOrg(admin, user!.id);
+  const { orgId, isWsAdmin } = await resolveActiveOrg(admin, user!.id);
   const { data: org } = orgId ? await admin.from("organizations").select("name, settings").eq("id", orgId).maybeSingle() : { data: null };
   const picked = await resolveActiveEngagement(admin, orgId, wantedId);
   let ctx: EngagementCtx | null = null;
   if (picked && orgId) {
     const { data: audit } = await admin.from("audits").select("*").eq("id", picked.id).maybeSingle();
-    if (audit) ctx = { userId: user!.id, orgId, isOwner: isPlatformOwner, audit, locked: audit.status === "completed", settings: ((org as any)?.settings || {}) as Record<string, any> };
+    if (audit) ctx = { userId: user!.id, orgId, isOwner: isWsAdmin, audit, locked: audit.status === "completed", settings: ((org as any)?.settings || {}) as Record<string, any> };
   }
-  return { admin, userId: user!.id, orgId, isOwner: isPlatformOwner, ctx, orgName: (org as any)?.name || "" };
+  return { admin, userId: user!.id, orgId, isOwner: isWsAdmin, ctx, orgName: (org as any)?.name || "" };
 }

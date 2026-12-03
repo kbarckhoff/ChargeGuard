@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { getActor } from "@/lib/roles";
+import { resolveWorkspace } from "@/lib/workspace";
 
 const admin = () => createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
 
@@ -15,21 +16,24 @@ export async function POST(request: Request) {
 
     const db = admin();
     const { data: me } = await db.from("users").select("org_id, is_platform_owner").eq("id", user.id).single();
-    if (!me?.org_id) return NextResponse.json({ error: "No organization" }, { status: 404 });
+    if (!me) return NextResponse.json({ error: "No account" }, { status: 404 });
+    const ws = await resolveWorkspace(db, user.id);
 
     const { user_id, department_ids, is_active, app_role, department, can_manage_peers } = await request.json();
     if (!user_id) return NextResponse.json({ error: "Missing user_id" }, { status: 400 });
 
-    const { data: target } = await db.from("users").select("id, org_id, is_platform_owner").eq("id", user_id).single();
+    const { data: target } = await db.from("users").select("id, org_id, is_platform_owner, workspace_id").eq("id", user_id).single();
     if (!target) return NextResponse.json({ error: "User not found" }, { status: 404 });
-    if (!me.is_platform_owner && target.org_id !== me.org_id) {
+    // Platform owners: anyone. Workspace Admins: people in their workspace. Others: their own client.
+    const sameScope = ws.workspaceId && ws.isWsAdmin ? target.workspace_id === ws.workspaceId : target.org_id === me.org_id;
+    if (!me.is_platform_owner && !sameScope) {
       return NextResponse.json({ error: "Not allowed" }, { status: 403 });
     }
     // Role, access and active status are admin changes: platform owner or super
     // user only, and only a platform owner may change another platform owner.
     const actor = await getActor(db, user.id);
     const adminChange = app_role !== undefined || can_manage_peers !== undefined || is_active !== undefined;
-    if (adminChange && !actor.isSuper) return NextResponse.json({ error: "Only an admin can change roles or access" }, { status: 403 });
+    if (adminChange && !actor.isSuper && !ws.isWsAdmin) return NextResponse.json({ error: "Only an admin can change roles or access" }, { status: 403 });
     if (target.is_platform_owner && !me.is_platform_owner) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
 
     const userUpdates: Record<string, unknown> = {};

@@ -12,6 +12,7 @@
 //
 // Server only (node crypto). Migration: supabase-scan-infra-migration.sql.
 
+import { readRuleSourcesForOrg } from "./rule-library";
 import { createHash } from "crypto";
 import {
   ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS, DEPARTMENTS, normalizeTier, normWeights,
@@ -123,8 +124,9 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
   let ruleValidation: EngagementState["rule_validation"] = null;
   try {
     // confidence / cadence overrides: supabase-greg-answers-migration.sql (read without them before it runs).
-    let { data, error } = await db.from("rule_sources").select("rule_id, status, source, version_checked, confidence, cadence");
-    if (error) ({ data, error } = await db.from("rule_sources").select("rule_id, status, source, version_checked"));
+    // Per workspace (supabase-workspaces-migration.sql): the client's workspace Rule library.
+    let { data, error } = await readRuleSourcesForOrg(db, orgId, "rule_id, status, source, version_checked, confidence, cadence");
+    if (error) ({ data, error } = await readRuleSourcesForOrg(db, orgId, "rule_id, status, source, version_checked"));
     if (!error) ruleValidation = ((data as any[]) || []).map((r) => ({
       rule_id: String(r.rule_id), status: String(r.status), source: r.source ?? null, version_checked: r.version_checked ?? null,
       ...(r.confidence ? { confidence: String(r.confidence) } : {}), ...(r.cadence ? { cadence: String(r.cadence) } : {}),

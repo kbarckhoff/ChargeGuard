@@ -38,7 +38,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
       lastWorkbook={last["Built workbook"] || null}
       lastScoping={last["Downloaded scoping sheet"] || null}
       lastRun={last["Ran analysis"] || a.metadata?.last_run?.at || null}
-      validationOff={await ruleValidationOff(admin)}
+      validationOff={await ruleValidationOff(admin, ctx.orgId)}
       validationAck={validationAckOf(a)}
     />
   );

@@ -47,7 +47,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
       openItems={openItemsFor(a).length}
       grossReviewed={gross}
       workbooksNotBack={wbErr ? 0 : (wbs || []).filter((w: any) => w.status === "sent").length}
-      validationOff={await ruleValidationOff(admin)}
+      validationOff={await ruleValidationOff(admin, ctx.orgId)}
       diffHead={head}
       phaseOverrides={phaseOverridesFrom(a)}
     />

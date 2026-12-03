@@ -1,18 +1,19 @@
 import { NextResponse } from "next/server";
-import { fail, ownerRequest } from "@/lib/route-helpers";
+import { fail, wsAdminRequest } from "@/lib/route-helpers";
+import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
 
 export const runtime = "nodejs";
 
-// POST /api/rules/validate-batch  (admin only)
+// POST /api/rules/validate-batch  (workspace admin; the active workspace's Rule library)
 // Body: { rule_ids: string[], source, link?, version_checked?, checked_on (yyyy-mm-dd) }
 // Marks several rules validated at once with one public source and check date,
 // for validating in batches against the sample. A rule that already records its
 // own source keeps it; the batch source fills the rules that have none. Each
 // rule's findings can go to clients from the next run.
 export async function POST(request: Request) {
-  const r = await ownerRequest();
+  const r = await wsAdminRequest();
   if (!r.ok) return r.res;
-  const { admin, userId } = r;
+  const { admin, userId, workspaceId } = r;
   const b = await request.json().catch(() => ({}));
   const ids = Array.isArray(b?.rule_ids) ? [...new Set((b.rule_ids as unknown[]).map((x) => String(x ?? "").trim()).filter(Boolean))].slice(0, 500) : [];
   if (!ids.length) return fail("Select at least one rule.");
@@ -24,7 +25,7 @@ export async function POST(request: Request) {
   const checkedOn = txt(b.checked_on, 10);
   if (!checkedOn || !/^\d{4}-\d{2}-\d{2}$/.test(checkedOn)) return fail("Pick the date the rules were checked.");
 
-  const { data: cur, error: e0 } = await admin.from("rule_sources").select("rule_id, source, link, version_checked").in("rule_id", ids);
+  const { data: cur, error: e0 } = await inWorkspace(admin.from("rule_sources").select("rule_id, source, link, version_checked").in("rule_id", ids), workspaceId);
   if (e0) return fail("The rule_sources table is missing. Run supabase-greg-model-migration.sql.", 409);
   const found = new Map(((cur || []) as any[]).map((x) => [String(x.rule_id), x]));
   const missing = ids.filter((id) => !found.has(id));
@@ -40,9 +41,9 @@ export async function POST(request: Request) {
       version_checked: row.version_checked || txt(b.version_checked, 200),
       checked_on: checkedOn, status: "validated", updated_by: userId, updated_at: now,
     };
-    const { data, error } = await admin.from("rule_sources").update(patch).eq("rule_id", id).select("*").single();
+    const { data, error } = await inWorkspace(admin.from("rule_sources").update(patch).eq("rule_id", id), workspaceId).select("*").single();
     if (error) return fail(`${id}: ${error.message}`, 500);
     updated.push(data);
   }
-  return NextResponse.json({ ok: true, rules: updated, count: updated.length });
+  return NextResponse.json({ ok: true, rules: fillRuleMeta(updated), count: updated.length });
 }

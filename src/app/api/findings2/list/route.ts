@@ -44,7 +44,7 @@ export async function POST(request: Request) {
     // not validated in the Rule library, to check against the sample while
     // validating in batches. With an empty library nothing is validated yet.
     if (filters.unvalidated) {
-      const src = await loadRuleSources(db);
+      const src = await loadRuleSources(db, ctx.orgId);
       all.rows = all.rows.filter((f) => !isRuleValidated(f.rule_id, src as any));
     }
 

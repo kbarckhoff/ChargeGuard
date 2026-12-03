@@ -4,6 +4,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { cookies } from "next/headers";
 import { seedOrgDepartments } from "@/lib/departments";
 import { PRODUCT } from "@/lib/product";
+import { resolveWorkspace } from "@/lib/workspace";
 import { sendEmail, sesConfigured } from "@/lib/email";
 import { genTempPassword } from "@/lib/otp";
 import { ACTIVE_ORG_COOKIE } from "@/lib/active-org";
@@ -29,8 +30,9 @@ export async function POST(request: Request) {
     const { data: { user } } = await sc.auth.getUser();
     if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
     const db = admin();
-    const { data: me } = await db.from("users").select("is_platform_owner").eq("id", user.id).single();
-    if (!me?.is_platform_owner) return NextResponse.json({ error: "Only the platform owner can add hospitals" }, { status: 403 });
+    // Platform owners and workspace Admins add clients to the active workspace.
+    const ws = await resolveWorkspace(db, user.id);
+    if (!ws.isWsAdmin) return NextResponse.json({ error: "Only an admin can add hospitals" }, { status: 403 });
 
     const { hospital_name, admin_email, admin_name, run_cadence, access_months, provision_admin, state, contact_email, access_until, analyst_ids } = await request.json();
     const name = String(hospital_name || "").trim();
@@ -59,7 +61,7 @@ export async function POST(request: Request) {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString(36);
     const { data: org, error: orgErr } = await db
       .from("organizations")
-      .insert({ name, slug, contact_email: email || null, product: PRODUCT, settings: { run_cadence: cadence, access_expires_at: accessExpiresAt, ...(state ? { state: String(state) } : {}) } })
+      .insert({ name, slug, contact_email: email || null, product: PRODUCT, ...(ws.workspaceId ? { workspace_id: ws.workspaceId } : {}), settings: { run_cadence: cadence, access_expires_at: accessExpiresAt, ...(state ? { state: String(state) } : {}) } })
       .select("id, name")
       .single();
     if (orgErr || !org) return NextResponse.json({ error: orgErr?.message || "Could not create hospital" }, { status: 500 });
@@ -68,7 +70,12 @@ export async function POST(request: Request) {
     try { await seedOrgDepartments(db, org.id); } catch { /* re-seedable from Settings */ }
 
     // Analysts who can open this client (org_members grants).
-    const analystIds: string[] = Array.isArray(analyst_ids) ? analyst_ids.map(String).filter(Boolean) : [];
+    let analystIds: string[] = Array.isArray(analyst_ids) ? analyst_ids.map(String).filter(Boolean) : [];
+    if (analystIds.length && ws.workspaceId) {
+      // Only people in this workspace (or platform owners) can be granted.
+      const { data: okUsers } = await db.from("users").select("id, workspace_id, is_platform_owner").in("id", analystIds);
+      analystIds = (okUsers || []).filter((u: any) => u.is_platform_owner || u.workspace_id === ws.workspaceId).map((u: any) => u.id);
+    }
     if (analystIds.length) {
       await db.from("org_members").upsert(analystIds.map((uid) => ({ user_id: uid, org_id: org.id })), { onConflict: "user_id,org_id" });
     }
