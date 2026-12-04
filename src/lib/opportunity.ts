@@ -8,8 +8,8 @@
 // excluded or internal_only never count.
 
 import {
-  DEFAULT_CONFIDENCE_WEIGHTS, gregRefFor, normConfidence, normWeights, phaseForRule, realizationKeyFor, notValuedReason,
-  type Confidence, type RealizationKey,
+  DEFAULT_CONFIDENCE_WEIGHTS, gregRefFor, normConfidence, normWeights, phaseForRule, notValuedReason, addSplit,
+  type Confidence, type GrossByPayer,
 } from "./greg-model";
 
 export interface OppFinding {
@@ -30,6 +30,17 @@ export interface OppFinding {
   line_tied?: boolean | null;
   charge_item_id?: string | null;
   value_note?: string | null;      // why a count-only finding carries no dollar figure
+  gross_by_payer?: GrossByPayer | null; // gross split by payer class (charges) or payment dollars
+}
+
+/**
+ * A finding's gross by payer class. Rows saved before realization by payer class
+ * carry no split: their net counts as-is (payment bucket), so totals don't move.
+ */
+export function splitOf(f: OppFinding): GrossByPayer {
+  const s = f.gross_by_payer;
+  if (s && typeof s === "object" && Object.values(s).some((v) => Number(v) > 0)) return s;
+  return { payment: Math.max(0, Number(f.net_realizable) || 0) };
 }
 
 export const NON_CLIENT_STATUSES = ["excluded", "internal_only"];
@@ -87,7 +98,8 @@ export interface OppAction {
   override: ActionOverride;
   ref: string | null;      // register ref (the rule family the phase override applies to)
   gross: number;           // gross scope behind the net (dollar findings)
-  rateKey: RealizationKey; // realization rate that turned gross into net
+  /** Gross behind the net by payer class (charges) plus payment dollars; net = Σ class × rate + payment. */
+  grossByPayer: GrossByPayer;
 }
 
 /** A count-only group of findings for one department: count and reason, never dollars. */
@@ -177,9 +189,11 @@ export function buildOpportunity(
     const cadence: "recurring" | "one_time" = g[0].cadence === "one_time" ? "one_time" : "recurring";
     const confidence = mode(g.map((f) => normConfidence(f.confidence)), "Medium" as Confidence);
     let net = 0, low = 0, high = 0, dollarFindings = 0, gross = 0;
+    const grossByPayer: GrossByPayer = {};
     for (const f of g) {
       const n = f.level === "$" ? Math.max(0, Number(f.net_realizable) || 0) : 0;
       if (n <= 0) continue;
+      addSplit(grossByPayer, splitOf(f));
       const [lf, hf] = BAND_FACTORS[normConfidence(f.confidence)];
       net += n; low += n * lf; high += n * hf; dollarFindings++;
       gross += Math.max(0, Number(f.gross_scope) || 0);
@@ -190,7 +204,7 @@ export function buildOpportunity(
       phase: phaseFor(g[0].rule_id, g[0].category, opts.phaseOverrides), cadence, net, low, high, confidence,
       weighted: net * (W[confidence] ?? 0.75), findings: g.length, dollarFindings, lines,
       override: opts.overrides?.[key] || {},
-      ref: gregRefFor(g[0].rule_id, g[0].category), gross, rateKey: realizationKeyFor(g[0].rule_id, g[0].category),
+      ref: gregRefFor(g[0].rule_id, g[0].category), gross, grossByPayer,
     });
   }
   // Rank: confidence-weighted net, then finding count (judgment items last).

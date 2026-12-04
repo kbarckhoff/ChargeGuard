@@ -189,7 +189,7 @@ const rowsOfEngine = (out: ReturnType<typeof runEngine>) => out.findings.map((f)
   line_tied: f.line_tied, basis: f.basis, client_issue: f.client_issue, client_change: f.client_change, question: f.question ?? null, question_level: f.question_level ?? null,
   suggested_answerer: f.suggested_answerer ?? null, answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
   source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage, part2_redacted: f.part2_redacted,
-  value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null,
+  value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null, gross_by_payer: f.gross_by_payer ?? null,
 })).sort();
 const rowsOfDb = (db: FakeDb) => db.tables.findings.map(proj).sort();
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);

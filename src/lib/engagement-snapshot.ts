@@ -15,7 +15,7 @@
 import { readRuleSourcesForOrg } from "./rule-library";
 import { createHash } from "crypto";
 import {
-  ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS, DEPARTMENTS, normalizeTier, normWeights,
+  ROUTING_FAMILIES, realizationRatesFrom, realizationOverridesFrom, DEFAULT_CONFIDENCE_WEIGHTS, DEPARTMENTS, normalizeTier, normWeights,
   type RuleFamily,
 } from "./greg-model";
 import { normalizeFacility } from "./rule-catalog";
@@ -118,7 +118,8 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
     const o = overrides[f.key];
     return [f.key, o && (DEPARTMENTS as readonly string[]).includes(o) ? o : f.dept];
   })) as Record<RuleFamily, string>;
-  const rr = ((settings as any).realization_rates || {}) as Record<string, number>;
+  // Realization by payer class; older finding-type keys are dropped.
+  const rr = realizationOverridesFrom((settings as any).realization_rates) as Record<string, number>;
   const cw = ((settings as any).confidence_weights || {}) as Record<string, number>;
 
   let ruleValidation: EngagementState["rule_validation"] = null;
@@ -162,7 +163,7 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
     rule_toggles: { disabled: Array.isArray(audit?.disabled_rules) ? audit.disabled_rules.map(String).sort() : [] },
     rule_validation: ruleValidation,
     routing: { overrides, resolved },
-    realization_rates: { overrides: rr, effective: { ...DEFAULT_REALIZATION_RATES, ...rr } },
+    realization_rates: { overrides: rr, effective: realizationRatesFrom(rr) },
     confidence_weights: { overrides: cw, effective: { ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(cw) || {}) } },
     inputs: { source: batches && batches.length ? "import_batches" : "row_counts", row_counts, batches: batches && batches.length ? batches : null },
     ref_vintage: await readRefVintage(db),

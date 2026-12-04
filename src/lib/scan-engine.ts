@@ -40,15 +40,16 @@ import { runPtpUnbundlingRules, runMueRules } from "./ncci-rules";
 import type { PtpMap } from "./ncci";
 import { runPeerCompetitorRules } from "./peer-rules";
 import { runRegisterCdmRules, runRegisterClaimsRules, governanceText, GOV_ID } from "./register-rules";
+import { payerMixLookup } from "./payer-mix";
 import { glRouteFor, type GlRow } from "./gl-routing";
 import { normalizeHcpcs, gpciRows, levelBenchmarkRows } from "./cms-reference";
 import { apcMapRows } from "./reference-wave4-lookup";
 import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
 import {
-  engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, netFor, realizationKeyFor, clientSafeText,
+  engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, grossBasisFor, splitGross, netOfSplit, clientSafeText,
   isActionableRule, ruleMetaFor, notValuedReason, codingMethodFor, secondaryOwnerFor,
-  type Tier, type RuleFamily, type RealizationKey, type RuleMetaOverride,
+  type Tier, type RuleFamily, type RealizationKey, type RuleMetaOverride, type PayerMix, type GrossByPayer,
 } from "./greg-model";
 import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, factKeep, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
 import { carryKey, inheritFields, hadClientWork, reopensDone, type CarryRow } from "./finding-carry";
@@ -90,6 +91,8 @@ export interface EngineOptions {
   lowVolumeThreshold?: number;
   routing?: Partial<Record<RuleFamily, string>> | null;
   rates?: Partial<Record<RealizationKey, number>> | null;
+  /** Gross charges by payer class for a charge code (realization by payer class). Built from the inputs when not given. */
+  payerMixFor?: ((chargeCode: string | null | undefined) => PayerMix | null) | null;
   /** Rule-to-Source validation; null/undefined = validation not applied. */
   validatedFor?: ((ruleId: string) => boolean) | null;
   /** Exclusion carried from a prior engagement for this line + rule, if any. */
@@ -129,6 +132,8 @@ export interface GregFields {
   exclude_note: string | null;
   gross_scope: number | null;
   net_realizable: number | null;
+  /** gross_scope split by payer class (charges) or `payment` (payment dollars, counted at 100%). */
+  gross_by_payer: GrossByPayer | null;
   confidence: string;
   cadence: string;
   line_tied: boolean;
@@ -447,7 +452,8 @@ export function ccItemsFor(inputs: { items: any[]; claimsExtract?: any[] }): any
 export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutput {
   const ccItems = ccItemsFor(inputs);
   const ruleResultsAll = runAllRules(inputs, ccItems, { auditState: opts.auditState, lowVolumeThreshold: opts.lowVolumeThreshold });
-  return finishEngine({ items: inputs.items || [], ccItems }, ruleResultsAll, opts);
+  return finishEngine({ items: inputs.items || [], ccItems }, ruleResultsAll,
+    { ...opts, payerMixFor: opts.payerMixFor ?? payerMixLookup(inputs.usageByCode, inputs.claimsExtract) });
 }
 
 /**
@@ -606,6 +612,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   );
 
   const itemById = new Map<string, any>(allItems.map((it) => [it.id, it]));
+  const payerMixFor = opts.payerMixFor || (() => null);
   const realLineOf = (r: RuleResult): string | null => {
     const id = r.charge_item_id || "";
     if (!id || id.startsWith(SYNTH) || CDM_WIDE_RULES.has(r.rule_id)) return null;
@@ -624,6 +631,9 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
     const valued = level === "$" && amount > 0;
     const excl = lineTied && opts.priorExclusionFor ? opts.priorExclusionFor(r, itemById.get(realId!)) : null;
     const gross = level === "$" && amount > 0 ? amount : null;
+    // Realization by payer class: charge dollars split by the line's payer mix; payment dollars count at 100%.
+    const lineCodeOf = lineItem ? String(lineItem.procedure_number ?? "").trim() || null : null;
+    const split = gross != null ? splitGross(gross, grossBasisFor(r.rule_id, r.category), payerMixFor(lineCodeOf)) : null;
     const synthCode = r.charge_item_id?.startsWith(SYNTH) ? r.charge_item_id.slice(SYNTH.length) : "";
     return {
       rule_id: r.rule_id,
@@ -635,7 +645,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       exclude_reason: excl ? (excl.reason || "Excluded on a prior engagement") : null,
       exclude_note: excl ? (excl.note || "Carried from a prior engagement. The line is unchanged.") : null,
       gross_scope: gross,
-      net_realizable: gross != null ? Math.round(netFor(gross, realizationKeyFor(r.rule_id, r.category), opts.rates as any) * 100) / 100 : null,
+      gross_by_payer: split,
+      net_realizable: split ? Math.round(netOfSplit(split, opts.rates as any) * 100) / 100 : null,
       confidence: meta.confidence,
       cadence: meta.cadence,
       line_tied: lineTied,

@@ -2,7 +2,7 @@
 // Used by the server page, the /api/findings2 routes and the client UI.
 
 import {
-  GREG_RULES, NOT_TIED, gregRefFor, reportTabFor, realizationKeyFor, REALIZATION_LABELS,
+  GREG_RULES, NOT_TIED, gregRefFor, reportTabFor, REALIZATION_LABELS, PAYER_CLASSES, netOfSplit, realizationRatesFrom, type GrossByPayer,
   DEFAULT_REALIZATION_RATES, type RealizationKey,
 } from "@/lib/greg-model";
 
@@ -198,12 +198,26 @@ export function bandFor(net: number): [number, number] {
   return [net * (1 - BAND_PCT), net * (1 + BAND_PCT)];
 }
 
-export function realizationFor(f: { rule_id: string | null; category: string | null }, rates?: Record<string, number> | null): { key: RealizationKey; rate: number; label: string } {
-  const key = realizationKeyFor(f.rule_id, f.category);
-  const r = rates?.[key];
-  const rate = typeof r === "number" && Number.isFinite(r) ? r : DEFAULT_REALIZATION_RATES[key];
-  return { key, rate, label: REALIZATION_LABELS[key] };
+/**
+ * How a finding's gross became its net: payment dollars count at 100%; charge
+ * dollars are split by payer class and each class collects its realization rate.
+ */
+export function realizationFor(f: { gross_by_payer?: GrossByPayer | null; gross_scope?: number | null; net_realizable?: number | null }, rates?: Record<string, number> | null): { rate: number | null; label: string; parts: string[] } {
+  const split = f.gross_by_payer;
+  const r = realizationRatesFrom(rates);
+  if (!split || !Object.values(split).some((v) => Number(v) > 0)) return { rate: null, label: "set when the engagement was run", parts: [] };
+  const gross = (Object.values(split) as number[]).reduce((s, v) => s + (Number(v) || 0), 0);
+  const net = netOfSplit(split, r);
+  const parts: string[] = [];
+  for (const k of PAYER_CLASSES) {
+    const v = Number(split[k]) || 0;
+    if (v > 0) parts.push(`${REALIZATION_LABELS[k]} ${Math.round((v / gross) * 100)}% of charges at ${Math.round(r[k] * 100)}%`);
+  }
+  if (Number(split.payment) > 0) parts.push(`${fmtMoney(Number(split.payment))} already in payment dollars, counted at 100%`);
+  const label = parts.length === 1 && Number(split.payment) > 0 ? "payment dollars, counted in full" : "blended by payer mix";
+  return { rate: gross > 0 ? net / gross : null, label, parts };
 }
+const fmtMoney = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
 
 // ── Report tabs grouped into sections (the Report filter) ──
 const SECTION_ORDER = [

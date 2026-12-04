@@ -102,7 +102,7 @@ export async function buildNarrativeDocx(m: DecideModel): Promise<Buffer> {
     ["Compliance exposure (cost of inaction)", usdFull(H.exposure), "", ""],
     ["Gross amount in scope behind the net (analysis scope)", usdFull(H.grossScope), "", ""],
   ], [46, 18, 18, 18], [1, 2, 3]));
-  children.push(p(`Every dollar figure is net realizable: the gross amount in scope multiplied by a conservative realization rate. The gross charges reviewed were ${usdFull(H.grossReviewed)}. ${H.findings.toLocaleString("en-US")} findings are included across ${H.departments} department${H.departments === 1 ? "" : "s"}; ${H.countOnly.toLocaleString("en-US")} of them need judgment and carry a count and a reason, not a dollar figure.`, { color: MUTED, size: 19 }));
+  children.push(p(`Every dollar figure is net realizable: the gross charges in scope, split by payer class, times the share of charges each payer class collects (planning assumptions, not client actuals). Amounts already measured in payment dollars count in full. The gross charges reviewed were ${usdFull(H.grossReviewed)}. ${H.findings.toLocaleString("en-US")} findings are included across ${H.departments} department${H.departments === 1 ? "" : "s"}; ${H.countOnly.toLocaleString("en-US")} of them need judgment and carry a count and a reason, not a dollar figure.`, { color: MUTED, size: 19 }));
 
   // 2. Waterfall
   children.push(h1("2. How the opportunity builds, by phase"));

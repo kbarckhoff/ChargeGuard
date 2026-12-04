@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { PageHead } from "@/components/layout/PageHead";
 import { BTN_P, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { Toast, postJson } from "@/components/engagement/common";
-import { DEPARTMENTS, REALIZATION_LABELS, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
+import { DEPARTMENTS, REALIZATION_LABELS, REALIZATION_NOTE, DEFAULT_REALIZATION_RATES, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
 import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
 
 const CONF_NOTE: Record<string, string> = {
@@ -75,11 +75,11 @@ export function ClientSettingsView(p: {
           </table>
         </Card>
         <div className="flex gap-4 items-start">
-          <Card className="flex-[1.3]" title="Realization rates" cap="Share of gross that counts as net, by finding type. Placeholders until the client confirms them; they appear on Start Here, where the client can change them.">
+          <Card className="flex-[1.3]" title="Realization by payer class" cap={`${REALIZATION_NOTE} They apply to findings measured in charges, split by each line's payer mix; findings already in payment dollars (lab below CLFS, fee-schedule and payer-allowed gaps, drugs below ASP) count in full. They appear on Start Here, where the client can change them, and apply on the next run.`}>
             <table className="w-full"><tbody>
               {(Object.keys(REALIZATION_LABELS) as RealizationKey[]).map((k) => (
                 <tr key={k}>
-                  <td className={TD}>{REALIZATION_LABELS[k]}</td>
+                  <td className={TD}>{REALIZATION_LABELS[k]}<div className="text-[11px] text-[#64748b]">Planning assumption{Math.abs((Number(rates[k]) || 0) / 100 - DEFAULT_REALIZATION_RATES[k]) > 0.0001 ? `, changed from ${Math.round(DEFAULT_REALIZATION_RATES[k] * 100)}%` : ""}</div></td>
                   <td className={`${TD} w-[120px]`}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} value={rates[k] ?? ""} onChange={(e) => setRates((s) => ({ ...s, [k]: e.target.value }))} /><span className="text-[#64748b]">%</span></div></td>
                 </tr>
               ))}

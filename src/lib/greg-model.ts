@@ -379,32 +379,131 @@ export function notValuedReason(ruleId?: string | null, category?: string | null
   return "No dollar figure can be proven from the files alone, so it is counted, not valued.";
 }
 
-// ── Net realizable ──────────────────────────────────────────
-export type RealizationKey =
-  | "auto_deny" | "modifier_hardcode" | "billing_unit" | "missing_charge"
-  | "below_fee_schedule" | "denial_root_cause" | "price_variance" | "underpayment_recovery";
+// ── Net realizable (Dec 2026: realization by payer class) ───
+// Realization = the share of gross CHARGES a payer class collects. Planning
+// assumptions from general experience, not client actuals; each client can
+// replace them (organizations.settings.realization_rates). They apply only to
+// findings measured in charge dollars (missing charges, price changes, billing
+// units, denials). Findings already measured in payment dollars (lab below
+// CLFS, fee-schedule and payer-allowed gaps, drug below ASP) count at 100%.
+export type PayerClass = "medicare" | "medicare_advantage" | "commercial" | "medicaid" | "self_pay";
+export type RealizationKey = PayerClass;
+export const PAYER_CLASSES: PayerClass[] = ["medicare", "medicare_advantage", "commercial", "medicaid", "self_pay"];
 
 export const REALIZATION_LABELS: Record<RealizationKey, string> = {
-  auto_deny: "Auto-deny fixes (retired codes, invalid codes)",
-  modifier_hardcode: "Modifier hardcodes",
-  billing_unit: "Billing unit corrections",
-  missing_charge: "Missing charges (companion rules)",
-  below_fee_schedule: "Below fee-schedule pricing",
-  denial_root_cause: "Denial root-cause fixes",
-  price_variance: "Price variance (pending contracts)",
-  underpayment_recovery: "Underpayment recovery (one-time)",
+  medicare: "Medicare",
+  medicare_advantage: "Medicare Advantage",
+  commercial: "Commercial",
+  medicaid: "Medicaid",
+  self_pay: "Self pay",
 };
 
 export const DEFAULT_REALIZATION_RATES: Record<RealizationKey, number> = {
-  auto_deny: 0.9,
-  modifier_hardcode: 0.85,
-  billing_unit: 0.75,
-  missing_charge: 0.6,
-  below_fee_schedule: 0.5,
-  denial_root_cause: 0.7,
-  price_variance: 0.35,
-  underpayment_recovery: 0.4,
+  medicare: 0.22,
+  medicare_advantage: 0.2,
+  commercial: 0.35,
+  medicaid: 0.15,
+  self_pay: 0.05,
 };
+
+export const REALIZATION_NOTE =
+  "Share of gross charges collected, by payer class. Planning assumptions from general experience, not client actuals. Replace them with the client's own figures once they are known.";
+
+/** A client's rates: their overrides (payer-class keys only) over the defaults. */
+export function realizationRatesFrom(raw: unknown): Record<RealizationKey, number> {
+  const out = { ...DEFAULT_REALIZATION_RATES };
+  if (raw && typeof raw === "object") {
+    for (const k of PAYER_CLASSES) {
+      const n = Number((raw as any)[k]);
+      if ((raw as any)[k] != null && Number.isFinite(n) && n >= 0 && n <= 1) out[k] = n;
+    }
+  }
+  return out;
+}
+/** Only the payer-class overrides (older finding-type keys are dropped). */
+export function realizationOverridesFrom(raw: unknown): Partial<Record<RealizationKey, number>> {
+  const out: Partial<Record<RealizationKey, number>> = {};
+  if (raw && typeof raw === "object") for (const k of PAYER_CLASSES) {
+    const v = (raw as any)[k]; const n = Number(v);
+    if (v != null && v !== "" && Number.isFinite(n) && n >= 0 && n <= 1) out[k] = n;
+  }
+  return out;
+}
+
+/** Payer class of a payer name or financial class ("Medicare Advantage", "BCBS", "Self Pay", "MCD"...). Null = unknown. */
+export function payerClassOf(v: unknown): PayerClass | null {
+  const s = String(v ?? "").toLowerCase().replace(/[^a-z0-9+ ]/g, " ").replace(/\s+/g, " ").trim();
+  if (!s) return null;
+  if (/medicare (advantage|adv|replacement|hmo|ppo)|\bmc ?adv|\bmapd?\b|\bpart c\b|advantage/.test(s)) return "medicare_advantage";
+  if (/medicaid|\bmcd\b|\bmcaid\b|chip\b|state plan/.test(s)) return "medicaid";
+  if (/medicare|\bmcr\b|\bmc\b/.test(s)) return "medicare";
+  if (/self ?pay|uninsured|private pay|\bsp\b|charity/.test(s)) return "self_pay";
+  if (/commercial|blue|bcbs|aetna|cigna|united|\buhc\b|humana|managed|hmo|ppo|tricare|champva|work(er)?s? ?comp|auto|liability|other|insurance/.test(s)) return "commercial";
+  return null;
+}
+
+/** Gross charge dollars by payer class (weights; need not sum to 1). */
+export type PayerMix = Partial<Record<PayerClass, number>>;
+/** A finding's gross split: charge dollars by payer class, plus payment-basis dollars (counted at 100%). */
+export type GrossByPayer = Partial<Record<PayerClass | "payment", number>>;
+
+/** Is a finding's dollar figure in charges (payer-class realization applies) or already in payment dollars? */
+export function grossBasisFor(ruleId?: string | null, category?: string | null): "charges" | "payment" {
+  const id = String(ruleId || "");
+  if (id === "15.ASP" || id === "L3.low" || id === "PVP.low" || id === "SIA" || id === "U") return "payment";
+  const rule = gregRuleFor(ruleId, category);
+  // #7 / #9 / #17 / CLFS: priced below a fee schedule or below what payers allowed.
+  // X1 to X4: level shifts valued at what the named payers paid per level (q19).
+  if (rule && ["#7", "#9", "#17", "CLFS", "X1", "X2", "X3", "X4"].includes(rule.ref)) return "payment";
+  return "charges";
+}
+
+/** Normalize a mix to shares (sum 1). Null when it carries no dollars. */
+export function mixShares(mix: PayerMix | null | undefined): PayerMix | null {
+  if (!mix) return null;
+  const tot = PAYER_CLASSES.reduce((s, k) => s + Math.max(0, Number(mix[k]) || 0), 0);
+  if (!(tot > 0)) return null;
+  const out: PayerMix = {};
+  for (const k of PAYER_CLASSES) { const v = Math.max(0, Number(mix[k]) || 0); if (v > 0) out[k] = v / tot; }
+  return out;
+}
+
+/** Split a finding's gross into payer classes (charges) or the payment bucket. */
+export function splitGross(gross: number, basis: "charges" | "payment", mix: PayerMix | null | undefined): GrossByPayer {
+  const g = Math.max(0, Number(gross) || 0);
+  if (basis === "payment") return { payment: g };
+  const sh = mixShares(mix) || { commercial: 1 };
+  const out: GrossByPayer = {};
+  for (const k of PAYER_CLASSES) if (sh[k]) out[k] = Math.round(g * (sh[k] as number) * 100) / 100;
+  return out;
+}
+
+/** Net = Σ charge dollars × payer-class rate + payment dollars. Never negative. */
+export function netOfSplit(split: GrossByPayer | null | undefined, rates?: Partial<Record<RealizationKey, number>> | null): number {
+  if (!split) return 0;
+  let n = Math.max(0, Number(split.payment) || 0);
+  for (const k of PAYER_CLASSES) {
+    const r = rates?.[k] ?? DEFAULT_REALIZATION_RATES[k];
+    n += Math.max(0, Number(split[k]) || 0) * (Number.isFinite(r) ? r : 0);
+  }
+  return Math.max(0, n);
+}
+
+/** Effective realization of a split (net / gross), for display. */
+export function blendedRateOf(split: GrossByPayer | null | undefined, rates?: Partial<Record<RealizationKey, number>> | null): number | null {
+  if (!split) return null;
+  const g = (Object.values(split) as number[]).reduce((s, v) => s + (Number(v) || 0), 0);
+  return g > 0 ? netOfSplit(split, rates) / g : null;
+}
+
+/** Add one split into another (action totals). */
+export function addSplit(into: GrossByPayer, s: GrossByPayer | null | undefined): GrossByPayer {
+  if (!s) return into;
+  for (const k of [...PAYER_CLASSES, "payment"] as (PayerClass | "payment")[]) {
+    const v = Number(s[k]) || 0; if (v) into[k] = (into[k] || 0) + v;
+  }
+  return into;
+}
 
 // ── Confidence and cadence (Dec 2026 answers, item 2) ──────
 // Confidence: High = the file data alone proves it (zero price, missing or
@@ -559,27 +658,6 @@ export function refsByDepartment(): Record<Department, string[]> {
   const out = Object.fromEntries(DEPARTMENTS.map((d) => [d, [] as string[]])) as Record<Department, string[]>;
   for (const g of Object.values(GREG_RULES)) out[FAMILY_DEPT[g.family]].push(g.ref);
   return out;
-}
-
-/** Which realization rate applies to a finding. */
-export function realizationKeyFor(ruleId?: string | null, category?: string | null): RealizationKey {
-  const rule = gregRuleFor(ruleId, category);
-  if (!rule) return "price_variance";
-  if (rule.ref === "#20" || rule.ref === "HY-2") return "auto_deny";
-  if (rule.ref === "#1" || rule.ref === "#1 QW" || rule.ref === "#47") return "modifier_hardcode";
-  if (rule.ref === "#12") return "billing_unit";
-  if (rule.ref === "#37") return "denial_root_cause";
-  if (rule.ref === "#7" || rule.ref === "#9" || rule.ref === "#17" || rule.ref === "CLFS") return "below_fee_schedule";
-  if (rule.cat === "Charge capture") return "missing_charge";
-  if (rule.cat === "Denials") return "denial_root_cause";
-  return "price_variance";
-}
-
-/** Net = gross × realization rate (client override wins). Never negative. */
-export function netFor(gross: number | null | undefined, rateKey: RealizationKey, rates?: Partial<Record<RealizationKey, number>> | null): number {
-  const g = Number(gross) || 0;
-  const r = rates?.[rateKey] ?? DEFAULT_REALIZATION_RATES[rateKey];
-  return Math.max(0, g * (Number.isFinite(r) ? r : 0));
 }
 
 /** Confidence-weighted net, used to rank the action list. */

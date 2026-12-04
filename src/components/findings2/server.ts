@@ -69,7 +69,8 @@ const P2_COL = ", part2_redacted";
  */
 export async function selectFindingsPart2Safe(db: any, cols: string, where: (q: any) => any): Promise<{ data: any[]; error: any }> {
   // value_note / secondary_dept: supabase-greg-answers-migration.sql (dropped from the select until it runs).
-  let r = await where(db.from("findings").select(cols + P2_COL + ", source_lines, value_note, secondary_dept"));
+  let r = await where(db.from("findings").select(cols + P2_COL + ", source_lines, value_note, secondary_dept, gross_by_payer"));
+  if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols + P2_COL + ", source_lines, value_note, secondary_dept"));
   if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols + P2_COL + ", source_lines"));
   if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols + ", source_lines"));
   if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols));

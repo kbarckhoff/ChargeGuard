@@ -94,7 +94,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
           <dl className="f2kv">
             <dt>Net realizable</dt><dd className="tabular-nums"><b>{fmt$(net)} {f.cadence === "one_time" ? "one time" : "per year"}</b> · {normConfidence(f.confidence).toLowerCase()} confidence</dd>
             <dt>Band</dt><dd className="tabular-nums">{fmt$(lo)} to {fmt$(hi)} <Info text="Placeholder band: plus or minus 25% of net realizable." /></dd>
-            <dt>Realization rate</dt><dd>{Math.round(rz.rate * 100)}% · {rz.label.toLowerCase()} <Info text="Set per finding type in Client settings." /></dd>
+            <dt>Realization</dt><dd>{rz.rate != null ? `${Math.round(rz.rate * 100)}% · ` : ""}{rz.label}{rz.parts.length ? <Info text={`${rz.parts.join("; ")}. Payer-class rates are planning assumptions set in Client settings and apply on the next run.`} /> : null}</dd>
             <dt>Analysis scope</dt><dd className="tabular-nums">{f.gross_scope != null ? <>{fmt$(f.gross_scope)} gross <span className="text-[11px] text-[#64748B]">(not revenue)</span></> : "Not computed"}</dd>
           </dl>
         </div>

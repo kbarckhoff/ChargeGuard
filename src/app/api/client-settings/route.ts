@@ -10,7 +10,7 @@ export const runtime = "nodejs";
 // POST /api/client-settings { routing, realization_rates, confidence_weights }
 // Per-client settings for the active client, in organizations.settings:
 //   routing             { [RuleFamily]: Department }  (only overrides are kept)
-//   realization_rates   { [RealizationKey]: 0..1 }
+//   realization_rates   { medicare, medicare_advantage, commercial, medicaid, self_pay: 0..1 } (share of charges collected)
 //   confidence_weights  { High, Medium, Low: 0..1 } (an older Expected key is read as Medium)
 // They apply on the next run (routing, rates) and immediately on Summary (weights).
 // Only platform owners and Super Users (Admin role, src/lib/roles.ts) may save;

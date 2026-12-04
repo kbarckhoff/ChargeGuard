@@ -5,6 +5,7 @@
 import { readRuleSourcesForOrg } from "./rule-library";
 import { resolveActiveOrg } from "./active-org";
 import { part2SafeAll } from "./part2";
+import { realizationOverridesFrom, type RealizationKey } from "./greg-model";
 import { DEPARTMENTS, isMissingColumnError, normWeights, codingMethodFor, gregRefFor, SECONDARY_HIM, isNotValued, notValuedReason, type Confidence } from "./greg-model";
 import { QUESTION_BY_ID } from "./setup-questions";
 import { buildOpportunity, actionTextFor, type ActionOverride, type NotValuedRow, type OppFinding, type Opportunity } from "./opportunity";
@@ -52,7 +53,8 @@ export async function engagementFor(admin: any, userId: string, auditId: string 
 export async function loadFindings(admin: any, auditId: string): Promise<{ rows: WbFinding[]; migrationMissing: boolean }> {
   const rows: WbFinding[] = [];
   // part2_redacted (wave3 migration) and value_note / secondary_dept (greg-answers migration): read them when the columns exist.
-  const tries = [`${FINDING_COLS}, part2_redacted, ${GREG_ANSWERS_COLS}`, `${FINDING_COLS}, part2_redacted`, FINDING_COLS];
+  // gross_by_payer: supabase-payer-realization-migration.sql (realization by payer class).
+  const tries = [`${FINDING_COLS}, part2_redacted, ${GREG_ANSWERS_COLS}, gross_by_payer`, `${FINDING_COLS}, part2_redacted, ${GREG_ANSWERS_COLS}`, `${FINDING_COLS}, part2_redacted`, FINDING_COLS];
   let ti = 0;
   let cols = tries[0];
   for (let off = 0; off < 200_000; off += 1000) {
@@ -85,10 +87,10 @@ export function phaseOverridesFrom(audit: any): Record<string, number> {
   return out;
 }
 
-/** The client's realization rates (organizations.settings.realization_rates), or null for the defaults. */
-export function ratesFrom(settings: Record<string, any>): Record<string, number> | null {
-  const r = settings?.realization_rates;
-  return r && typeof r === "object" ? r : null;
+/** The client's realization rate overrides by payer class (organizations.settings.realization_rates), or null for the defaults. */
+export function ratesFrom(settings: Record<string, any>): Partial<Record<RealizationKey, number>> | null {
+  const r = realizationOverridesFrom(settings?.realization_rates);
+  return Object.keys(r).length ? r : null;
 }
 
 export function overridesFrom(audit: any): Record<string, ActionOverride> {

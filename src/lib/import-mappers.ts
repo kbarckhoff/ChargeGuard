@@ -39,6 +39,8 @@ const txt = (v: any) => String(v ?? "").trim() || null;
 export interface RuRecord {
   charge_code: string | null; hcpcs: string | null; modifier: string | null; department: string | null;
   units: number | null; gross: number | null; visits: number | null; medicare: number | null; mc_adv: number | null; mc_ma: number | null;
+  /** One row per payer layout: Payer and Financial Class on each row (only set when the file has them). */
+  payer_name?: string | null; financial_class?: string | null;
 }
 /** Revenue & Usage row (charge_usage). Rows with no charge code are dropped by the caller. */
 export function mapRuRow(r: Record<string, any>): RuRecord {
@@ -53,6 +55,12 @@ export function mapRuRow(r: Record<string, any>): RuRecord {
     medicare: num(pick(r, "medicare$", "medicare")),
     mc_adv: num(pick(r, "mcadv", "advantage")),
     mc_ma: num(pick(r, "mc+matotal", "mcmatotal", "mc+ma", "mcma")),
+    // Only present when the file has the columns, so older databases without them still accept the rows.
+    ...(() => {
+      const fc = txt(pick(r, "financialclass", "finclass", "fincls", "payerclass", "payorclass"));
+      const pn = txt(pick(r, "payername", "payorname", "payer", "payor", "insurance", "healthplan"));
+      return { ...(fc ? { financial_class: fc } : {}), ...(pn && pn !== fc ? { payer_name: pn } : {}) };
+    })(),
   };
 }
 

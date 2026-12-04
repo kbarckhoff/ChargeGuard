@@ -34,6 +34,8 @@
 // Server only. Migration: supabase-scan-infra-migration.sql (needs
 // supabase-greg-model-migration.sql first).
 
+import { aggregateUsage, payerMixLookup } from "./payer-mix";
+import { realizationOverridesFrom } from "./greg-model";
 import { randomUUID } from "crypto";
 import { loadReferenceFromDb } from "./cms-reference";
 import { loadRelevantPtp } from "./ncci";
@@ -97,9 +99,10 @@ const STAGE_WEIGHT: Record<string, number> = { load: 30, cdm_rules: 15, claims_r
 // `opt` columns come from later migrations; when they are not there yet the table is read without them.
 //   charge_items.coding_method   supabase-greg-answers-migration.sql (Soft-coded / Hard-coded from the workbooks)
 //   charge_usage.medicare, ...   supabase-ru-migration.sql (Medicare share for lab below CLFS, L3.low)
+//   charge_usage.payer_name, financial_class   supabase-payer-realization-migration.sql (R&U one row per payer)
 export const SOURCES: { table: InputTable; cols: string; required?: boolean; opt?: string }[] = [
   { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true, opt: "coding_method" },
-  { table: "charge_usage", cols: "id, charge_code, units, gross, modifier", opt: "medicare, mc_adv, mc_ma" },
+  { table: "charge_usage", cols: "id, charge_code, units, gross, modifier", opt: "medicare, mc_adv, mc_ma | payer_name, financial_class" },
   { table: "charge_formulary", cols: "id, charge_code, status, ndc, drug_name, pkg_amt, pkg_unit" },
   { table: "claim_lines", cols: "id, claim_id, rev_code, hcpcs, mod1, mod2, mod3, mod4, units, line_charge, service_date, dx_primary" },
   // service_date and place_of_service feed the date- and setting-based rules (CC-9 room and board,
@@ -395,8 +398,12 @@ async function stageLoad(ctx: StepCtx): Promise<StageOut> {
   };
   while (t < srcs.length) {
     const s = srcs[t];
-    let { data, error } = await readPage(db, s.table, s.opt ? `${s.cols}, ${s.opt}` : s.cols, job.audit_id, last, cfg.pageRows);
-    if (error && s.opt && isMissingColumnError(error)) ({ data, error } = await readPage(db, s.table, s.cols, job.audit_id, last, cfg.pageRows));
+    // opt tiers ("a, b | c"): read with every tier, then drop the newest tier while a column is missing.
+    const tiers = s.opt ? s.opt.split("|").map((x) => x.trim()).filter(Boolean) : [];
+    let { data, error } = await readPage(db, s.table, [s.cols, ...tiers].join(", "), job.audit_id, last, cfg.pageRows);
+    for (let k = tiers.length - 1; k >= 0 && error && isMissingColumnError(error); k--) {
+      ({ data, error } = await readPage(db, s.table, [s.cols, ...tiers.slice(0, k)].join(", "), job.audit_id, last, cfg.pageRows));
+    }
     if (error) {
       if (s.required) throw new Error(`could not read ${s.table} (${error.message})`);
       // An optional side file whose table is not there yet counts as not loaded.
@@ -427,7 +434,8 @@ async function stagedInputs(ctx: StepCtx, tables: InputTable[]): Promise<EngineI
   const byCode = (rows: any[]) => { const m = new Map<string, any>(); for (const r of rows) if (r.charge_code) m.set(String(r.charge_code), r); return m; };
   return {
     items: await get("charge_items"),
-    usageByCode: byCode(await get("charge_usage")),
+    // One row per charge code with its gross by payer class (R&U one row per code, or one row per code per payer).
+    usageByCode: aggregateUsage(await get("charge_usage")),
     formularyByCode: byCode(await get("charge_formulary")),
     claimLines: await get("claim_lines"),
     claimsExtract: await get("claims_extract"),
@@ -585,7 +593,7 @@ export function engineOptionsFrom(state: EngagementState) {
     reviewDate: rd && !isNaN(rd.getTime()) ? rd : new Date(state.captured_at),
     lowVolumeThreshold: state.audit.low_volume_threshold ?? undefined,
     routing: state.routing.overrides as any,
-    rates: state.realization_rates.overrides as any,
+    rates: realizationOverridesFrom(state.realization_rates.overrides) as any,
     validatedFor,
     authorityFor,
     ruleMeta,
@@ -613,7 +621,7 @@ export function findingRow(f: EngineFinding, ctx: { jobId: string; auditId: stri
     created_by: ctx.userId,
     rule_id: f.rule_id, charge_code: f.charge_code, report_tab: f.report_tab, owner_dept: f.owner_dept, level: f.level,
     client_status: f.client_status, exclude_reason: f.exclude_reason, exclude_note: f.exclude_note,
-    gross_scope: f.gross_scope, net_realizable: f.net_realizable, confidence: f.confidence, cadence: f.cadence,
+    gross_scope: f.gross_scope, net_realizable: f.net_realizable, gross_by_payer: f.gross_by_payer ?? null, confidence: f.confidence, cadence: f.cadence,
     line_tied: f.line_tied, basis: f.basis, client_issue: f.client_issue, client_change: f.client_change,
     question: f.question ?? null, question_level: f.question_level ?? null, suggested_answerer: f.suggested_answerer ?? null,
     answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
@@ -625,7 +633,7 @@ export function findingRow(f: EngineFinding, ctx: { jobId: string; auditId: stri
 }
 
 /** findings columns added by supabase-greg-answers-migration.sql (optional on write). */
-export const GREG_ANSWERS_FINDING_COLS = ["value_note", "secondary_dept"] as const;
+export const GREG_ANSWERS_FINDING_COLS = ["value_note", "secondary_dept", "gross_by_payer"] as const;
 
 /**
  * CC-10 baseline from the client's earlier engagements (audits.metadata.follow_on_counts),
@@ -675,7 +683,8 @@ export async function priorLevelsFor(db: any, auditId: string, orgId: string): P
 
 async function stageFields(ctx: StepCtx): Promise<StageOut> {
   const { db, job, cfg, state } = ctx;
-  const inputs = await stagedInputs(ctx, ["charge_items"]);
+  const inputs = await stagedInputs(ctx, ["charge_items", "charge_usage", "claims_extract"]);
+  const payerMixFor = payerMixLookup(inputs.usageByCode, inputs.claimsExtract);
   const results: ScanResult[] = await readChunks(db, job.id, "res");
   const prevRows = await readPrevious(ctx);
   const priorExclusionFor = await priorExclusions(ctx);
@@ -687,7 +696,7 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
     if (!error) glDepartments = (data as any[]) || [];
   } catch { /* table not there: default routing */ }
   const followOnBaseline = await followOnBaselineFor(db, job.audit_id, job.org_id);
-  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments, followOnBaseline });
+  const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), payerMixFor, priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments, followOnBaseline });
 
   // Legacy department ids (owner_department_id) are still filled for the older pages.
   let deptFor: (category: string, chargeItemId: string | null) => string | null = () => null;

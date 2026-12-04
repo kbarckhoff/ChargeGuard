@@ -18,7 +18,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { ExcelJS, readWorkbook } from "@/lib/sheet";
 import { runEngine, type EngineFinding } from "@/lib/scan-engine";
-import { DEPARTMENTS, isClaimsRule, NOT_TIED, type Tier } from "@/lib/greg-model";
+import { DEPARTMENTS, isClaimsRule, NOT_TIED, DEFAULT_REALIZATION_RATES, payerClassOf, grossBasisFor, splitGross, netOfSplit, type Tier } from "@/lib/greg-model";
+import { aggregateUsage, payerMixLookup } from "@/lib/payer-mix";
+import { mapRuRow } from "@/lib/import-mappers";
 import {
   isActionableRule, isNotValued, ruleDefaultsFor, ruleMetaFor, normConfidence, normWeights, DEFAULT_CONFIDENCE_WEIGHTS, GREG_RULES, RULE_DEFAULTS,
   refsByDepartment, codingMethodFor, secondaryOwnerFor, isRuleValidated, gregRefFor as refOf, engineRuleRunsInTier,
@@ -253,7 +255,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     owner_dept: f.owner_dept, level: f.level, net_realizable: f.net_realizable, gross_scope: f.gross_scope, financial_impact: f.result.financial_impact ?? null,
     confidence: f.confidence, cadence: f.cadence, client_status: f.client_status, line_tied: f.line_tied, charge_item_id: f.charge_item_id,
     question: null, question_level: null, suggested_answerer: null, answer: null, hospital_note: null,
-    charge_code: f.charge_code, basis: f.basis, value_note: f.value_note, secondary_dept: f.secondary_dept,
+    charge_code: f.charge_code, basis: f.basis, value_note: f.value_note, secondary_dept: f.secondary_dept, gross_by_payer: f.gross_by_payer,
   });
   const rows = base.findings.map(toOpp);
   {
@@ -280,6 +282,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("low <= net <= high (recurring)", o.lowRecurring <= o.netRecurring + 1e-9 && o.netRecurring <= o.highRecurring + 1e-9);
     check("by-department rows are the 8 departments only", o.byDept.every((d) => (DEPARTMENTS as readonly string[]).includes(d.dept)));
     check("net recurring headline matches expected.json", Math.abs(o.netRecurring - EXP.opportunity.net_recurring) < 0.01, o.netRecurring);
+    if (process.env.SHOW_ACTIONS) for (const a of o.actions.filter((x) => x.net > 0)) console.log("   ", a.key, a.net.toFixed(2), JSON.stringify(a.grossByPayer));
     rows.splice(rows.length - 3, 3);
   }
 
@@ -749,6 +752,48 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("8: validation check: engine id or its register ref validated", isRuleValidated("12", st) && isRuleValidated("CC.drug_no_admin", st) && !isRuleValidated("CC2.or_no_anesthesia", st) && !isRuleValidated("6.5", st) && isRuleValidated("12", { "#20": { status: "validated" } } as any));
     const lv = libraryLookups({ rule_validation: [{ rule_id: "#20", status: "validated", source: "CMS HCPCS", version_checked: null }] } as any);
     check("8: the scan's validation uses the same rule (validated #20 covers engine rule 12)", lv.validatedFor!("12") === true && lv.validatedFor!("6.5") === false);
+  }
+
+  // ── (9) Realization by payer class (Dec 3 answers) ──
+  console.log("\n(9) Realization by payer class");
+  {
+    const o9 = buildOpportunity(rows);
+    check("9: planning assumptions: Medicare 22%, MA 20%, commercial 35%, Medicaid 15%, self pay 5%",
+      DEFAULT_REALIZATION_RATES.medicare === 0.22 && DEFAULT_REALIZATION_RATES.medicare_advantage === 0.2 && DEFAULT_REALIZATION_RATES.commercial === 0.35 && DEFAULT_REALIZATION_RATES.medicaid === 0.15 && DEFAULT_REALIZATION_RATES.self_pay === 0.05);
+    check("9: payer names and financial classes map to the five classes",
+      payerClassOf("Medicare Advantage") === "medicare_advantage" && payerClassOf("Humana Medicare HMO") === "medicare_advantage" && payerClassOf("MEDICARE PART B") === "medicare"
+      && payerClassOf("BCBS PPO") === "commercial" && payerClassOf("Medicaid") === "medicaid" && payerClassOf("Self Pay") === "self_pay" && payerClassOf("") === null);
+    check("9: payment-dollar findings count in full; charge findings use the payer mix",
+      grossBasisFor("L3.low") === "payment" && grossBasisFor("PVP.low") === "payment" && grossBasisFor("15.ASP") === "payment" && grossBasisFor("SIA") === "payment"
+      && grossBasisFor("2b") === "charges" && grossBasisFor("DEN.97") === "charges" && grossBasisFor("CC.drug_no_admin") === "charges");
+    const mix = { medicare: 600, medicare_advantage: 200, commercial: 150, medicaid: 50 };
+    const sp = splitGross(1000, "charges", mix);
+    check("9: a $1,000 charge finding splits by the line's payer mix", sp.medicare === 600 && sp.medicare_advantage === 200 && sp.commercial === 150 && sp.medicaid === 50);
+    check("9: net = 600x22% + 200x20% + 150x35% + 50x15% = $232", Math.abs(netOfSplit(sp) - 232) < 0.001, netOfSplit(sp));
+    check("9: a client rate changes the net (Medicare 30%: $280)", Math.abs(netOfSplit(sp, { medicare: 0.3 }) - 280) < 0.001);
+    check("9: payment dollars are not discounted", netOfSplit(splitGross(1000, "payment", mix)) === 1000);
+    // R&U one row per code (Medicare $ / MC Adv $ columns) vs one row per code per payer: same Medicare dollars, known classes.
+    const cols = aggregateUsage([{ id: "a", charge_code: "C1", units: 10, gross: 1000, medicare: 600, mc_adv: 200, mc_ma: 800 }]).get("C1")!;
+    const byRow = aggregateUsage([
+      { id: "b1", charge_code: "C1", units: 6, gross: 600, financial_class: "Medicare" },
+      { id: "b2", charge_code: "C1", units: 2, gross: 200, financial_class: "Medicare Advantage" },
+      { id: "b3", charge_code: "C1", units: 1.5, gross: 150, payer_name: "Aetna" },
+      { id: "b4", charge_code: "C1", units: 0.5, gross: 50, financial_class: "Medicaid" },
+    ]).get("C1")!;
+    check("9: R&U by payer row folds to one row per code (units, gross, Medicare $, MC Adv $ summed)",
+      byRow.units === 10 && byRow.gross === 1000 && byRow.medicare === 600 && byRow.mc_adv === 200 && byRow.mc_ma === 800, byRow);
+    check("9: the Medicare share for lab below CLFS is the same from either layout", cols.medicare === byRow.medicare && cols.mc_adv === byRow.mc_adv);
+    check("9: by payer row, every class is known (no 'other')", byRow.by_payer_row && !byRow.payer_mix.other && byRow.payer_mix.commercial === 150 && byRow.payer_mix.medicaid === 50);
+    const look = payerMixLookup(new Map([["C1", cols]]), [{ payer: "Medicaid", billed_amount: 300 }, { payer: "BCBS", billed_amount: 700 }, { payer: "Medicare", billed_amount: 5000 }]);
+    const m1 = look("C1")!;
+    check("9: by-code columns layout: the rest of the line is split by the claims extract's non-Medicare mix",
+      m1.medicare === 600 && m1.medicare_advantage === 200 && Math.abs((m1.commercial || 0) - 140) < 1e-9 && Math.abs((m1.medicaid || 0) - 60) < 1e-9, m1);
+    check("9: a code with no R&U row uses the client-wide mix", JSON.stringify(look("NOPE")) === JSON.stringify(m1));
+    check("9: R&U import reads Payer and Financial Class only when the file has them",
+      !("financial_class" in mapRuRow({ "Charge Code": "1", Gross: "5" })) && mapRuRow({ "Charge Code": "1", "Financial Class": "Medicaid", "Payer Name": "Molina" }).financial_class === "Medicaid"
+      && mapRuRow({ "Charge Code": "1", "Financial Class": "Medicaid", "Payer Name": "Molina" }).payer_name === "Molina");
+    check("9: golden run: every valued action's net equals its split at the planning rates",
+      o9.actions.filter((a) => a.net > 0 && a.key !== "10|one_time").every((a) => Math.abs(netOfSplit(a.grossByPayer) - a.net) < 0.05));
   }
 
   console.log("\nScenario matrix:");

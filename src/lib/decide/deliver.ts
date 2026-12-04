@@ -7,6 +7,7 @@
 // downloaded later. "Mark as sent" stamps sent_at on the latest stored copy.
 // If the migration hasn't run, storing is skipped and the download still works.
 
+import { realizationOverridesFrom } from "../greg-model";
 import { createHash } from "crypto";
 import { DEPARTMENTS, engagementTitle, isMissingColumnError, periodLabel } from "../greg-model";
 import { QUESTION_BY_ID } from "../setup-questions";
@@ -95,7 +96,7 @@ export async function decideModelFor(admin: any, ctx: EngagementCtx): Promise<{ 
     clientName: meta.clientName, engagement: meta.engagement || "", preparedOn: meta.preparedOn || todayIso(), dataPeriod: meta.dataPeriod || "Not set",
     opp, grossReviewed: gross,
     openItems: openItemsFor(ctx.audit).map((o) => ({ question_id: o.question_id, owner: o.owner, askedIn: o.askedIn })),
-    realizationRates: ctx.settings?.realization_rates || null,
+    realizationRates: realizationOverridesFrom(ctx.settings?.realization_rates),
     confidenceWeights: ctx.settings?.confidence_weights || null,
     references: ctx.audit.metadata?.last_run?.references || null,
   });

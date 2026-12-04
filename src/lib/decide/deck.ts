@@ -69,7 +69,7 @@ export async function buildDeckPptx(m: DecideModel): Promise<Buffer> {
     kpi(pptx, s, 8.9, 1.4, "Compliance exposure", usd(H.exposure), "Cost of inaction, not revenue");
     s.addText([
       { text: "Net realizable, not gross. ", options: { bold: true } },
-      { text: `Each figure is the gross amount in scope (${usd(H.grossScope)}) multiplied by a conservative realization rate. Recurring and one-time amounts are never added together. ${H.findings.toLocaleString("en-US")} findings across ${H.departments} department${H.departments === 1 ? "" : "s"}; ${H.countOnly.toLocaleString("en-US")} need judgment and carry a count, not dollars. Gross charges reviewed: ${usd(H.grossReviewed)}.` },
+      { text: `Each figure is the gross amount in scope (${usd(H.grossScope)}) split by payer class and multiplied by the share of charges each payer class collects. Recurring and one-time amounts are never added together. ${H.findings.toLocaleString("en-US")} findings across ${H.departments} department${H.departments === 1 ? "" : "s"}; ${H.countOnly.toLocaleString("en-US")} need judgment and carry a count, not dollars. Gross charges reviewed: ${usd(H.grossReviewed)}.` },
     ], { x: 0.5, y: 3.7, w: 12.3, h: 1.2, fontFace: FONT, fontSize: 13, color: INK, valign: "top" });
   }
 
@@ -141,7 +141,7 @@ export async function buildDeckPptx(m: DecideModel): Promise<Buffer> {
   {
     const s = frame(pptx, "Assumptions", m, n++);
     s.addText(m.assumptions.placeholderNote, { x: 0.5, y: 1.1, w: 12.3, h: 0.7, fontFace: FONT, fontSize: 12, bold: true, color: INK });
-    tbl(s, ["Kind of fix", "Realization rate"], m.assumptions.rates.map((r) => [r.label, pct(r.rate) + (r.custom ? " (client)" : "")]), [4.6, 1.5], [1], 1.9, 10);
+    tbl(s, ["Payer class", "Share of charges collected"], m.assumptions.rates.map((r) => [r.label, pct(r.rate) + (r.custom ? " (client)" : "")]), [4.6, 1.5], [1], 1.9, 10);
     tbl(s, ["Confidence", "Weight", "Low", "High"], m.assumptions.weights.map((w) => { const b = m.assumptions.bands.find((x) => x.label === w.label); return [w.label, String(w.weight), b ? pct(b.low) : "", b ? pct(b.high) : ""]; }), [1.5, 1, 1, 1], [1, 2, 3], 1.9, 10, 7.0);
     s.addText(m.assumptions.phases.map((p) => ({ text: `${p.label}. ${p.desc}.`, options: { bullet: true, breakLine: true } })), { x: 7.0, y: 3.6, w: 5.8, h: 2.8, fontFace: FONT, fontSize: 11, color: INK, valign: "top" });
   }

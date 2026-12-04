@@ -30,7 +30,7 @@
 // text cell we write goes through clientSafe(), and the violations list re-scans
 // what we wrote; the build route refuses to hand out a file that fails it.
 
-import { clientSafeText, DEPARTMENTS, CODING_METHODS, NOT_VALUED, REALIZATION_LABELS, DEFAULT_REALIZATION_RATES, type RealizationKey } from "./greg-model";
+import { clientSafeText, DEPARTMENTS, CODING_METHODS, NOT_VALUED, REALIZATION_LABELS, DEFAULT_REALIZATION_RATES, REALIZATION_NOTE, PAYER_CLASSES, netOfSplit, type RealizationKey } from "./greg-model";
 import { carryKey } from "./finding-carry";
 import { money, PHASES, type NotValuedRow, type OppAction } from "./opportunity";
 import { ExcelJS, applyProps, readWorkbook, toBytes, type CellValue } from "./sheet";
@@ -274,14 +274,16 @@ const startText = (a: OppAction) => clientSafe(a.text);
 const PCT_FMT = "0%";
 
 /**
- * Start Here: headline, ranked actions, and the realization-rate assumptions.
- * The rates are placeholders the client can change: each action's net is a
- * formula (gross behind it x its rate cell), and the headline sums those cells,
- * so a changed rate flows through. Count-only actions carry no dollars.
+ * Start Here: headline, ranked actions, and the realization assumptions by payer
+ * class. The rates are planning assumptions the client can change: each action's
+ * net is a formula (its charges by payer class x each class's rate cell, plus
+ * payment dollars at 100%), and the headline sums those cells, so a changed rate
+ * flows through. Count-only actions carry no dollars.
  */
 function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], intro: string, linkTo: Map<string, string>, rates?: Partial<Record<RealizationKey, number>> | null) {
   const ws = wb.addWorksheet("Start Here", { properties: { tabColor: { argb: NAVY } } });
-  setWidths(ws, [12, 70, 28, 12, 18, 16, 13, 14], [7]);
+  // Columns H to M: the gross behind each net, by payer class (charges) and payment dollars.
+  setWidths(ws, [12, 70, 28, 12, 18, 16, 13, 14, 14, 14, 14, 14, 14]);
   let r = titleBlock(ws, "Start Here", meta, START_HEADERS.length);
   const rec = actions.filter((a) => a.cadence !== "one_time"), one = actions.filter((a) => a.cadence === "one_time");
   const sum = (xs: OppAction[], k: "net" | "low" | "high") => xs.reduce((s, a) => s + a[k], 0);
@@ -302,31 +304,41 @@ function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], 
   r++;
   const hdr = r;
   headerRow(ws, hdr, START_HEADERS);
-  const g = ws.getCell(hdr, 8); g.value = "Gross behind net"; g.font = { bold: true, size: 10, color: { argb: NAVY } };
+  const grossCols: (RealizationKey | "payment")[] = [...PAYER_CLASSES, "payment"];
+  grossCols.forEach((k, j) => {
+    const g = ws.getCell(hdr, 8 + j);
+    g.value = k === "payment" ? "Payment $ (100%)" : `${REALIZATION_LABELS[k]} charges`;
+    g.font = { bold: true, size: 10, color: { argb: NAVY } }; g.alignment = { wrapText: true, vertical: "middle" };
+  });
   r++;
   const first = r;
-  const used: RealizationKey[] = [];
-  for (const a of actions) if (a.net > 0 && a.gross > 0 && a.rateKey && !used.includes(a.rateKey)) used.push(a.rateKey);
-  // Assumptions block sits under the table: action rows + one blank row + label + note + header.
+  // Assumptions block sits under the table: action rows + one blank row + label + note + header, then one row per payer class.
   const last = first + Math.max(actions.length, 1) - 1;
   const asmStart = last + 2;
-  const rateRow = new Map<RealizationKey, number>(used.map((k, i) => [k, asmStart + 3 + i]));
+  const rateRow = new Map<RealizationKey, number>(PAYER_CLASSES.map((k, i) => [k, asmStart + 3 + i]));
   const rateOf = (k: RealizationKey) => rates?.[k] ?? DEFAULT_REALIZATION_RATES[k];
+  const col = (j: number) => String.fromCharCode(72 + j); // H, I, J, ...
   const shown = { Recurring: 0, "One-time": 0 } as Record<string, number>;
   actions.forEach((a, i) => {
     const row = ws.getRow(r);
     const tab = linkTo.get(a.owner);
-    const rr = a.net > 0 && a.gross > 0 ? rateRow.get(a.rateKey) : undefined;
-    // Cached result = what Excel computes from the cells (gross x rate); the workbook recalculates on open.
-    const val = a.net > 0 ? (rr ? Math.round(a.gross * rateOf(a.rateKey)) : Math.round(a.net)) : 0;
+    const split = a.grossByPayer || {};
+    const hasSplit = a.net > 0 && Object.values(split).some((v) => Number(v) > 0);
+    // Net = each payer class's charges x its rate, plus payment dollars at 100%. Cached result = what Excel computes.
+    const val = a.net > 0 ? (hasSplit ? Math.round(netOfSplit(split, rates)) : Math.round(a.net)) : 0;
     shown[a.cadence === "one_time" ? "One-time" : "Recurring"] += val;
+    const terms = PAYER_CLASSES.map((k, j) => `${col(j)}${r}*$E$${rateRow.get(k)}`);
     const netCell: CellValue = a.net > 0
-      ? (rr ? ({ formula: `ROUND(H${r}*E${rr},0)`, result: val } as any) : val)
+      ? (hasSplit ? ({ formula: `ROUND(${terms.join("+")}+${col(PAYER_CLASSES.length)}${r},0)`, result: val } as any) : val)
       : null;
     const vals: CellValue[] = [i + 1, startText(a), a.owner, `Phase ${a.phase}`, netCell, a.cadence === "one_time" ? "One-time" : "Recurring", a.confidence];
     vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { money: j === 4, band: i % 2 === 1 }); });
     if (a.net <= 0) { const c = row.getCell(5); c.value = NOT_VALUED; c.font = { size: 10, color: { argb: MUTED } }; }
-    const gc = row.getCell(8); gc.value = rr ? Math.round(a.gross * 100) / 100 : null; gc.numFmt = MONEY_FMT;
+    grossCols.forEach((k, j) => {
+      const gc = row.getCell(8 + j);
+      const v = hasSplit ? Math.round((Number(split[k]) || 0) * 100) / 100 : null;
+      gc.value = v ? v : null; gc.numFmt = MONEY_FMT; gc.font = { size: 10, color: { argb: MUTED } };
+    });
     if (tab) {
       const c = row.getCell(3);
       c.value = { formula: `HYPERLINK("#'${tab.replace(/'/g, "''")}'!A1","${a.owner.replace(/"/g, '""')}")`, result: a.owner } as any;
@@ -342,19 +354,18 @@ function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], 
       : 0;
     b.numFmt = MONEY_FMT; b.font = { bold: true, size: 11, color: { argb: NAVY } };
   }
-  // Assumptions you can change.
+  // Assumptions you can change: realization by payer class.
   r = asmStart;
   sectionLabel(ws, r, "Assumptions you can change"); r++;
-  note(ws, r, "Realization rates turn the gross dollars behind each action into the net figure. They are placeholder rates until your team confirms them. Change a rate in a shaded cell and the net column and the totals above update. Findings marked Not valued are counted, never added to the totals.", START_HEADERS.length, 44); r++;
+  note(ws, r, `Realization rates: ${REALIZATION_NOTE} Each action's charge dollars are split by the payer mix of its lines (columns H to L) and each payer class collects its rate. Dollars already measured in payment (lab below the Medicare fee, fee-schedule and payer-allowed gaps, drugs below ASP) count in full (column M). Change a rate in a shaded cell and the net column and the totals above update. Findings marked Not valued are counted, never added to the totals.`, START_HEADERS.length, 70); r++;
   const ah = ws.getRow(r);
-  [["Finding type", 2], ["Realization rate", 5]].forEach(([t, c]) => { const x = ah.getCell(c as number); x.value = t as string; x.font = { bold: true, color: { argb: NAVY }, size: 10 }; x.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEAD_FILL } }; x.border = BORDER; });
+  [["Payer class", 2], ["Share of charges collected", 5]].forEach(([t, c]) => { const x = ah.getCell(c as number); x.value = t as string; x.font = { bold: true, color: { argb: NAVY }, size: 10 }; x.fill = { type: "pattern", pattern: "solid", fgColor: { argb: HEAD_FILL } }; x.border = BORDER; });
   r++;
-  for (const k of used) {
-    const a = ws.getCell(r, 2); a.value = clientSafe(REALIZATION_LABELS[k]); bodyCell(a);
-    const v = ws.getCell(r, 5); v.value = rates?.[k] ?? DEFAULT_REALIZATION_RATES[k]; inputCell(v); v.numFmt = PCT_FMT;
+  for (const k of PAYER_CLASSES) {
+    const a = ws.getCell(r, 2); a.value = `${REALIZATION_LABELS[k]} (planning assumption)`; bodyCell(a);
+    const v = ws.getCell(r, 5); v.value = rateOf(k); inputCell(v); v.numFmt = PCT_FMT;
     r++;
   }
-  if (!used.length) { ws.getCell(r, 2).value = "No valued actions yet, so no rates apply."; ws.getCell(r, 2).font = { italic: true, size: 10, color: { argb: MUTED } }; r++; }
   ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
   return ws;
 }

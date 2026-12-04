@@ -232,13 +232,13 @@ export async function buildInternalReport(a: InternalReportArgs): Promise<{ buff
   kv("Open (blocked) items", [a.openItems.length]);
   r++;
 
-  section("Realization rates (placeholders until confirmed; the client can change them on Start Here)");
-  hdr(exec, r, ["Finding type", "Rate", "Source"]); r++;
+  section("Realization rates by payer class (planning assumptions, not client actuals; the client can change them on Start Here)");
+  hdr(exec, r, ["Payer class", "Share of charges collected", "Source"]); r++;
   for (const k of Object.keys(REALIZATION_LABELS) as RealizationKey[]) {
-    const own = a.rates && Number.isFinite(Number(a.rates[k])) ? Number(a.rates[k]) : null;
+    const own = a.rates && (a.rates as any)[k] != null && Number.isFinite(Number((a.rates as any)[k])) ? Number((a.rates as any)[k]) : null;
     const a1 = exec.getCell(r, 1); a1.value = REALIZATION_LABELS[k]; body(a1);
     const b1 = exec.getCell(r, 2); b1.value = own ?? DEFAULT_REALIZATION_RATES[k]; body(b1); b1.numFmt = "0%";
-    const c1 = exec.getCell(r, 3); c1.value = own != null ? "Client setting" : "Default placeholder"; body(c1);
+    const c1 = exec.getCell(r, 3); c1.value = own != null ? "Client setting" : "Planning assumption"; body(c1);
     r++;
   }
   r++;
@@ -308,7 +308,7 @@ export async function buildInternalReport(a: InternalReportArgs): Promise<{ buff
 
   section("Method and reference vintages");
   const method = [
-    "Net realizable = gross scope x realization rate per finding type (client settings, else defaults). Recurring and one-time are never added together.",
+    "Net realizable = charge dollars split by payer mix x each payer class's realization rate (client settings, else planning assumptions), plus dollars already measured in payment counted in full. Recurring and one-time are never added together.",
     "Bands: low and high cases scale each net by confidence (placeholder factors until signed off).",
     "Confidence: High = the file data alone proves it; Medium = needs an assumption such as payer mix or a rate; Low = depends on a benchmark or judgment. Set per rule (Rule library override, else the default map).",
     "Cadence: recurring = the cause keeps producing the loss; one-time = a single CDM correction fixes it.",

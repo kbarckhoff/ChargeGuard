@@ -225,16 +225,16 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
 
   // Start Here: realization rates as a labelled assumptions block the client can change (expert answers, item 4).
   {
-    // The engagement's rates (the defaults the golden run used), and a client who set denial root cause to 65%.
+    // The engagement's rates (the payer-class planning assumptions), and a client who set Medicare to 30%.
     const valuedOpp = buildOpportunity(rows.filter((r) => r.id !== "ONE"));
     const shb = await buildStartHereWorkbook(meta.clientName, valuedOpp.actions, meta, null);
-    const shc = await buildStartHereWorkbook(meta.clientName, valuedOpp.actions, meta, { denial_root_cause: 0.65 });
+    const shc = await buildStartHereWorkbook(meta.clientName, valuedOpp.actions, meta, { medicare: 0.3 });
     {
       const w3 = new ExcelJS.Workbook(); await w3.xlsx.load(shc.buffer as any);
       const s3 = w3.getWorksheet("Start Here")!;
       let ok65 = false;
-      s3.eachRow((row) => { if (/Denial root-cause/.test(cellStr(row.getCell(2))) && Number(row.getCell(5).value) === 0.65) ok65 = true; });
-      check("Start Here: the client's own rate is used (denial root cause 65%)", ok65);
+      s3.eachRow((row) => { if (/^Medicare \(planning assumption\)/.test(cellStr(row.getCell(2))) && Number(row.getCell(5).value) === 0.3) ok65 = true; });
+      check("Start Here: the client's own rate is used (Medicare 30%)", ok65);
       const AdmZip = require("adm-zip");
       const wbXml = new AdmZip(shc.buffer).readAsText("xl/workbook.xml");
       check("Start Here: the workbook recalculates on open (so a changed rate flows to the totals)", /fullCalcOnLoad="1"/.test(wbXml));
@@ -244,7 +244,12 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
     let asmRow = 0, hdr2 = 0; const rateCells = new Map<number, ExcelJS.Cell>();
     s2.eachRow((row, rn) => { if (cellStr(row.getCell(1)) === "Assumptions you can change") asmRow = rn; if (cellStr(row.getCell(1)) === "Rank") hdr2 = rn; });
     s2.eachRow((row, rn) => { if (asmRow && rn > asmRow + 2 && typeof row.getCell(5).value === "number") rateCells.set(rn, row.getCell(5)); });
-    check("Start Here: a labelled assumptions block with the realization rates", asmRow > hdr2 && rateCells.size > 0, { asmRow, rates: rateCells.size });
+    check("Start Here: a labelled assumptions block with the five payer-class rates", asmRow > hdr2 && rateCells.size === 5, { asmRow, rates: rateCells.size });
+    {
+      const labels: string[] = []; s2.eachRow((row, rn) => { if (asmRow && rn > asmRow + 2 && rn <= asmRow + 7) labels.push(cellStr(row.getCell(2))); });
+      check("Start Here: payer classes labelled as planning assumptions (Medicare 22%, MA 20%, commercial 35%, Medicaid 15%, self pay 5%)",
+        labels.length === 5 && labels.every((l) => /\(planning assumption\)$/.test(l)) && [0.22, 0.2, 0.35, 0.15, 0.05].every((v, i) => Number(s2.getCell(asmRow + 3 + i, 5).value) === v), labels);
+    }
     check("Start Here: rate cells are editable (unlocked, shaded) percentages", [...rateCells.values()].every((c) => c.protection?.locked === false && c.numFmt === "0%" && (c.fill as any)?.fgColor?.argb === "FFFFF4D6"));
     let formulas = 0, okFormula = true, notValuedShown = 0;
     s2.eachRow((row, rn) => {
@@ -252,13 +257,18 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
       const v: any = row.getCell(5).value;
       if (v && typeof v === "object" && v.formula) {
         formulas++;
-        const m = /^ROUND\(H(\d+)\*E(\d+),0\)$/.exec(v.formula);
-        const gross = Number(row.getCell(8).value), rr = m ? Number(s2.getCell(Number(m[2]), 5).value) : NaN;
-        if (!m || Number(m[1]) !== rn || !rateCells.has(Number(m[2])) || Math.abs(gross * rr - Number(v.result)) > 1.01) okFormula = false;
+        // ROUND(H<r>*$E$a+I<r>*$E$b+...+L<r>*$E$e+M<r>,0): charges by payer class x rate cells, plus payment dollars.
+        const m = /^ROUND\(H(\d+)\*\$E\$(\d+)\+I\1\*\$E\$(\d+)\+J\1\*\$E\$(\d+)\+K\1\*\$E\$(\d+)\+L\1\*\$E\$(\d+)\+M\1,0\)$/.exec(v.formula);
+        let calc = NaN;
+        if (m) {
+          calc = Number(row.getCell(13).value) || 0;
+          for (let j = 0; j < 5; j++) calc += (Number(row.getCell(8 + j).value) || 0) * Number(s2.getCell(Number(m[2 + j]), 5).value);
+        }
+        if (!m || Number(m[1]) !== rn || ![2, 3, 4, 5, 6].every((j) => rateCells.has(Number(m[j]))) || Math.abs(calc - Number(v.result)) > 1.01) okFormula = false;
       }
       if (cellStr(row.getCell(5)) === "Not valued") notValuedShown++;
     });
-    check("Start Here: each valued action's net = gross behind it x its rate cell (formula, cached result agrees)", formulas === valuedOpp.actions.filter((x) => x.net > 0 && x.gross > 0).length && formulas > 0 && okFormula, { formulas, okFormula });
+    check("Start Here: each valued action's net = its charges by payer class x the rate cells + payment dollars (formula, cached result agrees)", formulas === valuedOpp.actions.filter((x) => x.net > 0).length && formulas > 0 && okFormula, { formulas, okFormula });
     check("Start Here: count-only actions say Not valued, with no dollars", notValuedShown === valuedOpp.actions.filter((x) => x.net <= 0).length);
     let kpi: any = null;
     s2.eachRow((row) => { if (cellStr(row.getCell(2)) === "Net recurring per year (expected)") kpi = row.getCell(5).value; });
@@ -269,7 +279,7 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
   console.log("\n(2) Internal report");
   const irItems = items.map((i: any) => ({ id: i.id, code: String(i.procedure_number ?? ""), desc: String(i.charge_description ?? ""), hcpcs: String(i.hcpcs_cpt_code ?? ""), rev: String(i.revenue_code ?? ""), dept: String(i.department ?? ""), price: i.gross_charge == null ? null : Number(i.gross_charge) }));
   const usageByCode = new Map<string, any>([...full.usageByCode.entries()].map(([k, u]: any) => [k, { gross: Number(u.gross) || 0, mcma: Number(u.mc_ma) || 0, units: Number(u.units) || 0 }]));
-  const ir = await buildInternalReport({ ...meta, opp, findings: rows, items: irItems, usageByCode, openItems: blocked, grossReviewed: [...usageByCode.values()].reduce((s, u) => s + u.gross, 0), rates: { denial_root_cause: 0.65 }, phaseOverrides: { "#37": 3 } });
+  const ir = await buildInternalReport({ ...meta, opp, findings: rows, items: irItems, usageByCode, openItems: blocked, grossReviewed: [...usageByCode.values()].reduce((s, u) => s + u.gross, 0), rates: { medicare: 0.3 }, phaseOverrides: { "#37": 3 } });
   fs.writeFileSync(path.join(OUT, "internal_report.xlsx"), ir.buffer);
   check("reconciliation: sum of report tabs = headline (recurring, one-time, exposure)", ir.recon.ok, ir.recon);
   check("headline is the Summary page's buildOpportunity", Math.abs(ir.recon.headRecurring - Math.round(opp.netRecurring * 100) / 100) < 0.01 && Math.abs(ir.recon.headExposure - Math.round(opp.exposureTotal * 100) / 100) < 0.01);
@@ -291,8 +301,8 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
     check("Executive Summary check row says the tabs reconcile", checkText === "Check: tabs reconcile to the headline", checkText);
     {
       const col1: string[] = []; const rateRows: [string, string, string][] = [];
-      ex.eachRow((row) => { col1.push(cellStr(row.getCell(1))); if (/Denial root-cause|Auto-deny/.test(cellStr(row.getCell(1)))) rateRows.push([cellStr(row.getCell(1)), cellStr(row.getCell(2)), cellStr(row.getCell(3))]); });
-      check("internal report: realization rates section (placeholders, client setting marked)", col1.some((x) => /^Realization rates \(placeholders/.test(x)) && rateRows.some((r) => /Denial/.test(r[0]) && Number(r[1]) === 0.65 && r[2] === "Client setting") && rateRows.some((r) => /Auto-deny/.test(r[0]) && r[2] === "Default placeholder"), rateRows);
+      ex.eachRow((row) => { col1.push(cellStr(row.getCell(1))); if (/^(Medicare|Commercial)$/.test(cellStr(row.getCell(1)))) rateRows.push([cellStr(row.getCell(1)), cellStr(row.getCell(2)), cellStr(row.getCell(3))]); });
+      check("internal report: realization by payer class (planning assumptions, client setting marked)", col1.some((x) => /^Realization rates by payer class \(planning assumptions/.test(x)) && rateRows.some((r) => r[0] === "Medicare" && Number(r[1]) === 0.3 && r[2] === "Client setting") && rateRows.some((r) => r[0] === "Commercial" && Number(r[1]) === 0.35 && r[2] === "Planning assumption"), rateRows);
       check("internal report: Not valued section and the engagement's phase overrides", col1.some((x) => /^Not valued \(count and reason/.test(x)) && col1.some((x) => x === "Phase overrides for this engagement"));
     }
     check("Executive Summary sum row = headline row (read back from the file)", sumRow.length === 3 && sumRow.every((v, i) => Math.abs(v - headRow[i]) < 0.05), { sumRow, headRow });

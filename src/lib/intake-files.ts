@@ -62,7 +62,8 @@ const RU: IntakeFile = {
     { name: "Units", required: true, desc: "Annual billed units (drives volume / RVU low-volume analysis)." },
     { name: "Gross Charges", required: true, desc: "Annual gross charges." },
     { name: "Visits", required: false, desc: "Annual visit / claim count." },
-    { name: "Medicare $ / MC Adv / MC+MA", required: false, desc: "Payer-mix dollars for payer-impact ranking." },
+    { name: "Medicare $ / MC Adv / MC+MA", required: false, desc: "Medicare and Medicare Advantage dollars per line, for one row per charge code. The rest of the line is split by the claims extract's payer mix." },
+    { name: "Payer / Financial Class", required: false, desc: "Preferred for the Full Diagnostic: one row per charge code per payer, with the payer name and financial class on each row. Gives the full payer mix for realization by payer class." },
   ],
 };
 

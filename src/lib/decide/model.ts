@@ -126,12 +126,12 @@ export function buildDecideModel(args: {
     assumptions: {
       rates, weights, bands,
       phases: PHASES.map((p) => ({ label: `Phase ${p.p}: ${p.name}`, desc: p.desc })),
-      placeholderNote: "The realization rates, confidence weights, low and high band factors and the phase assignments shown here are working defaults. They are placeholders awaiting sign-off and may change the figures in this document when they are confirmed.",
+      placeholderNote: "The realization rates by payer class (planning assumptions from general experience, not client actuals), confidence weights, low and high band factors and the phase assignments shown here are working defaults. They are placeholders awaiting sign-off and may change the figures in this document when they are confirmed.",
     },
     method: [
       "We compared the chargemaster, the revenue and usage file and the claims data with current Medicare reference files and with each other.",
       "Each finding is a prompt for review, not a verdict. Only findings a department can act on, and that carry dollars, block billing or raise a compliance question, are included.",
-      "Net realizable is the gross amount in scope multiplied by a conservative realization rate for that kind of fix. Gross amounts are shown only as analysis scope.",
+      "Net realizable is the gross charges in scope, split by payer class, times the share of charges each payer class collects. Amounts already measured in payment dollars count in full. Gross amounts are shown only as analysis scope.",
       "Recurring and one-time amounts are never added together. Compliance findings are shown as exposure, not revenue. Findings that need judgment carry a count and a reason, never a dollar figure.",
       "Actions are ranked by net realizable weighted by confidence, and grouped into phases by how quickly the fix turns into cash.",
     ],
