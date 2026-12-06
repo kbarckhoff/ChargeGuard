@@ -207,7 +207,7 @@ export const RULE_CATALOG: RuleGroup[] = [
     group: "Register checks (CDM)",
     items: [
       { key: "ipo_cdm", name: "Inpatient-only procedure in the CDM", desc: "A CDM line for a procedure on the Medicare inpatient-only list that has volume in the usage file.", ids: ["IPO.cdm"], facilities: OPPS },
-      { key: "sad_exception", name: "Payable drug under revenue code 0637", desc: "A payable exception (nebulizer drug, drug paid outside the outpatient system) built under the self-administered drug revenue code.", ids: ["637.exception"], facilities: OPPS },
+      { key: "sad_exception", name: "Drug that is not self-administered under revenue code 0637", desc: "A nebulizer inhalation drug (J76xx) or a status indicator M drug (not paid under the outpatient system, billed to the DME MAC) built under the self-administered drug revenue code.", ids: ["637.exception"], facilities: OPPS },
       { key: "soft_hard", name: "Soft vs hard code", desc: "Surgical codes hardcoded in HIM-coded areas (OR, ambulatory surgery, GI lab, cath lab) and visit codes outside the ED hardcoded in the CDM. Count only.", ids: ["SHC.hardcoded"], facilities: OPPS },
       { key: "pbd_mods", name: "Off-campus clinic modifiers (PO, PN)", desc: "Clinic visit lines with no PO or PN modifier, when the facility reports off-campus provider-based departments. Waits for setup question 19.", ids: ["PBD.missing"], facilities: OPPS },
       { key: "blood_complete", name: "Blood product completeness", desc: "A full-service hospital CDM with no blood product, blood revenue code or transfusion line.", ids: ["BLOOD.none"], facilities: OPPS },

@@ -56,9 +56,9 @@ add({ code: "45009291", desc: "Critical care first hour", hcpcs: "99291", rev: "
 add({ code: "68000390", desc: "Trauma team activation w critical care", hcpcs: "G0390", rev: "0681", price: 4500, dept: "Emergency", tag: "clean", units: 25 });
 add({ code: "45000930", desc: "ECG tracing ED", hcpcs: "93005", rev: "0450", dept: "Emergency", tag: "D-REV-CPT-MISMATCH (1.3)", units: 900 });
 add({ code: "45000168", desc: "Wound closure tissue adhesive", hcpcs: "G0168", rev: "0450", dept: "Emergency", tag: "clean", units: 90 });
-add({ code: "45012001", desc: "Simple repair scalp 2.5cm", hcpcs: "12001", rev: "0450", dept: "Emergency", tag: "D-REV-CPT-MISMATCH (1.3)", units: 75 });
+add({ code: "45012001", desc: "Simple repair scalp 2.5cm", hcpcs: "12001", rev: "0450", dept: "Emergency", tag: "clean (ED procedure on 0450 is accepted)", units: 75 });
 add({ code: "45000099", desc: "ED misc supply", rev: "0450", price: 15, dept: "Emergency", tag: "D-MISSING-HCPCS (S.4)", units: 300 });
-add({ code: "45000374", desc: "IV push single drug ED", hcpcs: "96374", rev: "0450", dept: "Emergency", tag: "D-MULTI-REV (M) D-REV-CPT-MISMATCH (1.3)", units: 1200 });
+add({ code: "45000374", desc: "IV push single drug ED", hcpcs: "96374", rev: "0450", dept: "Emergency", tag: "D-MULTI-REV (M)", units: 1200 });
 // Cardiology / ECG
 add({ code: "73000005", desc: "Electrocardiogram tracing", hcpcs: "93005", rev: "0730", dept: "Cardiology", tag: "clean", units: 2600 });
 add({ code: "48003060", desc: "Echo TTE complete w doppler", hcpcs: "93306", rev: "0483", price: 300, dept: "Cardiology", tag: "D-UNDERPRICED-MPFS (U) D-PRICED-BELOW-PAID (PVP.low)", units: 640 });
@@ -73,7 +73,7 @@ add({ code: "30082465", desc: "Cholesterol serum total", hcpcs: "82465", rev: "0
 add({ code: "30083718", desc: "HDL cholesterol", hcpcs: "83718", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 115 });
 add({ code: "30084478", desc: "Triglycerides", hcpcs: "84478", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 118 });
 // 85025 is packaged under OPPS (Q4) and priced above CLFS: since Dec 2026 L3.low fires but is counted, not valued (Medicare share 42%).
-add({ code: "30085025", desc: "CBC with auto diff", hcpcs: "85025", rev: "0305", price: 11.66, dept: "Laboratory", tag: "D-LAB-BELOW-CLFS (L3.low)", units: 6100 });
+add({ code: "30085025", desc: "CBC with auto diff", hcpcs: "85025", rev: "0305", price: 11.66, dept: "Laboratory", tag: "D-LAB-BELOW-MARKUP-FLOOR (L3.low)", units: 6100 });
 add({ code: "30085027", desc: "CBC automated", hcpcs: "85027", rev: "0305", dept: "Laboratory", tag: "clean", units: 700 });
 add({ code: "30036415", desc: "Venipuncture routine", hcpcs: "36415", rev: "0300", dept: "Laboratory", tag: "clean", units: 9800 });
 add({ code: "30081003", desc: "Urinalysis auto w/o scope", hcpcs: "81003", rev: "0307", dept: "Laboratory", tag: "clean", units: 1800 });
@@ -332,8 +332,8 @@ rep(6, () => claim([{ h: "G0463", rev: "0510" }, { h: "36415", rev: "0300" }], {
 // Labs (clean) + NCCI PTP pair 80053+82947 (indicator 0) on 5 claims => NCCI.ptp.0 (anchor 82947)
 rep(40, () => claim([{ h: "G0463", rev: "0510" }, { h: "36415", rev: "0300" }, { h: "80053", rev: "0301" }, { h: "85025", rev: "0305" }], { dx: "E11.9" }));
 rep(5, () => claim([{ h: "36415", rev: "0300" }, { h: "80053", rev: "0301" }, { h: "82947", rev: "0301" }], { dx: "E11.65" }));
-// MUE: 85025 billed 2 units (fixture MUE = 1) on 3 claims => NCCI.mue (anchor 85025)
-rep(3, () => claim([{ h: "36415", rev: "0300" }, { h: "85025", rev: "0305", units: 2 }], { dx: "D64.9" }));
+// MUE: 36415 billed 3 units (outpatient hospital MUE = 2) on 3 claims => NCCI.mue (anchor 36415)
+rep(3, () => claim([{ h: "36415", rev: "0300", units: 3 }, { h: "85025", rev: "0305" }], { dx: "D64.9" }));
 // CO-16 on 85025 (4 lines) => DEN.16
 rep(4, () => claim([{ h: "36415", rev: "0300" }, { h: "85025", rev: "0305", denial: { carc: "16", rarc: "N290", group: "CO" } }], { dx: "D64.9", payer: "Medicaid" }));
 // OR (clean): procedure + anesthesia 037x + recovery 071x + supply
@@ -485,10 +485,12 @@ peer("Summit Health", [
 ]);
 
 // ── Reference fixtures (what the DB tables hold in production) ──
+// Real CMS values (NCCI Q1 2027 hospital PTP, outpatient hospital MUE eff. 1/1/2027) for the pairs and caps the claims touch.
 writeCsv("reference_fixtures/ncci_ptp_fixture.csv", ["col1", "col2", "modifier_indicator", "deletion"], [
-  ["80053", "82947", "0", ""], ["29881", "29877", "1", ""], ["27447", "20610", "0", ""], ["36415", "36416", "0", ""], ["96374", "96375", "9", ""], ["93306", "93880", "1", "20240101"],
+  ["80053", "82947", "1", ""], ["29881", "29877", "0", ""], ["27447", "20610", "0", ""], ["36415", "36416", "0", ""], ["96374", "96375", "9", ""], ["93306", "93880", "1", "20240101"],
+  ["94640", "99283", "1", ""], ["96365", "96374", "1", ""], ["G0121", "45380", "0", ""],
 ]);
-writeCsv("reference_fixtures/mue_fixture.csv", ["hcpcs", "mue", "mue_mai"], [["85025", "1", "3"], ["36415", "2", "3"], ["J2405", "32", "3"], ["96375", "6", "3"]]);
+writeCsv("reference_fixtures/mue_fixture.csv", ["hcpcs", "mue", "mue_mai"], [["85025", "4", "3"], ["36415", "2", "3"], ["93000", "3", "3"], ["J7613", "0", "3"], ["J2405", "32", "3"], ["96375", "6", "3"]]);
 
 // Manifest of seeded tags (for EXPECTED.md)
 fs.writeFileSync(path.join(OUT, "reference_fixtures", "cdm_line_tags.json"), JSON.stringify(L.map((l) => ({ code: l.code, hcpcs: l.hcpcs || "", rev: l.rev || "", price: l.price, tag: l.tag })), null, 1));

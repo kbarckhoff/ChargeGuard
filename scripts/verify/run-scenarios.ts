@@ -135,7 +135,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("item master rows (inactive kept, ignored by the rule)", full.itemMaster.length === 6, full.itemMaster.length);
     check("GL rows (incl. the wound care clinic used for cost-center routing)", loadGl().length === 13);
     check("peer rows from two competitor MRFs", new Set(full.peerRows.map((r) => r.competitor)).size === 2 && full.peerRows.length === 18, full.peerRows.length);
-    check("NCCI PTP fixture loaded (deleted edit skipped)", full.ptpMap.get("80053|82947") === "0" && !full.ptpMap.has("93306|93880"));
+    check("NCCI PTP fixture loaded (real indicators; deleted edit skipped)", full.ptpMap.get("80053|82947") === "1" && full.ptpMap.get("29881|29877") === "0" && !full.ptpMap.has("93306|93880"));
   }
 
   // ── (1) Scenario matrix ──

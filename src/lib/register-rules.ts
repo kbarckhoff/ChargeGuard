@@ -502,10 +502,10 @@ export function runRegisterCdmRules(items: Item[], usageByCode: Map<string, any>
     if (rev === "0637" && h && isSadException(h)) {
       out.push({
         rule_id: "637.exception", charge_item_id: it.id,
-        title: `Payable drug built under the self-administered drug revenue code - ${it.procedure_number || h}`,
-        description: `${label(it)} is under revenue code 0637 (self-administered drugs) but is a payable exception (a nebulizer inhalation drug or a drug paid outside the outpatient system), so it should not go out as a non-covered self-administered drug.`,
+        title: `Drug that is not self-administered built under revenue code 0637 - ${it.procedure_number || h}`,
+        description: `${label(it)} is under revenue code 0637 (self-administered drugs), but it is a nebulizer inhalation drug (J76xx) or carries status indicator M (not paid under the outpatient system; billed to the DME MAC). It is not a self-administered drug, so it should not go out as a non-covered 0637 line. Confirm how the hospital bills it (with the respiratory treatment, or to the DME MAC).`,
         severity: "medium", category: "Self-Admin Drugs (Rev 637)",
-        recommendation: "Move the line to the revenue code for the way it is used (0636 for drugs requiring detailed coding, or with the respiratory treatment) so the payable drug is not written off as self-administered.",
+        recommendation: "Move the line to the revenue code for the way it is used (0636 for drugs requiring detailed coding, or with the respiratory treatment), or route it to the DME MAC, so it is not written off as a self-administered drug.",
       });
     }
 

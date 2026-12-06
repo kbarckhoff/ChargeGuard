@@ -275,7 +275,10 @@ const REV_CODE_CPT_RANGES: Record<string, { min: number; max: number; alpha?: st
   "042": [{ min: 97000, max: 97999 }],
   "043": [{ min: 97000, max: 97999 }],
   "044": [{ min: 92500, max: 92700 }],
-  "045": [{ min: 99281, max: 99285 }],
+  // 045x Emergency room: the ED visit levels, critical care, and procedures done in
+  // the ED (repairs, I&D, splinting: 10000-69999) and injections / infusions
+  // (96360-96379), which hospitals commonly bill under 0450.
+  "045": [{ min: 99281, max: 99285 }, { min: 99291, max: 99292 }, { min: 10000, max: 69999 }, { min: 96360, max: 96379 }],
   "048": [{ min: 93000, max: 93999 }],
   "051": [{ min: 99201, max: 99499 }],
   "073": [{ min: 93000, max: 93042 }],
@@ -420,7 +423,7 @@ export function runRules(items: any[]): RuleResult[] {
         results.push({
           rule_id: "1.7", charge_item_id: item.id,
           title: `DME item may need revenue code 0274 - ${procNum}`,
-          description: `"${item.charge_description}" appears to be a DME item but uses revenue code ${rev} instead of 0274.`,
+          description: `"${item.charge_description}" appears to be a DME item dispensed by the hospital but uses revenue code ${rev}. The rule expects 0274 (prosthetic and orthotic devices) for items the hospital dispenses and bills on its own claim; 029x is for durable medical equipment rented or sold as DME.`,
           severity: "medium", category: "Revenue Code",
           recommendation: "Review if this item should use revenue code 0274 and an appropriate HCPCS L-code or A/E/K code.",
         });

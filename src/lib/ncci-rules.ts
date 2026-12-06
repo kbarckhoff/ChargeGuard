@@ -72,8 +72,12 @@ export function runMueRules(cdm: CdmLite[], claims: NcciClaimRow[]): ConvergeRul
     const h = norm(r.hcpcs); if (!h) continue;
     const units = Number(r.units) || 0;
     const ref = getReference(h);
-    const mue = ref?.mue;
-    if (!mue || mue <= 0 || units <= mue) continue;
+    // An MUE of 0 (outpatient hospital table) means the code is not reportable in this
+    // setting, so any units exceed it. No MUE on file (null) means no cap.
+    const raw = ref?.mue as unknown;
+    if (raw == null || raw === "") continue;
+    const mue = Number(raw);
+    if (!Number.isFinite(mue) || mue < 0 || units <= mue) continue;
     const e = agg.get(h) || { hcpcs: h, mue, count: 0, maxUnits: 0 }; e.count++; e.maxUnits = Math.max(e.maxUnits, units); agg.set(h, e);
   }
   const out: ConvergeRuleResult[] = [];
@@ -82,10 +86,14 @@ export function runMueRules(cdm: CdmLite[], claims: NcciClaimRow[]): ConvergeRul
     if (!cdmLine) continue;
     out.push({
       rule_id: "NCCI.mue", charge_item_id: cdmLine.id,
-      title: `Over MUE unit cap — ${e.hcpcs}`,
-      description: `${e.hcpcs} was billed above its Medically Unlikely Edit cap of ${e.mue} unit(s) on ${e.count} claim(s) (up to ${e.maxUnits} units). Units over the MUE deny or require documentation.`,
+      title: e.mue === 0 ? `Not reportable in the outpatient hospital setting (MUE 0) — ${e.hcpcs}` : `Over MUE unit cap — ${e.hcpcs}`,
+      description: e.mue === 0
+        ? `${e.hcpcs} has an outpatient hospital Medically Unlikely Edit of 0, so it is not reportable on a hospital outpatient claim, yet it was billed on ${e.count} claim line(s) (up to ${e.maxUnits} units). These lines deny.`
+        : `${e.hcpcs} was billed above its Medically Unlikely Edit cap of ${e.mue} unit(s) on ${e.count} claim(s) (up to ${e.maxUnits} units). Units over the MUE deny or require documentation.`,
       severity: "medium", category: "MUE Unit Cap",
-      recommendation: `Confirm the units billed for ${e.hcpcs} are correct and documented; units over the MUE of ${e.mue} will be denied unless an appropriate modifier and documentation support them.`,
+      recommendation: e.mue === 0
+        ? `Stop billing ${e.hcpcs} on the hospital outpatient claim: confirm how it should be billed (another code, or to the DME MAC for status indicator M drugs).`
+        : `Confirm the units billed for ${e.hcpcs} are correct and documented; units over the MUE of ${e.mue} will be denied unless an appropriate modifier and documentation support them.`,
     });
   }
   return out;
