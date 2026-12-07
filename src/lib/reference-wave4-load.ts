@@ -703,6 +703,8 @@ export function pdfContentText(s: string): string {
     if (/\s/.test(ch)) { i++; continue; }
     let j = i;
     while (j < s.length && !/[\s()<>\[\]\/%]/.test(s[j])) j++;
+    // A stray ")" (or any delimiter not handled above) is skipped; without this the loop never advances.
+    if (j === i && ch !== "/") { i++; continue; }
     if (ch === "/") { j = i + 1; while (j < s.length && !/[\s()<>\[\]\/%]/.test(s[j])) j++; ops.push({ name: s.slice(i, j) }); i = j; continue; }
     const tok = s.slice(i, j);
     i = j;

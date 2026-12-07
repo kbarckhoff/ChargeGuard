@@ -18,7 +18,7 @@ import {
   dataYearFromFileName, resolveDataCmsRelease, buildEmBenchmarks, buildApcBenchmarks, apcFamilyOf, loadLevelBenchmarks, DATA_CMS, EM_SETS, ENDO_FAMILY_DEFS, SOURCE_PHYS, SOURCE_OPPS,
   parseCliaText, parseCliaGrid, cliaProblems, loadCliaWaived, cliaVintage,
   parseLabNcdText, parseLabNcdGrids, labNcdProblems, loadLabNcd, LAB_NCD_MIN, releaseRank, cmsLinks,
-  pdfText, findHeaderRow, retryConfig, type LevelBenchRow,
+  pdfText, pdfContentText, findHeaderRow, retryConfig, type LevelBenchRow,
 } from "@/lib/reference-wave4-load";
 import { appReadSheets } from "@/lib/reference-wave4";
 import { setCliaWaived, setApcMap, setLabNcdIndex, resetWave4, loadRelevantLabNcd, labNcdFor, ncdFails, icdOnList, loadWave4Aux, apcMapRows, cliaWaivedState } from "@/lib/reference-wave4-lookup";
@@ -233,6 +233,11 @@ function fakeDataCms(o: { physician: any[]; outpatient: any[]; catalogDown?: boo
     check("QW flag from the file: 87880QW required; 81002 (exempt list) waived without QW; PLA 0240U and G0434 kept", c("87880")?.qw_required === true && c("81002")?.qw_required === false && c("0240U")?.qw_required === true && c("G0434")?.qw_required === true);
     check("a row with two codes credits both; test name captured", (c("87880")?.tests || 0) >= 2 && (c("87651")?.tests || 0) >= 2 && /Test product/.test(c("87880")?.test_names || ""));
     check("no validation problems on the fixture list", cliaProblems(cliaTxt).length === 0, cliaProblems(cliaTxt));
+    {
+      const t0 = Date.now();
+      const txt = pdfContentText("BT (87880 Strep) Tj ) ] } ET BT [(QW) -200 (kit)] TJ ET");
+      check("PDF text: a stray ) or ] does not hang the reader (CMS CR PDFs have them)", Date.now() - t0 < 1000 && /87880 Strep/.test(txt) && /QW kit/.test(txt), txt);
+    }
     const pdf = await pdfText(new Uint8Array(fx("clia_waived.pdf")));
     check("built-in PDF reader: the same list from the PDF form", JSON.stringify(parseCliaText(pdf)) === JSON.stringify(cliaTxt), pdf.slice(0, 200));
     const grid = (await appReadSheets(new Uint8Array(fx("clia_waived.csv"))))[0].rows;
