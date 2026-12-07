@@ -1,5 +1,5 @@
 import { referenceCoverage } from "@/lib/cms-reference";
-import { allSourceStatus, nextRelease, type SourceStatus } from "@/lib/reference-sources";
+import { allSourceStatus, dueFromLoaded, nextRelease, type SourceStatus } from "@/lib/reference-sources";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { loaderKind, MANUAL_NOTE } from "@/lib/reference-dispatch";
@@ -94,13 +94,20 @@ export default async function BenchmarksPage() {
   const curQ = currentQuarterRank();
   // How many sources are behind the current release (real quarter comparison,
   // falling back to the calendar heuristic when the vintage isn't parseable).
-  const staleCount = sources.filter((s) => {
+  // "Behind" uses the same rule as the daily refresh (dueFromLoaded): a source
+  // is behind when its last good load is older than the latest CMS release date,
+  // so the page and the automation always agree. Level benchmarks carry a data
+  // year (CY2024 data is the newest CMS publishes in 2026), not a release label.
+  const dueKeys = new Set(dueFromLoaded(Object.values(refreshByKey).map((r: any) => ({ key: r.key, status: r.status ?? null, last_refreshed: r.last_refreshed ?? null }))).map((s) => s.key));
+  const isBehind = (s: SourceStatus): boolean => {
     if (s.cadence === "manual") return false;
     const meta = refreshByKey[s.key] || (s.key === "addendum_a" ? refreshByKey["addendum_b"] : undefined);
+    if (meta?.last_refreshed && meta.status === "ok") return dueKeys.has(s.key === "addendum_a" && !refreshByKey[s.key] ? "addendum_b" : s.key);
     const loadedRank = quarterRank(meta?.vintage) ?? quarterRank(s.vintage);
     if (loadedRank == null) return s.overdue;
     return s.cadence === "annual" ? Math.floor(loadedRank / 10) < Math.floor(curQ / 10) : loadedRank < curQ;
-  }).length;
+  };
+  const staleCount = sources.filter(isBehind).length;
 
   return (
     <>
@@ -141,9 +148,8 @@ export default async function BenchmarksPage() {
                 if (meta.vintage) vintage = meta.vintage;
                 // Real check: if the loaded release's quarter is behind the current
                 // quarter, flag it as behind regardless of when the job last ran.
-                const loadedRank = quarterRank(meta.vintage);
-                if (loadedRank != null) overdue = s.cadence === "annual" ? Math.floor(loadedRank / 10) < Math.floor(curQ / 10) : loadedRank < curQ;
               }
+              overdue = isBehind(s);
               const lastRefreshed = meta?.last_refreshed ? new Date(meta.last_refreshed) : null;
               const failed = meta?.status === "error";
               const notLoaded = !meta?.last_refreshed && /^not loaded/i.test(s.vintage);
@@ -196,7 +202,7 @@ export default async function BenchmarksPage() {
                   {failed && (
                     <div className="mt-2 flex items-start gap-1.5 text-[11px] text-[#b42318] bg-[#fdeceb] border border-[#f7cfcb] rounded px-2 py-1.5">
                       <XCircle size={12} className="mt-px shrink-0" />
-                      <span>Last refresh failed{meta?.last_checked ? ` (${fmtDate(new Date(meta.last_checked))})` : ""}{meta?.last_error ? `: ${meta.last_error}` : ""}. Still serving the last good data.</span>
+                      <span>Last refresh failed{meta?.last_checked ? ` (${fmtDate(new Date(meta.last_checked))})` : ""}{meta?.last_error ? `: ${String(meta.last_error).replace(/\s*Still using the last good list\.?\s*$/i, "").replace(/[.\s]+$/, "")}` : ""}. Still serving the last good data.</span>
                     </div>
                   )}
                   {loaderKind(s.key) === "manual" ? (
