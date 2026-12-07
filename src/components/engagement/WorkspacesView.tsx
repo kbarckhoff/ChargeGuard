@@ -36,7 +36,7 @@ export function WorkspacesView({ rows, clients, activeId, migrationMissing }: { 
     if (r.data?.error) { setErr(r.data.error); return; }
     if (r.data?.account?.tempPassword) { setTemp(r.data.account.tempPassword); return; }
     setCreating(false);
-    say(r.data?.account ? "Workspace created and the Admin was emailed sign-in instructions" : "Workspace created");
+    say(r.data?.account?.existing ? "Workspace created. The Admin already has a sign-in and can use it now" : r.data?.account ? "Workspace created and the Admin was emailed sign-in instructions" : "Workspace created");
   };
   const open = async (id: string) => {
     setBusy(id);
@@ -118,7 +118,7 @@ export function WorkspacesView({ rows, clients, activeId, migrationMissing }: { 
                 <Field label="Admin name" optional className="flex-1"><input className={INPUT} value={adminName} onChange={(e) => setAdminName(e.target.value)} /></Field>
                 <Field label="Admin email" optional className="flex-1"><input className={INPUT} type="email" value={adminEmail} onChange={(e) => setAdminEmail(e.target.value)} /></Field>
               </div>
-              <div className="text-[12px] text-[#64748b]">The Admin can add clients, invite their own analysts and validate rules for this workspace only. Leave the email blank to add them later from Admin.</div>
+              <div className="text-[12px] text-[#64748b]">The Admin can add clients, invite their own analysts and validate rules for this workspace only. If they already have a sign-in, they keep it. Leave the email blank to add them later from Admin.</div>
             </div>
           )}
         </Modal>

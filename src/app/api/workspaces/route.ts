@@ -42,16 +42,25 @@ export async function POST(request: Request) {
     if (!name) return fail("Name the workspace.");
     const email = String(b.admin_email || "").trim().toLowerCase();
     if (email && !/.+@.+\..+/.test(email)) return fail("Enter a valid email for the workspace Admin.");
+    // An existing sign-in (for example one made earlier for ChargeGuard) becomes this workspace's
+    // Admin; it can't already belong to another Converge workspace or be a platform owner.
+    let existing: { id: string; workspace_id: string | null; is_platform_owner: boolean } | null = null;
     if (email) {
-      const { data: taken } = await admin.from("users").select("id").ilike("email", email.replace(/[\\%_]/g, "\\$&")).maybeSingle();
-      if (taken) return fail("An account with that email already exists.", 409);
+      const { data: taken } = await admin.from("users").select("id, workspace_id, is_platform_owner").ilike("email", email.replace(/[\\%_]/g, "\\$&")).maybeSingle();
+      if (taken?.is_platform_owner) return fail("That email is a platform owner; they can already open every workspace.", 409);
+      if (taken?.workspace_id) return fail("That person already belongs to another workspace. Move them from Admin instead.", 409);
+      existing = (taken as any) || null;
     }
     const { data: ws, error } = await admin.from("workspaces").insert({ name, product: PRODUCT, created_by: userId }).select("id, name").single();
     if (error || !ws) return fail(error?.message || "Could not create the workspace", 500);
     // Its own Rule library, every rule Not started, so validation is on from the first run.
     const seeded = await seedRuleLibrary(admin, ws.id, userId);
     let account: any = null;
-    if (email) {
+    if (existing) {
+      const { error: ue } = await admin.from("users").update({ workspace_id: ws.id, app_role: "super_user" }).eq("id", existing.id);
+      if (ue) return NextResponse.json({ ok: true, workspace: ws, rulesSeeded: !seeded.error, error: `Workspace created, but the existing account couldn't be added: ${ue.message}` });
+      account = { existing: true };
+    } else if (email) {
       const { data: me } = await admin.from("users").select("full_name").eq("id", userId).maybeSingle();
       const res = await createAccount(admin, {
         email, fullName: b.admin_name, appRole: "super_user", orgId: null, workspaceId: ws.id,
