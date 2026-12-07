@@ -1389,7 +1389,7 @@ export function parseWaivedCrGrid(grid: Grid): CrHit[] {
 export interface CliaCrRow { hcpcs: string; qw_required: boolean; tests: number; test_names: string | null; source_transmittal: string | null; cr_number: string | null; effective_date: string | null; source_url: string | null }
 interface CodeAcc { qw: boolean; eff: string | null; tr: string; cr: string | null; url: string; names: string[]; n: number }
 interface CliaDoc { id: string; url: string; hits: number; exempt: number; error?: string }
-interface CliaCand { id: string; title: string; year: number; issued: string | null; cr: string | null; detail: string | null; pdf: string | null; done: boolean }
+interface CliaCand { id: string; title: string; year: number; issued: string | null; cr: string | null; detail: string | null; pdf: string | null; done: boolean; tries?: number }
 interface CliaJob { v: 1; kind: "clia_waived"; mode: "full" | "incremental"; started: string; years: number[]; index: { url: string; year: number; done: boolean; error?: string }[]; cands: CliaCand[]; codes: Record<string, CodeAcc>; exempt: Record<string, { tr: string; cr: string | null; eff: string | null; url: string }>; deleted: Record<string, string | null>; docs: CliaDoc[]; notes: string[]; newest?: { eff: string; cr: string | null; tr: string; url: string } | null }
 
 const earlier = (a: string | null, b: string | null) => (a && b ? a < b : !!a && !b);
@@ -1455,7 +1455,9 @@ async function readExistingClia(db: any): Promise<{ rows: CliaCrRow[]; sourced: 
 }
 
 /** Read one transmittal: its documents, hits merged into the job. */
-async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets: ReadSheets, deadline: number) {
+/** Time kept back before starting another CR document inside a request (download + PDF read). */
+const DOC_RESERVE_MS = 15_000;
+async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets: ReadSheets, deadline: number, docReserve = DOC_RESERVE_MS) {
   let links: string[] = [];
   if (c.detail) links = transmittalDocLinks(await pageHtml(c.detail, f, deadline), c.id, c.detail);
   if (c.pdf && !links.includes(c.pdf)) links.unshift(c.pdf);
@@ -1463,6 +1465,9 @@ async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets
   let found = 0;
   for (const url of links) {
     if (found && /\/mm\d+|mln/i.test(url)) continue;   // the MLN article repeats the CR
+    // Downloading and reading a CR PDF can take several seconds; never start one too close to the
+    // request limit (the step saves and the next request picks up here).
+    if (docReserve && Date.now() > deadline - docReserve) throw new DeadlineError("budget spent before the next document");
     const got = await fetchBuf(url, f, deadline);
     if (!got) { job.docs.push({ id: c.id, url, hits: 0, exempt: 0, error: "not downloadable" }); continue; }
     const { tables, texts } = await readAnyFile(got.buf, url.split("/").pop() || url, readSheets);
@@ -1495,8 +1500,11 @@ export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; co
   const readSheets = o.readSheets;
   if (!readSheets) throw new Error("stepCliaWaived needs readSheets");
   const deadline = stepDeadline(o);
+  const stepStart = Date.now();
   const reserve = o.reserveMs ?? 2000;
-  const conc = Math.max(1, o.concurrency ?? 4);
+  // Inside a time-limited request read one transmittal at a time (PDF reading is CPU-bound and
+  // cannot be interrupted); without a deadline (the GitHub Action) read 4 at a time.
+  const conc = Math.max(1, o.concurrency ?? (Number.isFinite(o.deadline ?? Infinity) || o.budgetMs ? 1 : 4));
   const now = o.now || new Date();
   let job: CliaJob | null = o.restart ? null : await store.get("clia_waived");
   if (job && (job.kind !== "clia_waived" || Date.now() - Date.parse(job.started) > JOB_MAX_AGE_MS || (o.full && job.mode !== "full"))) job = null;
@@ -1537,8 +1545,17 @@ export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; co
     while (job.cands.some((c) => !c.done)) {
       if (worked && Date.now() > deadline - reserve) throw new DeadlineError("budget spent");
       const batch = job.cands.filter((c) => !c.done).slice(0, conc);
-      const res = await Promise.allSettled(batch.map((c) => readTransmittal(job!, c, f, readSheets, deadline)));
-      res.forEach((r, i) => { if (r.status === "fulfilled") batch[i].done = true; else if (!(r.reason instanceof DeadlineError)) { batch[i].done = true; job!.docs.push({ id: batch[i].id, url: batch[i].detail || "", hits: 0, exempt: 0, error: String(r.reason?.message || r.reason) }); } });
+      // A transmittal that was being read when an earlier request ran out of time is retried
+      // once more, then skipped (noted), so one slow document can never stall the whole load.
+      for (const c of batch) c.tries = (c.tries || 0) + 1;
+      for (const c of batch.filter((x) => (x.tries || 0) > 3)) { c.done = true; job.docs.push({ id: c.id, url: c.detail || c.pdf || "", hits: 0, exempt: 0, error: "skipped: did not finish reading within the request time limit" }); }
+      await save();
+      const live = batch.filter((c) => !c.done);
+      if (!live.length) continue;
+      // Keep time back for one more document only in a full-length request (tests use short budgets).
+      const docReserve = Number.isFinite(deadline) && deadline - stepStart >= 30_000 ? DOC_RESERVE_MS : 0;
+      const res = await Promise.allSettled(live.map((c) => readTransmittal(job!, c, f, readSheets, deadline, docReserve)));
+      res.forEach((r, i) => { if (r.status === "fulfilled") live[i].done = true; else if (!(r.reason instanceof DeadlineError)) { live[i].done = true; job!.docs.push({ id: live[i].id, url: live[i].detail || "", hits: 0, exempt: 0, error: String(r.reason?.message || r.reason) }); } });
       worked = true;
       await save();
       if (res.some((r) => r.status === "rejected" && r.reason instanceof DeadlineError)) throw new DeadlineError("budget spent");
