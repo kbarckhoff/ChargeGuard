@@ -5,7 +5,9 @@ import { appReadSheets } from "@/lib/reference-wave4";
 import { runReferenceStep, refreshStatusCode } from "@/lib/reference-dispatch";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+// 300 s (Vercel fluid compute limit): reading one CMS change-request PDF can take close to a minute.
+export const maxDuration = 300;
+const BUDGET_MS = Math.max(STEP_BUDGET_MS, (maxDuration - 60) * 1000);
 
 // The CLIA waived-test list (which codes take modifier QW) in clia_waived_tests.
 // Platform admin only. CMS retired its single waived-test list, so the list is
@@ -35,7 +37,7 @@ export async function POST(request: Request) {
       if (body?.url && !/^https:\/\/www\.cms\.gov\/[^?#]+\.(pdf|xlsx|csv|zip)$/i.test(String(body.url))) return fail("The url must be a CMS file link (https://www.cms.gov/...pdf, .xlsx, .csv or .zip).");
       url = body?.url ? String(body.url) : null;
       if (!url) {
-        const r = await runReferenceStep(auth.admin, "clia_waived", { deadline: t0 + STEP_BUDGET_MS, full: !!body?.full, restart: !!body?.restart });
+        const r = await runReferenceStep(auth.admin, "clia_waived", { deadline: t0 + BUDGET_MS, full: !!body?.full, restart: !!body?.restart });
         return NextResponse.json({ ok: r.status === "loaded", ...r }, { status: refreshStatusCode(r) });
       }
     }

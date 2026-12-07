@@ -4,7 +4,9 @@ import { runReferenceStep, loaderKind, refreshStatusCode } from "@/lib/reference
 import { STEP_BUDGET_MS } from "@/lib/reference-wave4-load";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+// 300 s (Vercel fluid compute limit): reading one CMS change-request PDF can take close to a minute.
+export const maxDuration = 300;
+const BUDGET_MS = Math.max(STEP_BUDGET_MS, (maxDuration - 60) * 1000);
 
 // One refresh route for every reference source on the References page.
 // Platform admin only. Calls the same loader the cron uses for the key.
@@ -26,7 +28,7 @@ export async function POST(request: Request) {
   if (!key || !loaderKind(key)) return fail(key ? `Unknown or unsupported reference source "${key}".` : "Send the source key.", 400);
   const only = Array.isArray(body?.only) ? body.only.filter((k: any) => k === "em" || k === "apc") : undefined;
   try {
-    const r = await runReferenceStep(auth.admin, key, { deadline: t0 + STEP_BUDGET_MS, restart: !!body?.restart, only: only?.length ? only : undefined, full: !!body?.full });
+    const r = await runReferenceStep(auth.admin, key, { deadline: t0 + BUDGET_MS, restart: !!body?.restart, only: only?.length ? only : undefined, full: !!body?.full });
     return NextResponse.json({ ok: r.status === "loaded", ...r }, { status: refreshStatusCode(r) });
   } catch (e: any) {
     return fail(`The ${key} refresh failed: ${e?.message || "unknown error"}`, 500);

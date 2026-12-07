@@ -466,7 +466,7 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     check("dispatch: clia_waived runs the change-request crawl", ["loaded", "partial"].includes(c.status), c);
 
     const route = src("src/app/api/admin/reference-refresh/route.ts");
-    check("POST /api/admin/reference-refresh: platform admin only, dispatches by key, 60 s limit, 45 s budget", /ownerRequest\(\)/.test(route) && /runReferenceStep\(auth\.admin, key/.test(route) && /maxDuration = 60/.test(route) && /STEP_BUDGET_MS/.test(route));
+    check("POST /api/admin/reference-refresh: platform admin only, dispatches by key, 300 s limit, 240 s budget", /ownerRequest\(\)/.test(route) && /runReferenceStep\(auth\.admin, key/.test(route) && /maxDuration = 300/.test(route) && /BUDGET_MS/.test(route));
     for (const r of ["level-benchmarks", "clia-waived"]) check(`/api/admin/${r} JSON path delegates to the same step (multipart upload kept)`, /runReferenceStep\(auth\.admin/.test(src(`src/app/api/admin/${r}/route.ts`)) && /multipart\/form-data/.test(src(`src/app/api/admin/${r}/route.ts`)));
     const cron = src("src/app/api/cron/refresh-reference/route.ts");
     check("cron: same loaders, resumable sources looped with a deadline, follow-up request for what is left", /runReferenceUntil\(db, s\.key, deadline\)/.test(cron) && /after\(async/.test(cron) && /chain/.test(cron) && /runReferenceStep/.test(cron));

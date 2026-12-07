@@ -19,11 +19,11 @@ import { createAdminClient } from "@/lib/supabase/admin";
 // response. The GitHub Action (scripts/refresh-reference.mjs) also loads every
 // source without a time limit.
 export const dynamic = "force-dynamic";
-// Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
+// 300 s (Vercel fluid compute limit): reading one CMS change-request PDF can take close to a minute.
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
-const BUDGET_MS = 45_000;
+const BUDGET_MS = 240_000;
 const MAX_CHAIN = 20;
 
 function authorized(req: Request): boolean {

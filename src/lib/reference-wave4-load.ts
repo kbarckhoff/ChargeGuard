@@ -1456,8 +1456,8 @@ async function readExistingClia(db: any): Promise<{ rows: CliaCrRow[]; sourced: 
 
 /** Read one transmittal: its documents, hits merged into the job. */
 /** Time kept back before starting another CR document inside a request (download + PDF read). */
-const DOC_RESERVE_MS = 15_000;
-async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets: ReadSheets, deadline: number, docReserve = DOC_RESERVE_MS) {
+const DOC_RESERVE_MS = 55_000;
+async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets: ReadSheets, deadline: number, docReserve = DOC_RESERVE_MS, ctr: { n: number } = { n: 0 }) {
   let links: string[] = [];
   if (c.detail) links = transmittalDocLinks(await pageHtml(c.detail, f, deadline), c.id, c.detail);
   if (c.pdf && !links.includes(c.pdf)) links.unshift(c.pdf);
@@ -1467,7 +1467,9 @@ async function readTransmittal(job: CliaJob, c: CliaCand, f: Fetcher, readSheets
     if (found && /\/mm\d+|mln/i.test(url)) continue;   // the MLN article repeats the CR
     // Downloading and reading a CR PDF can take several seconds; never start one too close to the
     // request limit (the step saves and the next request picks up here).
-    if (docReserve && Date.now() > deadline - docReserve) throw new DeadlineError("budget spent before the next document");
+    // The first document of a request always starts, so every request makes progress.
+    if (docReserve && ctr.n > 0 && Date.now() > deadline - docReserve) throw new DeadlineError("budget spent before the next document");
+    ctr.n++;
     const got = await fetchBuf(url, f, deadline);
     if (!got) { job.docs.push({ id: c.id, url, hits: 0, exempt: 0, error: "not downloadable" }); continue; }
     const { tables, texts } = await readAnyFile(got.buf, url.split("/").pop() || url, readSheets);
@@ -1501,6 +1503,7 @@ export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; co
   if (!readSheets) throw new Error("stepCliaWaived needs readSheets");
   const deadline = stepDeadline(o);
   const stepStart = Date.now();
+  const docsThisRequest = { n: 0 };
   const reserve = o.reserveMs ?? 2000;
   // Inside a time-limited request read one transmittal at a time (PDF reading is CPU-bound and
   // cannot be interrupted); without a deadline (the GitHub Action) read 4 at a time.
@@ -1554,7 +1557,7 @@ export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; co
       if (!live.length) continue;
       // Keep time back for one more document only in a full-length request (tests use short budgets).
       const docReserve = Number.isFinite(deadline) && deadline - stepStart >= 30_000 ? DOC_RESERVE_MS : 0;
-      const res = await Promise.allSettled(live.map((c) => readTransmittal(job!, c, f, readSheets, deadline, docReserve)));
+      const res = await Promise.allSettled(live.map((c) => readTransmittal(job!, c, f, readSheets, deadline, docReserve, docsThisRequest)));
       res.forEach((r, i) => { if (r.status === "fulfilled") live[i].done = true; else if (!(r.reason instanceof DeadlineError)) { live[i].done = true; job!.docs.push({ id: live[i].id, url: live[i].detail || "", hits: 0, exempt: 0, error: String(r.reason?.message || r.reason) }); } });
       worked = true;
       await save();
