@@ -91,6 +91,37 @@ export function nextRelease(cadence: Cadence, from: Date): Date | null {
   return new Date(Date.UTC(y + 1, 0, 1));
 }
 
+/** The most recent release date on or before `now` (quarterly: Jan/Apr/Jul/Oct 1; annual: Jan 1). */
+export function lastRelease(cadence: Cadence, now: Date = new Date()): Date | null {
+  if (cadence === "manual") return null;
+  const y = now.getUTCFullYear();
+  if (cadence === "annual") return new Date(Date.UTC(y, 0, 1));
+  let best = Date.UTC(y, 0, 1);
+  for (const m of Q_MONTHS) { const d = Date.UTC(y, m, 1); if (d <= now.getTime()) best = d; }
+  return new Date(best);
+}
+
+/** A loaded-source row (cms_reference_sources) as the scheduler reads it. */
+export interface LoadedSourceRow { key: string; status: string | null; last_refreshed: string | null }
+
+/**
+ * Sources the daily refresh should run, from what is actually loaded: never
+ * loaded, last load failed, or loaded before the latest CMS release date. A
+ * source that loaded fine after the latest release is left alone, so a daily
+ * check costs nothing until CMS publishes again; a failed load retries the
+ * next day instead of waiting for the next quarter.
+ */
+export function dueFromLoaded(rows: LoadedSourceRow[], now: Date = new Date()): SourceStatus[] {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  return allSourceStatus(now).filter((s) => {
+    if (!s.free || s.cadence === "manual") return false;
+    const r = byKey.get(s.key);
+    if (!r || r.status !== "ok" || !r.last_refreshed) return true;
+    const rel = lastRelease(s.cadence, now);
+    return !!rel && new Date(r.last_refreshed).getTime() < rel.getTime();
+  });
+}
+
 export interface SourceStatus extends ReferenceSource {
   nextDue: Date | null;   // when the next release should be ingested
   overdue: boolean;       // a release after the loaded one is already out

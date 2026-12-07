@@ -1237,7 +1237,9 @@ export const CLIA_ARCHIVE_INDEX: Record<number, string> = {
 export const CLIA_CR_MIN = 100;
 export const CLIA_CODE_RE = /^[0-9]{4}[0-9A-Z]$|^[A-Z][0-9]{4}$/;
 export const CLIA_SOURCE_TEXT = "Built from CMS New Waived Tests change requests (CMS retired the single list)";
-export const transmittalIndexUrl = (year: number) => CLIA_ARCHIVE_INDEX[year] && year < 2013 ? CLIA_ARCHIVE_INDEX[year] : `${TRANSMITTALS_BASE}/${year}-transmittals?items_per_page=All`;
+// CMS stopped honoring items_per_page=All (the page comes back with no table);
+// 100 per page works, and the loader follows each page's "next" link.
+export const transmittalIndexUrl = (year: number) => CLIA_ARCHIVE_INDEX[year] && year < 2013 ? CLIA_ARCHIVE_INDEX[year] : `${TRANSMITTALS_BASE}/${year}-transmittals?items_per_page=100`;
 
 export interface TransmittalRow { id: string; title: string; year: number; issued: string | null; cr: string | null; detail: string | null; pdf: string | null }
 const stripTags = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&#8230;|&hellip;/g, "…").replace(/&#039;|&#39;/g, "'").replace(/&quot;/g, "\"").replace(/\s+/g, " ").trim();
@@ -1522,6 +1524,7 @@ export async function stepCliaWaived(db: any, o: StepOpts & { full?: boolean; co
         const html = await pageHtml(it.url, f, deadline);
         if (!html) { it.error = "index page not readable"; if (it.year >= 2013) job!.notes.push(`${it.year} transmittal list could not be read`); it.done = true; return; }
         const { rows, next } = parseTransmittalIndex(html, it.year, it.url);
+        if (!rows.length && it.year >= 2013 && !/[?&]page=\d/.test(it.url)) job!.notes.push(`${it.year} transmittal list had no rows (CMS page layout may have changed)`);
         for (const r of rows) if (isCliaTransmittal(r.title) && !job!.cands.some((c) => c.id === r.id)) job!.cands.push({ ...r, done: false });
         if (next && !job!.index.some((x) => x.url === next) && job!.index.filter((x) => x.year === it.year).length < 40) job!.index.push({ url: next, year: it.year, done: false });
         it.done = true;

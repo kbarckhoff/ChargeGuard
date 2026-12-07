@@ -1,10 +1,13 @@
 import { NextResponse, after } from "next/server";
-import { dueSources, allSourceStatus } from "@/lib/reference-sources";
+import { dueFromLoaded, allSourceStatus } from "@/lib/reference-sources";
 import { runReferenceStep, runReferenceUntil, loaderKind, type RefreshStep } from "@/lib/reference-dispatch";
 import { createAdminClient } from "@/lib/supabase/admin";
 
-// Vercel Cron hits this on the CMS release calendar (see vercel.json). It finds
-// every free source whose next release is out and refreshes it through the same
+// Vercel Cron hits this every day (see vercel.json). It reads what is loaded
+// (cms_reference_sources) and refreshes every free source that was never
+// loaded, failed last time, or was loaded before the latest CMS release date.
+// Nobody has to press a button: new releases load the day they are due and a
+// failed load retries the next day. It refreshes each source through the same
 // loaders as the References page button (reference-dispatch.ts), validating each
 // download before it replaces live data. Guarded by CRON_SECRET so only the
 // scheduler (or an authorized manual trigger) can run it.
@@ -45,9 +48,15 @@ export async function GET(req: Request) {
   const force = (url.searchParams.get("force") || "").split(",").map((s) => s.trim()).filter(Boolean);
   const chain = Math.max(0, parseInt(url.searchParams.get("chain") || "0", 10) || 0);
 
+  const db = createAdminClient();
+  let loaded: { key: string; status: string | null; last_refreshed: string | null }[] = [];
+  if (!force.length) {
+    const { data } = await db.from("cms_reference_sources").select("key, status, last_refreshed");
+    loaded = (data as any[]) || [];
+  }
   const due = (force.length
     ? allSourceStatus().filter((s) => force.includes(s.key))
-    : dueSources()
+    : dueFromLoaded(loaded)
   ).filter((s) => s.free && s.cadence !== "manual" && loaderKind(s.key) && loaderKind(s.key) !== "manual");
 
   if (dry) {
@@ -58,7 +67,6 @@ export async function GET(req: Request) {
     });
   }
 
-  const db = createAdminClient();
   const deadline = t0 + BUDGET_MS;
   const results: RefreshStep[] = [];
   const deferred: string[] = [];

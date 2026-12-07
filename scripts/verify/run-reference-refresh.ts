@@ -203,7 +203,7 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     if (o.delayMs) await sleep(o.delayMs);
     for (const [k, n] of cms.failures) if (url.includes(k) && n > 0) { cms.failures.set(k, n - 1); return resp(503, "Service Unavailable", "text/html"); }
     const yearsAllowed = (y: number) => !o.years || o.years.includes(y);
-    let m = url.match(/\/transmittals\/(\d{4})-transmittals\?items_per_page=All(&page=(\d+))?$/);
+    let m = url.match(/\/transmittals\/(\d{4})-transmittals\?items_per_page=100(&page=(\d+))?$/);
     if (m) {
       const y = +m[1];
       if (!yearsAllowed(y)) return resp(200, indexHtml(y, []), "text/html");
@@ -341,13 +341,13 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
   {
     const r = idx2025.rows.find((x) => x.id === "R13465CP");
     check("index page: rows read from the Drupal table (id, subject, issue date, CR #, transmittal page)", idx2025.rows.length === 4 && !!r && r.title === "New Waived Tests" && r.issued === "2025-11-14" && r.cr === "14273" && r.detail === `${TRANSMITTALS_BASE}/2025-transmittals/r13465cp`, idx2025.rows);
-    check("index page: next-page link followed (?items_per_page=All&page=1)", idx2025.next === `${TRANSMITTALS_BASE}/2025-transmittals?items_per_page=All&page=1`, idx2025.next);
+    check("index page: next-page link followed (?items_per_page=100&page=1)", idx2025.next === `${TRANSMITTALS_BASE}/2025-transmittals?items_per_page=100&page=1`, idx2025.next);
     const keep = idx2025.rows.filter((x) => isCliaTransmittal(x.title)).map((x) => x.id);
     check("subject filter keeps New Waived Tests and the (truncated) CLFS update, drops the rest", JSON.stringify(keep.sort()) === JSON.stringify(["R13390CP", "R13465CP"]), keep);
     check("subject filter: quarterly CLFS + CLIA update title, CLIA edits, not I/OCE", isCliaTransmittal("October 2026 Quarterly Update to the Clinical Laboratory Fee Schedule (CLFS) and Clinical…") && isCliaTransmittal("Clinical Laboratory Improvement Amendments of 1988 (CLIA) Edits") && !isCliaTransmittal("January 2026 Integrated Outpatient Code Editor (I/OCE) Specifications"));
     const links = transmittalDocLinks(fx("clia-cr/r13465cp_detail.html").toString("utf8"), "R13465CP", `${TRANSMITTALS_BASE}/2025-transmittals/r13465cp`);
     check("transmittal page: CR PDF first, MLN article last, menu and footer PDFs ignored", JSON.stringify(links) === JSON.stringify(["https://www.cms.gov/files/document/r13465cp.pdf", "https://www.cms.gov/files/document/mm14273-new-waived-tests.pdf"]), links);
-    check("archived years use the CMS web archive links; 2013 on use the live list with all rows", transmittalIndexUrl(2011) === CLIA_ARCHIVE_INDEX[2011] && transmittalIndexUrl(2013) === `${TRANSMITTALS_BASE}/2013-transmittals?items_per_page=All`);
+    check("archived years use the CMS web archive links; 2013 on use the live list with all rows", transmittalIndexUrl(2011) === CLIA_ARCHIVE_INDEX[2011] && transmittalIndexUrl(2013) === `${TRANSMITTALS_BASE}/2013-transmittals?items_per_page=100`);
   }
   {
     const p = parseWaivedCrText(fx("clia-cr/r13465cp.txt").toString("utf8"));
@@ -399,9 +399,9 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     check("progress label while reading change requests ('Reading waived-test change requests, 12 of 29')", labels.some((l) => /^Reading waived-test change requests, \d+ of \d+$/.test(l)), labels.slice(0, 4));
     const early = await stepCliaWaived(new MiniDb(), { fetcher: fakeCms(crs, { delayMs: 5 }).f, readSheets: appReadSheets, now: NOW, budgetMs: 1, reserveMs: 0, concurrency: 2 });
     check("progress label while reading the yearly lists ('Reading CMS transmittal lists, 2 of 17')", early.status === "partial" && /^Reading CMS transmittal lists, \d+ of \d+$/.test(early.progress?.label || ""), early.progress);
-    const idxCalls = cms.calls.filter((u) => /transmittals\?items_per_page=All/.test(u) || Object.values(CLIA_ARCHIVE_INDEX).includes(u));
+    const idxCalls = cms.calls.filter((u) => /transmittals\?items_per_page=100/.test(u) || Object.values(CLIA_ARCHIVE_INDEX).includes(u));
     const years = [...new Set(idxCalls.map((u) => +(u.match(/(\d{4})-transmittals/)?.[1] || u.match(/(\d{4})(?:-T|Trans)/)?.[1] || 0)))].sort();
-    check("first build reads every year 2010 to 2026 (archive for 2010 to 2012) and follows the 2025 pager", years.join() === Array.from({ length: 17 }, (_, i) => 2010 + i).join() && cms.calls.includes(`${TRANSMITTALS_BASE}/2025-transmittals?items_per_page=All&page=1`), years);
+    check("first build reads every year 2010 to 2026 (archive for 2010 to 2012) and follows the 2025 pager", years.join() === Array.from({ length: 17 }, (_, i) => 2010 + i).join() && cms.calls.includes(`${TRANSMITTALS_BASE}/2025-transmittals?items_per_page=100&page=1`), years);
     const T = db.tables.clia_waived_tests;
     const by = (c: string) => T.find((x) => x.hcpcs === c);
     check(`at least 100 distinct waived codes (${T.length}), every code CPT / HCPCS shaped, stale code gone`, T.length >= 100 && T.every((x) => CLIA_CODE_RE.test(x.hcpcs)) && !by("99999"), T.length);
@@ -423,7 +423,7 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     const newCr: FakeCr = { id: "R14100CP", year: 2026, issued: "2026-11-20", eff: "2027-01-01", title: "New Waived Tests", cr: "14700", pdf: makePdf(crText({ num: "14100", cr: "14700", issued: "2026-11-20", eff: "2027-01-01", codes: [["87914", "TEST new 2027 kit"], ["87880", "TEST strep kit (again)"]] })), detail: true };
     const cms2 = fakeCms([...crs, newCr]);
     const r = await runToEnd((s) => stepCliaWaived(db, { ...s, readSheets: appReadSheets, now: NOW }), { fetcher: cms2.f, store: memoryJobStore() });
-    const idx = cms2.calls.filter((u) => /transmittals\?items_per_page=All/.test(u) || Object.values(CLIA_ARCHIVE_INDEX).includes(u));
+    const idx = cms2.calls.filter((u) => /transmittals\?items_per_page=100/.test(u) || Object.values(CLIA_ARCHIVE_INDEX).includes(u));
     check("later refresh reads only 2026 and 2025", r.status === "loaded" && idx.every((u) => /(2026|2025)-transmittals/.test(u)) && idx.some((u) => /2026-transmittals/.test(u)) && r.detail?.mode === "incremental", { status: r.status, idx, problems: r.problems });
     const T = db.tables.clia_waived_tests;
     check("new code added from the new CR; older codes keep their first CR", T.length === n0 + 1 && T.find((x) => x.hcpcs === "87914")?.source_transmittal === "R14100CP" && T.find((x) => x.hcpcs === "87880")?.source_transmittal === "R2132CP", { n0, n: T.length });

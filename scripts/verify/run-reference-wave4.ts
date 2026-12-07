@@ -26,7 +26,7 @@ import { ENDO_FAMILIES, peerShares, measureApcLevels } from "@/lib/level-distrib
 import { runRegisterClaimsRules, qwRequiredCodes } from "@/lib/register-rules";
 import { runEngine, type EngineFinding, type EngineInputs } from "@/lib/scan-engine";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
-import { REFERENCE_SOURCES, dueSources } from "@/lib/reference-sources";
+import { REFERENCE_SOURCES, dueSources, dueFromLoaded, lastRelease } from "@/lib/reference-sources";
 import { readRefVintage, compactVintage, vintageChanges } from "@/lib/engagement-snapshot";
 import { SOURCES } from "@/lib/scan-jobs";
 import { loadClaims } from "./golden-load";
@@ -333,6 +333,20 @@ function fakeDataCms(o: { physician: any[]; outpatient: any[]; catalogDown?: boo
     const reg = REFERENCE_SOURCES.filter((s) => keys.includes(s.key));
     check("registry: three sources, cadence annual / quarterly / quarterly, free, source URL", reg.length === 3 && reg.find((s) => s.key === "level_benchmarks")!.cadence === "annual" && reg.filter((s) => s.cadence === "quarterly").length === 2 && reg.every((s) => s.free && /^https:\/\//.test(s.cmsUrl)));
     check("cron: not-yet-loaded sources are due (first scheduled run loads them)", keys.every((k) => dueSources(new Date("2026-12-01")).some((s) => s.key === k)));
+    {
+      const now = new Date("2026-12-07T07:00:00Z");
+      const due = dueFromLoaded([
+        { key: "addendum_b", status: "ok", last_refreshed: "2026-10-09T00:00:00Z" },  // loaded after the Oct 1 release: not due
+        { key: "clia_waived", status: "error", last_refreshed: null },                // failed: retried daily
+        { key: "asp", status: "ok", last_refreshed: "2026-09-20T00:00:00Z" },         // loaded before Oct 1: due
+      ], now).map((s) => s.key);
+      check("daily cron: loaded after the latest release is skipped; a failed or stale source is due; a never-loaded source is due",
+        !due.includes("addendum_b") && due.includes("clia_waived") && due.includes("asp") && due.includes("lab_ncd"), due);
+      check("daily cron: latest release is Oct 1 in December, Jan 1 on New Year's Day",
+        lastRelease("quarterly", now)!.toISOString().slice(0, 10) === "2026-10-01" && lastRelease("quarterly", new Date("2027-01-01T08:00:00Z"))!.toISOString().slice(0, 10) === "2027-01-01");
+      const vj = JSON.parse(require("fs").readFileSync(require("path").join(__dirname, "../../../vercel.json"), "utf8"));
+      check("vercel.json: the reference refresh runs every day", vj.crons.some((c: any) => c.path === "/api/cron/refresh-reference" && /^\d+ \d+ \* \* \*$/.test(c.schedule)), vj.crons);
+    }
     const refresh = fs.readFileSync(path.join(ROOT, "src/lib/reference-refresh.ts"), "utf8");
     check("cron / ?force=<key> path routes the three keys to their loaders", /s\.key === "level_benchmarks" \|\| s\.key === "clia_waived" \|\| s\.key === "lab_ncd"/.test(refresh));
     const mjs = fs.readFileSync(path.join(ROOT, "scripts/refresh-reference.mjs"), "utf8");
