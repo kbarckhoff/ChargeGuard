@@ -469,6 +469,8 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     check("POST /api/admin/reference-refresh: platform admin only, dispatches by key, 300 s limit, 240 s budget", /ownerRequest\(\)/.test(route) && /runReferenceStep\(auth\.admin, key/.test(route) && /maxDuration = 300/.test(route) && /BUDGET_MS/.test(route));
     for (const r of ["level-benchmarks", "clia-waived"]) check(`/api/admin/${r} JSON path delegates to the same step (multipart upload kept)`, /runReferenceStep\(auth\.admin/.test(src(`src/app/api/admin/${r}/route.ts`)) && /multipart\/form-data/.test(src(`src/app/api/admin/${r}/route.ts`)));
     const cron = src("src/app/api/cron/refresh-reference/route.ts");
+    const mw = src("src/lib/supabase/middleware.ts");
+    check("cron: the sign-in middleware lets /api/cron/ through before the login redirect (it was answering 307, so the daily refresh never ran)", mw.indexOf('path.startsWith("/api/cron/")') > 0 && mw.indexOf('path.startsWith("/api/cron/")') < mw.indexOf("if (!user)") && /CRON_SECRET/.test(cron) && /return false; \/\/ must be configured/.test(cron));
     check("cron: same loaders, resumable sources looped with a deadline, follow-up request for what is left", /runReferenceUntil\(db, s\.key, deadline\)/.test(cron) && /after\(async/.test(cron) && /chain/.test(cron) && /runReferenceStep/.test(cron));
     const page = src("src/app/references/page.tsx");
     check("References page: no refresh buttons; every source with a loader says it updates automatically; manual sources show a note", !/LoadSourceButton|Refresh now|Load now/.test(page) && /Updates automatically/.test(page) && /MANUAL_NOTE\[s\.key\]/.test(page) && !/LOAD_ROUTE/.test(page));

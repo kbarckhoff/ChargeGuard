@@ -42,6 +42,12 @@ export async function updateSession(request: NextRequest) {
   if (path.startsWith("/api/auth/otp") || path === "/auth/callback") {
     return supabaseResponse;
   }
+  // Scheduled jobs (Vercel Cron) have no user session; the route itself
+  // requires CRON_SECRET. Redirecting them to the login page meant the daily
+  // reference refresh never ran.
+  if (path.startsWith("/api/cron/")) {
+    return supabaseResponse;
+  }
 
   // Not signed in: only the landing + login pages are public.
   if (!user) {

@@ -108,7 +108,7 @@ export default async function BenchmarksPage() {
             <div>
               <h2 className="text-sm font-semibold text-[#0f172a]">CMS reference data</h2>
               <p className="text-[13px] text-[#64748b] mt-1">
-                Every priced CDM line is benchmarked against these public CMS fee schedules. {staleCount > 0 ? `${staleCount} ${staleCount === 1 ? "source is" : "sources are"} behind the current release.` : "All sources are current."}
+                Every priced CDM line is benchmarked against these public CMS fee schedules. Updates automatically: each source is checked every day and loaded as soon as CMS posts a new release; a failed download retries the next day. {staleCount > 0 ? `${staleCount} ${staleCount === 1 ? "source is" : "sources are"} behind the current release.` : "All sources are current."}
               </p>
             </div>
           </div>
@@ -190,8 +190,6 @@ export default async function BenchmarksPage() {
                   )}
                   {loaderKind(s.key) === "manual" ? (
                     <p className="mt-3 text-[11px] text-[#64748b]">{MANUAL_NOTE[s.key] || "Updated by hand."}</p>
-                  ) : loaderKind(s.key) ? (
-                    <p className="mt-3 text-[11px] text-[#64748b]">Updates automatically: checked every day and loaded as soon as CMS posts a new release. A failed download retries the next day.</p>
                   ) : null}
                 </div>
               );
