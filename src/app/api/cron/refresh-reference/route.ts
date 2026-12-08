@@ -1,5 +1,5 @@
 import { NextResponse, after } from "next/server";
-import { dueFromLoaded, allSourceStatus } from "@/lib/reference-sources";
+import { dueFromLoaded, allSourceStatus, type LoadedSourceRow } from "@/lib/reference-sources";
 import { runReferenceStep, runReferenceUntil, loaderKind, type RefreshStep } from "@/lib/reference-dispatch";
 import { createAdminClient } from "@/lib/supabase/admin";
 
@@ -49,9 +49,9 @@ export async function GET(req: Request) {
   const chain = Math.max(0, parseInt(url.searchParams.get("chain") || "0", 10) || 0);
 
   const db = createAdminClient();
-  let loaded: { key: string; status: string | null; last_refreshed: string | null }[] = [];
+  let loaded: LoadedSourceRow[] = [];
   if (!force.length) {
-    const { data } = await db.from("cms_reference_sources").select("key, status, last_refreshed");
+    const { data } = await db.from("cms_reference_sources").select("key, status, last_refreshed, vintage");
     loaded = (data as any[]) || [];
   }
   const due = (force.length

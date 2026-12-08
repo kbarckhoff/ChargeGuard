@@ -81,7 +81,7 @@ export default async function BenchmarksPage() {
   // is behind when its last good load is older than the latest CMS release date,
   // so the page and the automation always agree. Level benchmarks carry a data
   // year (CY2024 data is the newest CMS publishes in 2026), not a release label.
-  const dueKeys = new Set(dueFromLoaded(Object.values(refreshByKey).map((r: any) => ({ key: r.key, status: r.status ?? null, last_refreshed: r.last_refreshed ?? null }))).map((s) => s.key));
+  const dueKeys = new Set(dueFromLoaded(Object.values(refreshByKey).map((r: any) => ({ key: r.key, status: r.status ?? null, last_refreshed: r.last_refreshed ?? null, vintage: r.vintage ?? null }))).map((s) => s.key));
   const isBehind = (s: SourceStatus): boolean => {
     if (s.cadence === "manual") return false;
     const meta = refreshByKey[s.key] || (s.key === "addendum_a" ? refreshByKey["addendum_b"] : undefined);

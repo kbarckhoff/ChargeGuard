@@ -55,7 +55,8 @@ function quarterCandidates(now = new Date()) {
   for (const yy of [y + 1, y, y - 1]) {
     for (let qi = 3; qi >= 0; qi--) {
       const start = Date.UTC(yy, qi * 3, 1);
-      if (start <= now.getTime() + 35 * 86400000) out.push({ m: QMONTH[qi], y: yy, qn: qi + 1, letter: "ABCD"[qi], start });
+      // Only quarters already in effect (a January file posted in December waits until January 1).
+      if (start <= now.getTime()) out.push({ m: QMONTH[qi], y: yy, qn: qi + 1, letter: "ABCD"[qi], start });
     }
   }
   out.sort((a, b) => b.start - a.start);

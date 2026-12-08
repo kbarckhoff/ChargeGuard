@@ -102,7 +102,21 @@ export function lastRelease(cadence: Cadence, now: Date = new Date()): Date | nu
 }
 
 /** A loaded-source row (cms_reference_sources) as the scheduler reads it. */
-export interface LoadedSourceRow { key: string; status: string | null; last_refreshed: string | null }
+export interface LoadedSourceRow { key: string; status: string | null; last_refreshed: string | null; vintage?: string | null }
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+/** Quarter (year*10 + q) named by a release label like "October 2026" or "2026 Q4"; null when the label names no quarter. */
+export function vintageQuarter(v: string | null | undefined): number | null {
+  const t = String(v || "").toLowerCase();
+  let m = t.match(/(20\d\d)\s*q([1-4])/) || null;
+  if (m) return +m[1] * 10 + +m[2];
+  m = t.match(/(january|february|march|april|may|june|july|august|september|october|november|december)\s+(20\d\d)/);
+  if (m) return +m[2] * 10 + Math.floor(MONTHS.indexOf(m[1]) / 3) + 1;
+  return null;
+}
+/** Sources whose label is not a CMS release quarter (CLIA = newest change request; level mix = data year). */
+const NO_QUARTER_CHECK = new Set(["clia_waived", "level_benchmarks"]);
+const RETRY_BEHIND_MS = 3 * 86400000;
 
 /**
  * Sources the daily refresh should run, from what is actually loaded: never
@@ -118,7 +132,12 @@ export function dueFromLoaded(rows: LoadedSourceRow[], now: Date = new Date()): 
     const r = byKey.get(s.key);
     if (!r || r.status !== "ok" || !r.last_refreshed) return true;
     const rel = lastRelease(s.cadence, now);
-    return !!rel && new Date(r.last_refreshed).getTime() < rel.getTime();
+    if (rel && new Date(r.last_refreshed).getTime() < rel.getTime()) return true;
+    // Loaded after the release date but CMS had not posted the new quarter yet
+    // (the load fell back to the previous one): try again every few days until it appears.
+    const q = s.cadence === "quarterly" && !NO_QUARTER_CHECK.has(s.key) ? vintageQuarter(r.vintage) : null;
+    const curQ = now.getUTCFullYear() * 10 + Math.floor(now.getUTCMonth() / 3) + 1;
+    return q != null && q < curQ && now.getTime() - new Date(r.last_refreshed).getTime() >= RETRY_BEHIND_MS;
   });
 }
 

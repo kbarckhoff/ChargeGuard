@@ -14,6 +14,7 @@
 import { createClient } from "@supabase/supabase-js";
 import type { SourceStatus } from "./reference-sources";
 import { normalizeHcpcs } from "./cms-reference";
+import { releaseRank, rankLabel } from "./reference-wave4-load";
 
 // One reference row, keyed by normalized HCPCS. Mirrors the columns in the
 // cms_reference table and the CmsReference shape used by the scan.
@@ -80,28 +81,52 @@ function pick(row: Record<string, any>, ...needles: string[]): any {
   return undefined;
 }
 
-/** Resolve the newest ASP Pricing File zip URL from the CMS ASP landing page. */
-async function resolveAspZipUrl(landing: string): Promise<string> {
+/**
+ * The ASP payment-limit zip in effect today, from the links on the CMS ASP page.
+ * CMS names them "october-2026-medicare-part-b-payment-limit-files-final.zip",
+ * "january-2027-asp-drug-payment-limit-files-preliminary-file.zip", older ones
+ * "october-2025-asp-pricing-final-file.zip". The newest release whose quarter has
+ * started wins (a January file posted in December is not in effect yet); a final
+ * file beats a preliminary one for the same quarter. Crosswalk and vaccine files
+ * are skipped.
+ */
+export function pickAspZip(hrefs: string[], now: Date = new Date()): { url: string; rank: number } | null {
+  const nowRank = now.getUTCFullYear() * 100 + now.getUTCMonth() + 1;
+  const cands = hrefs
+    .map((h) => (h.startsWith("http") ? h : `https://www.cms.gov${h.startsWith("/") ? "" : "/"}${h}`))
+    .filter((u) => /\.zip$/i.test(u) && /asp|payment[-_ ]?limit/i.test(u) && !/crosswalk|ndc|vaccine|noc|oppa/i.test(u))
+    .map((url) => ({ url, rank: releaseRank(url.split("/").pop() || url), prelim: /prelim/i.test(url) }))
+    .filter((c) => c.rank > 0 && c.rank <= nowRank);
+  if (!cands.length) return null;
+  cands.sort((a, b) => b.rank - a.rank || Number(a.prelim) - Number(b.prelim));
+  return { url: cands[0].url, rank: cands[0].rank };
+}
+
+async function resolveAspZipUrl(landing: string): Promise<{ url: string; rank: number }> {
   const html = await (await fetch(landing, { headers: { "User-Agent": UA } })).text();
-  // CMS posts downloads under /files/zip/<name>.zip. Collect candidates that
-  // look like the ASP *pricing* file (not the NDC-HCPCS crosswalk).
-  const hrefs = Array.from(html.matchAll(/href="([^"]+\.zip)"/gi)).map((m) => m[1]);
-  const abs = hrefs.map((h) => (h.startsWith("http") ? h : `https://www.cms.gov${h}`));
-  const pricing = abs.filter((u) => /asp/i.test(u) && /pric/i.test(u) && !/crosswalk|ndc/i.test(u));
-  const pool = pricing.length ? pricing : abs.filter((u) => /asp/i.test(u));
-  if (!pool.length) throw new Error("no ASP zip link found on CMS landing page (page layout may have changed)");
-  // Prefer the most recent by any yyyy or yyyy-mm in the filename.
-  pool.sort((a, b) => (b.match(/20\d\d/g)?.pop() || "").localeCompare(a.match(/20\d\d/g)?.pop() || ""));
-  return pool[0];
+  const hrefs = Array.from(html.matchAll(/href="([^"]+\.zip)"/gi)).map((m) => m[1].replace(/&amp;/g, "&"));
+  const pick = pickAspZip(hrefs);
+  if (!pick) throw new Error("no current ASP payment-limit zip found on the CMS ASP page (page layout may have changed)");
+  return pick;
+}
+
+/** The table inside the ASP zip: .xlsx first, then the CSV (CMS ships a Section 508 CSV beside the old-style .xls), never the crosswalk. */
+export function pickAspEntry(names: string[]): string | null {
+  const all = names.filter((n) => !/crosswalk|ndc|__macosx|not payable/i.test(n));
+  // The zip also carries "Drugs Not Payable Under Part B"; the payment-limit table is the one we want.
+  const main = all.filter((n) => /payment limit|pricing|asp/i.test(n));
+  const ok = main.length ? main : all;
+  return ok.find((n) => /\.xlsx$/i.test(n)) || ok.find((n) => /\.csv$/i.test(n)) || ok.find((n) => /\.xls$/i.test(n)) || null;
 }
 
 /** Parse an ASP pricing workbook buffer into reference rows. */
-async function parseAspWorkbook(buf: ArrayBuffer): Promise<ParsedRow[]> {
+export async function parseAspWorkbook(buf: ArrayBuffer): Promise<ParsedRow[]> {
   const AdmZip: any = (await import("adm-zip" as any)).default;
   const { readWorkbook, sheetRows } = await import("./sheet");
   const zip = new AdmZip(Buffer.from(buf));
-  const entry = zip.getEntries().find((e: any) => /\.(xlsx|xls|csv)$/i.test(e.entryName) && !/crosswalk|ndc/i.test(e.entryName))
-    || zip.getEntries().find((e: any) => /\.(xlsx|xls|csv)$/i.test(e.entryName));
+  const entries: any[] = zip.getEntries();
+  const name = pickAspEntry(entries.map((e) => e.entryName));
+  const entry = name ? entries.find((e) => e.entryName === name) : null;
   if (!entry) throw new Error("no xlsx/csv inside the ASP zip");
   const wb = await readWorkbook(entry.getData());
   // Header row varies; scan the first ~12 rows for one containing "HCPCS".
@@ -151,9 +176,24 @@ async function resolveNcciZipUrl(landing: string, mustMatch: RegExp): Promise<st
   });
   const pool = abs.filter((u) => /\.zip$/i.test(u) && mustMatch.test(u) && !NCCI_CHANGE.test(u));
   if (!pool.length) throw new Error("no full NCCI zip link on CMS page (only change files, or layout changed)");
-  // Prefer the newest year; among those, the shortest URL (full tables have
-  // plainer names than the long "...additions-deletions-revisions..." ones).
-  pool.sort((a, b) => ((b.match(/20\d\d/g)?.pop() || "").localeCompare(a.match(/20\d\d/g)?.pop() || "")) || (a.length - b.length));
+  // The quarter in effect today: CMS posts next quarter's edits weeks early
+  // ("...2027q1..." in December), so a file whose quarter has not started is
+  // skipped. Among the same quarter, the shortest URL (full tables have plainer
+  // names than the long "...additions-deletions-revisions..." ones).
+  const now = new Date();
+  const curQ = now.getUTCFullYear() * 10 + Math.floor(now.getUTCMonth() / 3) + 1;
+  const qOf = (u: string) => {
+    const f = (u.split("/").pop() || u).toLowerCase();
+    const m = f.match(/(20\d\d)[-_ ]?q([1-4])/) || f.match(/q([1-4])[-_ ]?(20\d\d)/);
+    if (m) return m[1].length === 4 ? +m[1] * 10 + +m[2] : +m[2] * 10 + +m[1];
+    const r = releaseRank(f);
+    return r ? Math.floor(r / 100) * 10 + Math.floor(((r % 100 || 1) - 1) / 3) + 1 : 0;
+  };
+  const inEffect = pool.filter((u) => { const q = qOf(u); return q > 0 && q <= curQ; });
+  const use = inEffect.length ? inEffect : pool.filter((u) => qOf(u) === 0);
+  if (!use.length) throw new Error("no NCCI file for the current quarter on the CMS page yet");
+  use.sort((a, b) => (qOf(b) - qOf(a)) || (a.length - b.length));
+  pool.splice(0, pool.length, ...use);
   return pool[0];
 }
 
@@ -300,7 +340,8 @@ export function quarterCandidates(now = new Date()): { m: string; y: number; qn:
   const y = now.getUTCFullYear();
   for (const yy of [y + 1, y, y - 1]) for (let qi = 3; qi >= 0; qi--) {
     const start = Date.UTC(yy, qi * 3, 1);
-    if (start <= now.getTime() + 35 * 86400000) out.push({ m: QMONTH[qi], y: yy, qn: qi + 1, letter: "ABCD"[qi], start });
+    // Only quarters already in effect: a January file CMS posts in December is not used until January 1.
+    if (start <= now.getTime()) out.push({ m: QMONTH[qi], y: yy, qn: qi + 1, letter: "ABCD"[qi], start });
   }
   return out.sort((a, b) => b.start - a.start).slice(0, 3);
 }
@@ -487,11 +528,10 @@ const REFRESHERS: Record<string, Refresher> = {
     return { rows, vintage };
   },
   asp: async (s) => {
-    const zipUrl = await resolveAspZipUrl(s.cmsUrl);
+    const { url: zipUrl, rank } = await resolveAspZipUrl(s.cmsUrl);
     const buf = await (await fetch(zipUrl, { headers: { "User-Agent": UA } })).arrayBuffer();
     const rows = await parseAspWorkbook(buf);
-    const yr = (zipUrl.match(/20\d\d/g)?.pop()) || new Date().getUTCFullYear();
-    return { rows, vintage: String(yr) };
+    return { rows, vintage: rankLabel(rank) || String(Math.floor(rank / 100)) };
   },
 };
 

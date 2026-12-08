@@ -444,6 +444,39 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     check("manual upload of a list file still replaces the list", up.status === "loaded" && (up.rows || 0) > 40, up.problems);
   }
 
+  {
+    // ASP: the payment-limit file in effect today (live CMS names, Dec 2026), read from the CSV beside the old-style .xls.
+    const { pickAspZip, pickAspEntry, parseAspWorkbook } = await import("@/lib/reference-refresh");
+    const links = ["/files/zip/january-2027-asp-drug-payment-limit-files-preliminary-file.zip", "/files/zip/january-2027-ndc-hcpcs-crosswalk-preliminary-file.zip", "/files/zip/october-2026-medicare-part-b-payment-limit-files-final.zip", "/files/zip/october-2026-ndc-hcpcs-crosswalk-final.zip", "/files/zip/2026-2027-seasonal-vaccine-price-file.zip", "/files/zip/july-2026-medicare-part-b-payment-limit-files.zip", "/files/zip/october-2025-asp-pricing-final-file.zip"];
+    const dec = pickAspZip(links, new Date("2026-12-08T12:00:00Z"));
+    check("ASP: picks the quarter in effect (October 2026 final), not the January preliminary posted early or the 2025 file", dec?.url === "https://www.cms.gov/files/zip/october-2026-medicare-part-b-payment-limit-files-final.zip", dec);
+    const jan = pickAspZip(links, new Date("2027-01-02T12:00:00Z"));
+    check("ASP: on January 2 the January 2027 file is in effect", /january-2027-asp-drug-payment-limit/.test(jan?.url || ""), jan);
+    const names = ["October 2026 Drugs Not Payable Under Part B 091426.xls", "October 2026 Medicare Part B Payment Limit File 091626.xls", "section 508 version of October 2026 Drugs Not Payable Under Part B 091426.csv", "section 508 version of October 2026 Medicare Part B Payment Limit File 091626.csv"];
+    check("ASP: reads the payment-limit CSV (not the .xls, not Drugs Not Payable)", pickAspEntry(names) === names[3], pickAspEntry(names));
+    const AdmZip: any = (await import("adm-zip" as any)).default;
+    const z = new AdmZip();
+    z.addFile(names[2], Buffer.from("Drugs Not Payable,,\n,,\nHCPCS Code,Short Description\nJ9999,x\n"));
+    z.addFile(names[3], Buffer.from('Payment Allowance Limits for Medicare Part B Drugs,,,\n"Effective October 1, 2026 through December 31, 2026",,,\n,,,\nHCPCS Code,Short Description,HCPCS Code Dosage,Payment Limit,Co-insurance Percentage\n90371,Hep b ig im,1 ML,138.229,20.000\nJ1100,Dexamethasone sodium phos,1 MG,0.123,20.000\n'));
+    const rows = await parseAspWorkbook(z.toBuffer());
+    check("ASP: CSV parsed past the title block (code, dosage, payment limit)", rows.length === 2 && rows[1].hcpcs === "J1100" && rows[1].asp === "0.123" && rows[0].dosage === "1 ML", rows);
+  }
+
+  {
+    // Files in effect today, and a quarter CMS posts late keeps being retried.
+    const { quarterCandidates } = await import("@/lib/reference-refresh");
+    const { dueFromLoaded, vintageQuarter } = await import("@/lib/reference-sources");
+    const qc = quarterCandidates(new Date("2026-12-08T12:00:00Z"));
+    check("quarterly files: in December the newest candidate is October 2026, never the January 2027 file posted early", qc[0].m === "october" && qc[0].y === 2026 && !qc.some((c) => c.y === 2027), qc);
+    check("vintage quarter: 'October 2026' and '2026 Q4' are Q4, 'RVU26D' names no quarter", vintageQuarter("October 2026") === 20264 && vintageQuarter("2026 Q4") === 20264 && vintageQuarter("RVU26D") === null);
+    const jan5 = new Date("2027-01-05T12:00:00Z");
+    const late = dueFromLoaded([{ key: "asp", status: "ok", last_refreshed: "2027-01-01T07:00:00Z", vintage: "October 2026" }], jan5).map((x) => x.key);
+    const fresh = dueFromLoaded([{ key: "asp", status: "ok", last_refreshed: "2027-01-04T07:00:00Z", vintage: "October 2026" }], jan5).map((x) => x.key);
+    const cur = dueFromLoaded([{ key: "asp", status: "ok", last_refreshed: "2027-01-01T07:00:00Z", vintage: "January 2027" }], jan5).map((x) => x.key);
+    const clia = dueFromLoaded([{ key: "clia_waived", status: "ok", last_refreshed: "2027-01-01T07:00:00Z", vintage: "October 2026 (CR 14569)" }], jan5).map((x) => x.key);
+    check("CMS posted the new quarter late: loaded on Jan 1 with October 2026, retried after 3 days; not before; not once January is in; CLIA exempt", late.includes("asp") && !fresh.includes("asp") && !cur.includes("asp") && !clia.includes("clia_waived"), { late, fresh, cur, clia });
+  }
+
   // ══ (3) One refresh route for every source ══
   console.log("\n(3) Generic refresh route and button");
   {
