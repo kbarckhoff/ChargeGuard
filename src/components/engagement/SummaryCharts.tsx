@@ -7,20 +7,22 @@
 
 import { money, type Opportunity } from "@/lib/opportunity";
 
+// One accent (Converge blue) in tints, navy for text and totals, slate greys: the same
+// colors as the rest of the product.
 export const DASH = {
   ink: "#0F172A", slate: "#334155", muted: "#64748B", rule: "#E5E9F0",
-  gold: "#F5B82E", goldSoft: "#FCE7B2", teal: "#3E8E9E", tealSoft: "#BFDDE3",
-  palette: ["#3E8E9E", "#2F4858", "#F5B82E", "#8E9AAF", "#C8553D", "#5B8C5A", "#6D597A"],
+  blue: "#197FF9", blue2: "#5DA4FB", blue3: "#A9CEFD", blue4: "#DCEBFE", track: "#EEF2F7",
+  palette: ["#197FF9", "#0F4C9C", "#5DA4FB", "#A9CEFD", "#334155", "#94A3B8", "#DCEBFE"],
 };
 
-/** Dark gradient KPI tile with a gold value (top row). */
+/** KPI tile: white card, navy value, a thin Converge-blue accent (top row). */
 export function KpiTile({ value, label, sub, onClick }: { value: string; label: string; sub?: string; onClick?: () => void }) {
   return (
     <button type="button" onClick={onClick} disabled={!onClick}
-      className="rounded-xl px-5 py-4 text-left shadow-[0_6px_18px_rgba(15,23,42,.18)] disabled:cursor-default enabled:hover:brightness-110 transition"
-      style={{ background: "linear-gradient(160deg,#1E293B 0%,#0F172A 70%)" }}>
-      <div className="text-[28px] font-bold leading-none tabular-nums" style={{ color: DASH.gold }}>{value}</div>
-      <div className="text-[13px] text-white mt-2 font-medium">{label}</div>
+      className="relative overflow-hidden rounded-xl bg-white border border-[#E5E9F0] px-5 py-4 text-left shadow-[0_1px_2px_rgba(15,23,42,.04)] disabled:cursor-default enabled:hover:border-[#A9CEFD] transition">
+      <span className="absolute left-0 top-0 bottom-0 w-[3px]" style={{ background: DASH.blue }} />
+      <div className="text-[12px] font-medium text-[#64748B]">{label}</div>
+      <div className="text-[26px] font-bold leading-tight tabular-nums text-[#0F172A] mt-1">{value}</div>
       {sub ? <div className="text-[11px] text-[#94A3B8] mt-0.5">{sub}</div> : null}
     </button>
   );
@@ -35,8 +37,8 @@ export function Gauge({ value, low, high }: { value: number; low: number; high: 
   const [lx1, ly1] = pt(low / max, R - w / 2 - 2), [lx2, ly2] = pt(low / max, R + w / 2 + 2);
   return (
     <svg viewBox="0 0 240 140" className="w-full max-w-[300px]">
-      <path d={arc(1)} fill="none" stroke="#EDF0F4" strokeWidth={w} />
-      {value > 0 && <path d={arc(value / max)} fill="none" stroke={DASH.teal} strokeWidth={w} />}
+      <path d={arc(1)} fill="none" stroke={DASH.track} strokeWidth={w} />
+      {value > 0 && <path d={arc(value / max)} fill="none" stroke={DASH.blue} strokeWidth={w} />}
       {low > 0 && <line x1={lx1} y1={ly1} x2={lx2} y2={ly2} stroke={DASH.ink} strokeWidth={2} />}
       <text x={cx} y={cy - 6} textAnchor="middle" fontSize={30} fontWeight={600} fill={DASH.ink}>{money(value)}</text>
       <text x={cx - R} y={cy + 20} textAnchor="middle" fontSize={10} fill={DASH.muted}>$0</text>
@@ -89,8 +91,8 @@ export function HBars({ rows, onClick }: { rows: { label: string; value: number 
         <button key={r.label} type="button" onClick={onClick ? () => onClick(r.label) : undefined}
           className="grid grid-cols-[150px_1fr_72px] items-center gap-2 text-left group" disabled={!onClick}>
           <span className="text-[12px] text-[#334155] text-right truncate" title={r.label}>{r.label}</span>
-          <span className="h-[18px] bg-[#F1F5F9] rounded-sm overflow-hidden">
-            <span className="block h-full rounded-sm group-enabled:group-hover:brightness-110" style={{ width: `${Math.max(2, (r.value / max) * 100)}%`, background: DASH.teal }} />
+          <span className="h-[18px] rounded-sm overflow-hidden" style={{ background: DASH.track }}>
+            <span className="block h-full rounded-sm group-enabled:group-hover:brightness-110" style={{ width: `${Math.max(2, (r.value / max) * 100)}%`, background: DASH.blue }} />
           </span>
           <span className="text-[12px] tabular-nums text-[#0F172A]">{money(r.value)}</span>
         </button>
@@ -109,7 +111,7 @@ export function PhaseWaterfall({ opp }: { opp: Opportunity }) {
     const y1 = y(run + p.net), y0 = y(run);
     const el = (
       <g key={p.p}>
-        <rect x={x} y={y1} width={bw} height={Math.max(y0 - y1, p.net > 0 ? 1.5 : 0)} rx={3} fill={i % 2 ? "#7C8799" : DASH.gold} />
+        <rect x={x} y={y1} width={bw} height={Math.max(y0 - y1, p.net > 0 ? 1.5 : 0)} rx={3} fill={i % 2 ? DASH.blue3 : DASH.blue2} />
         <text x={x + bw / 2} y={y1 - 6} textAnchor="middle" fontSize={12} fontWeight={600} fill={DASH.ink}>{money(p.net)}</text>
         <text x={x + bw / 2} y={top + H + 18} textAnchor="middle" fontSize={11} fill={DASH.slate}>Phase {p.p}</text>
         <text x={x + bw / 2} y={top + H + 32} textAnchor="middle" fontSize={10} fill="#94A3B8">{p.name}</text>

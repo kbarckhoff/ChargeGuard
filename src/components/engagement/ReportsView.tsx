@@ -156,15 +156,16 @@ export function ReportsView(p: {
             const blocked = clientBlocked && !r.internal;
             return (
               <div key={r.key} className="bg-white rounded-xl border border-[#E5E9F0] overflow-hidden flex flex-col">
-                <div className="px-5 py-4" style={{ background: "linear-gradient(160deg,#1E293B 0%,#0F172A 75%)" }}>
+                <div className="px-5 py-4 border-b border-[#F1F5F9] relative">
+                  <span className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#197FF9]" />
                   <div className="flex items-center gap-2">
-                    <div className="text-[17px] font-bold text-white flex-1">{r.name}</div>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded" style={{ background: "#F5B82E", color: "#0F172A" }}>{r.badge}</span>
+                    <div className="text-[17px] font-bold text-[#0F172A] flex-1">{r.name}</div>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#DCEBFE] text-[#0F4C9C]">{r.badge}</span>
                   </div>
-                  <div className="text-[12px] text-[#CBD5E1] mt-1">{r.who}{r.internal ? " · not sent to the client as is" : " · client-ready"}</div>
+                  <div className="text-[12px] text-[#64748B] mt-1">{r.who}{r.internal ? " · not sent to the client as is" : " · client-ready"}</div>
                 </div>
                 <ul className="px-5 py-4 flex flex-col gap-2 text-[13px] text-[#334155] flex-1">
-                  {r.what.map((w) => <li key={w} className="flex gap-2"><span className="mt-[7px] w-1.5 h-1.5 rounded-full bg-[#3E8E9E] shrink-0" />{w}</li>)}
+                  {r.what.map((w) => <li key={w} className="flex gap-2"><span className="mt-[7px] w-1.5 h-1.5 rounded-full bg-[#197FF9] shrink-0" />{w}</li>)}
                 </ul>
                 <div className="px-5 py-3 border-t border-[#F1F5F9] flex items-center gap-3">
                   <span className="text-[12px] text-[#64748b] flex-1">{r.last ? `Data from the run on ${fmt(r.last)}` : "Built from the current findings"}</span>

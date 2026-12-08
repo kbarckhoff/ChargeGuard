@@ -103,13 +103,7 @@ export function SummaryView(p: Props) {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Summary" sub={p.sub} actions={
-        <div className="flex gap-2">
-          <Link className={BTN_S} href={`/reports?${q}`}>Reports</Link>
-          <button className={BTN_S} disabled={noData || p.migrationMissing} onClick={() => setPhaseOpen(true)}>Scope next phase</button>
-          <button className={BTN_P} disabled={p.locked || p.migrationMissing} title={p.locked ? LOCK_REASON : p.migrationMissing ? "Run the database update first." : undefined} onClick={() => setCompleteOpen(true)}>{p.locked ? "Completed" : "Complete engagement"}</button>
-        </div>
-      } />
+      <PageHead title="Summary" sub={p.sub} />
       <div className="px-6 pb-8 flex flex-col gap-4">
         {p.validationOff && <ValidationOffBanner />}
         {p.locked && <LockedNote />}
