@@ -3,9 +3,8 @@
 import { Lock } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { PageHead } from "@/components/layout/PageHead";
-import { BTN_SM, Callout, Card, Chip, TD, TH } from "@/components/setup/ui";
+import { BTN_P, BTN_SM, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { MigrationNote, Toast, ValidationExportGate, download, postJson } from "@/components/engagement/common";
-import { PHASES } from "@/lib/opportunity";
 import type { ValidationAck } from "@/lib/greg-model";
 
 type Row = {
@@ -123,63 +122,61 @@ export function ReportsView(p: {
     if (!err) setRefresh((n) => n + 1);
   };
 
-  const groups: [string, Row[]][] = [
-    ["Act", [
-      { name: "Client workbook", who: "The hospital", what: "One Excel file: Start Here (ranked actions linked to each department's tab), one tab per department with questions and correction lines, and Open Items", last: p.lastWorkbook,
-        url: p.depts.length ? `/api/workbooks/client?${q}` : undefined, note: p.depts.length ? undefined : "No department has a finding it can act on yet." },
-      { name: "Department workbook", who: "One department", what: "The same layout for a single department, for sending to that department alone", last: p.lastWorkbook,
-        pick: p.depts.length ? { options: p.depts, url: (d) => `/api/workbooks/build?${q}&department=${encodeURIComponent(d)}` } : undefined },
-      { name: "Start Here (ranked actions)", who: "CFO, department heads", what: "One sheet: rank, action, owner, phase, net, confidence", last: null, url: `/api/workbooks/start-here?${q}` },
-    ]],
-    ["Decide", [
-      { name: "Findings narrative", who: "CFO and leadership", what: "Word: net opportunity, waterfall by phase, cost of inaction, prioritized actions, open items, assumptions, method", last: null, url: `/api/decide/narrative?${q}` },
-      { name: "Executive deck", who: "CFO and leadership", what: "PowerPoint: net opportunity, waterfall chart, cost of inaction, action list, by department, open items, assumptions", last: null, url: `/api/decide/deck?${q}` },
-    ]],
-    ["Internal", [
-      { name: "Internal report", who: "Analyst", what: "Excel: Executive Summary that ties to the Summary page, one tab per report tab with a reconciliation check, and the CDM with all flags. The audit trail", last: p.lastRun, url: `/api/export?${q}&format=report` },
-      { name: "Findings export", who: "Analyst", what: "Excel: one sheet per findings tab, plus a Rules and Reasoning sheet (each tab's rules, what they test and why)", last: p.lastRun, url: `/api/findings/export?${q}&bucket=all` },
-      { name: "Scoping sheet", who: "Analyst", what: "Effort, days to cash and dependencies per action, for pricing the next phase", last: p.lastScoping,
-        pick: { options: PHASES.map((x) => `Phase ${x.p}`), url: (v) => `/api/summary/phase-export?${q}&phase=${v.replace(/\D/g, "")}&kind=scoping` } },
-    ]],
+  const reports: { key: string; name: string; who: string; what: string[]; url: string; internal: boolean; last: string | null; badge: string }[] = [
+    {
+      key: "analysis", name: "CDM Analysis Report", who: "Analyst working file", badge: "Excel", internal: true, last: p.lastRun,
+      url: `/api/export?${q}&format=report`,
+      what: [
+        "Executive Summary: CDM and revenue scope, payer mix, and every flag ranked by financial exposure (count, priority, gross and MC+MA impact, fee schedule, key findings, definition, questions, action)",
+        "Impact Analysis by department, Pharmacy, Clinical Laboratory and Supply summaries",
+        "One FLAG tab per finding type with color-keyed columns (client data, CMS reference, analytical), R&U by charge code, department revenue, and the full CDM with every flag",
+        "Ties to the Summary page: the counted net on the flags adds up to the headline, and the check row says so",
+      ],
+    },
+    {
+      key: "exec", name: "Executive Summary", who: "CFO and leadership", badge: "PowerPoint", internal: false, last: null,
+      url: `/api/decide/deck?${q}`,
+      what: [
+        "Net opportunity (recurring and one-time), the waterfall by phase and the cost of inaction",
+        "Where the dollars sit by department and the prioritized action list",
+        "Open items, assumptions and method in plain language, with no rule numbers or internal fields",
+      ],
+    },
   ];
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Reports" sub="Everything this engagement produces: the files you act on, decide with, and keep internally." />
+      <PageHead title="Reports" sub="The two reports this engagement produces: the detailed CDM Analysis Report and the Executive Summary for leadership. Department workbooks are on the Workbooks tab." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         <ValidationExportGate auditId={p.auditId} validationOff={p.validationOff} ack={p.validationAck} />
         {p.migrationMissing && <MigrationNote />}
         {!p.hasFindings && !p.migrationMissing && <Callout>No findings yet. Reports fill in after the analysis runs.</Callout>}
-        {groups.map(([g, rows]) => (
-          <Card key={g} title={g} right={g === "Internal" ? <span className="text-[12px] text-[#64748b]"><Lock size={12} strokeWidth={1.75} className="inline-block align-[-1px] mr-1" aria-hidden />Never sent to the client</span> : undefined}>
-            <table className="w-full">
-              <thead><tr><th className={TH}>Report</th><th className={TH}>For</th><th className={TH}>What&apos;s in it</th><th className={TH}>Last made</th><th className={TH}></th></tr></thead>
-              <tbody>
-                {rows.map((r) => { const internal = g === "Internal"; const blocked = clientBlocked && !internal; const title = blocked ? "Blocked until you confirm the rule validation notice above" : undefined; return (
-                  <tr key={r.name}>
-                    <td className={`${TD} font-semibold text-[#0f172a]`}>{r.name}{r.name === "Client workbook" && <span className="ml-1.5"><Chip tone="open">Default</Chip></span>}</td>
-                    <td className={TD}>{r.who}</td>
-                    <td className={`${TD} text-[#64748b]`}>{r.what}{r.note && <div className="text-[12px] mt-0.5">{r.note}</div>}</td>
-                    <td className={`${TD} tabular-nums`}>{fmt(r.last)}</td>
-                    <td className={`${TD} text-right whitespace-nowrap`}>
-                      {r.pick ? (
-                          <div className="flex gap-1.5 justify-end">
-                            <select className="border border-[#cbd5e1] rounded-md px-1.5 py-1 text-[12px] max-w-[200px]" value={picked[r.name] || r.pick.options[0]} onChange={(e) => setPicked((s) => ({ ...s, [r.name]: e.target.value }))}>
-                              {r.pick.options.map((o) => <option key={o}>{o}</option>)}
-                            </select>
-                            <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings || blocked} title={title} onClick={() => get(r.name, r.pick!.url(picked[r.name] || r.pick!.options[0]), internal)}>{busy === r.name ? "Building…" : "Download"}</button>
-                          </div>
-                        ) : r.url ? <button className={BTN_SM} disabled={busy === r.name || !p.hasFindings || blocked} title={title} onClick={() => get(r.name, r.url!, internal)}>{busy === r.name ? "Building…" : "Download"}</button>
-                        : null}
-                    </td>
-                  </tr>
-                ); })}
-              </tbody>
-            </table>
-          </Card>
-        ))}
-        <SentVersions auditId={p.auditId} allowMarkSent refreshKey={refresh} kinds={["client_workbook", "dept_workbook", "start_here", "sow", "narrative", "deck"]} />
-        <Callout>Client files (workbooks, Start Here, SOW drafts, the narrative and the deck) are checked as they are built: no rule numbers, status indicators, APCs or internal fields, and no internal-only or excluded findings. A file that fails the check is not downloaded. Every client file is kept so you can download the exact version that went out.</Callout>
+        <div className="grid grid-cols-2 gap-4">
+          {reports.map((r) => {
+            const blocked = clientBlocked && !r.internal;
+            return (
+              <div key={r.key} className="bg-white rounded-xl border border-[#E5E9F0] overflow-hidden flex flex-col">
+                <div className="px-5 py-4" style={{ background: "linear-gradient(160deg,#1E293B 0%,#0F172A 75%)" }}>
+                  <div className="flex items-center gap-2">
+                    <div className="text-[17px] font-bold text-white flex-1">{r.name}</div>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded" style={{ background: "#F5B82E", color: "#0F172A" }}>{r.badge}</span>
+                  </div>
+                  <div className="text-[12px] text-[#CBD5E1] mt-1">{r.who}{r.internal ? " · not sent to the client as is" : " · client-ready"}</div>
+                </div>
+                <ul className="px-5 py-4 flex flex-col gap-2 text-[13px] text-[#334155] flex-1">
+                  {r.what.map((w) => <li key={w} className="flex gap-2"><span className="mt-[7px] w-1.5 h-1.5 rounded-full bg-[#3E8E9E] shrink-0" />{w}</li>)}
+                </ul>
+                <div className="px-5 py-3 border-t border-[#F1F5F9] flex items-center gap-3">
+                  <span className="text-[12px] text-[#64748b] flex-1">{r.last ? `Data from the run on ${fmt(r.last)}` : "Built from the current findings"}</span>
+                  <button className={BTN_P} disabled={busy === r.name || !p.hasFindings || blocked} title={blocked ? "Blocked until you confirm the rule validation notice above" : undefined}
+                    onClick={() => get(r.name, r.url, r.internal)}>{busy === r.name ? "Building…" : "Download"}</button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <SentVersions auditId={p.auditId} allowMarkSent refreshKey={refresh} kinds={["deck", "internal_report"]} />
+        <Callout>The Executive Summary is checked as it is built: no rule numbers, status indicators, APCs or internal fields, and no internal-only or excluded findings. Every file is kept so you can download the exact version that went out.</Callout>
       </div>
       <Toast msg={toast} onClose={() => setToast(null)} />
     </div>

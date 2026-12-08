@@ -100,6 +100,13 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const [bulkAnswerer, setBulkAnswerer] = useState("");
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
+  // View toggle: the CDM line by line, or one row per finding with its CDM lines below.
+  const [viewBy, setViewBy] = useState<"line" | "finding">("line");
+  const [typeSel, setTypeSel] = useState<string | null>(null);
+  const [tPage, setTPage] = useState(1);
+  const [tData, setTData] = useState<ListData | null>(null);
+  const [tLoading, setTLoading] = useState(false);
+  const tSeq = useRef(0);
 
   const byFinding = filters.report === NOT_TIED;
   const viewsKey = `converge.findings.views.${meta.userId}`;
@@ -155,6 +162,28 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     }).catch((e) => live && setDetailErr(e?.message || "Could not load the line"));
     return () => { live = false; };
   }, [lineSel, tick, byFinding, meta.auditId]);
+
+  // By finding: the CDM lines (or, for findings not tied to a line, the findings) with the selected finding.
+  const selType = meta.findingTypes.find((t) => t.key === typeSel) || null;
+  useEffect(() => {
+    if (viewBy !== "finding" || !typeSel) { setTData(null); return; }
+    const my = ++tSeq.current;
+    setTLoading(true);
+    const tied = selType ? selType.tied : true;
+    postJson<ListData>("/api/findings2/list", {
+      auditId: meta.auditId, mode: tied ? "lines" : "findings", page: tPage, onlyFlag: true,
+      filters: { ...filters, report: tied ? "All" : NOT_TIED, keys: [typeSel], q: "" }, sort: null, colFilters: {},
+    }).then((j) => { if (my !== tSeq.current) return; setTLoading(false); if (!j.error) setTData(j); })
+      .catch(() => { if (my === tSeq.current) setTLoading(false); });
+  }, [viewBy, typeSel, tPage, tick, JSON.stringify({ s: filters.status, d: filters.dept, l: filters.level, u: filters.unvalidated })]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Open the drawer for the selected finding on one CDM line. */
+  const openOnLine = async (itemId: string) => {
+    const j = await postJson<LineDetail>("/api/findings2/line", { auditId: meta.auditId, chargeItemId: itemId });
+    if (j.error) { flash(j.error); return; }
+    const f = j.findings.find((x) => `${x.rule_id || ""}::${x.category || ""}` === typeSel) || j.findings[0];
+    if (f) setDrawer({ finding: f, line: j.item });
+  };
 
   // Keep an open drawer in sync with refreshed data.
   useEffect(() => {
@@ -485,6 +514,96 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     </>
   );
 
+  // ── By finding: one row per finding, its CDM lines below ──
+  const ql = qInput.trim().toLowerCase();
+  const typeRows = typeItems
+    .filter((t) => !filters.keys.length || filters.keys.includes(t.key))
+    .filter((t) => !filters.dept || t.owner === filters.dept || t.owner === "Several")
+    .filter((t) => !ql || `${t.label} ${t.tab} ${t.ref}`.toLowerCase().includes(ql))
+    .slice().sort((a, b) => (b.net || 0) - (a.net || 0) || b.count - a.count);
+  const tTotal = tData?.total || 0;
+  const tPages = Math.max(1, Math.ceil(tTotal / PAGE_SIZE));
+  const showCols = meta.columns.slice(0, 7);
+  const byTypeView = (
+    <>
+      <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none">
+        <span className="text-[11px] text-[#64748B]">Each row is one finding. Click it to see every CDM line that has it.</span>
+        <div className="flex-1" />
+        <span className="text-[11px] text-[#64748B]">{typeRows.length.toLocaleString()} finding{typeRows.length === 1 ? "" : "s"}</span>
+      </div>
+      <div className="overflow-auto flex-1 min-h-0 bg-white">
+        <table className="f2ss" style={{ minWidth: 900 }}>
+          <thead>
+            <tr><th>Finding</th><th>Report</th><th>Rule</th><th>Owner</th><th className="r">CDM lines</th><th className="r">Open</th><th className="r">Net</th></tr>
+          </thead>
+          <tbody>
+            {typeRows.map((t) => (
+              <tr key={t.key} className={typeSel === t.key ? "sel" : ""} onClick={() => { setTypeSel(t.key); setTPage(1); setDrawer(null); }}>
+                <td style={{ fontWeight: 600, color: "#0F172A" }} title={t.label}>{t.label}</td>
+                <td>{t.tied ? t.tab : "Not tied to a CDM line"}</td>
+                <td className="mono">{t.ref}</td>
+                <td>{t.owner || ""}</td>
+                <td className="r num">{t.tied ? (t.lines ?? t.count).toLocaleString() : ""}</td>
+                <td className="r num">{(t.open ?? 0).toLocaleString()}</td>
+                <td className="r num">{t.net ? fmt$(t.net) : ""}</td>
+              </tr>
+            ))}
+            {!typeRows.length ? <tr><td colSpan={7} className="!text-[#64748B] !cursor-default">No findings match these filters.</td></tr> : null}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex-none h-[280px] border-t-2 border-[#CBD5E1] bg-white flex flex-col">
+        <div className="flex items-center gap-2.5 px-3 py-1.5 bg-[#E9EDF2] font-semibold text-[#0F172A] text-[12px]">
+          {selType ? <>{selType.label}<span className="font-normal text-[#64748B]">{selType.tied ? `${tTotal.toLocaleString()} CDM line${tTotal === 1 ? "" : "s"} with this finding` : `${tTotal.toLocaleString()} finding${tTotal === 1 ? "" : "s"}, not tied to a CDM line`}</span></> : "Select a finding"}
+          <div className="flex-1" />
+          {selType && tPages > 1 ? (
+            <span className="font-normal text-[11px] text-[#475569] flex items-center gap-1.5">
+              <button className="nav" disabled={tPage <= 1} onClick={() => setTPage(tPage - 1)} aria-label="Previous page"><ChevronLeft size={14} strokeWidth={1.75} aria-hidden /></button>
+              Page {tPage} of {tPages}
+              <button className="nav" disabled={tPage >= tPages} onClick={() => setTPage(tPage + 1)} aria-label="Next page"><ChevronRight size={14} strokeWidth={1.75} aria-hidden /></button>
+            </span>
+          ) : null}
+        </div>
+        {!selType ? <div className="p-4 text-[11px] text-[#64748B]">Click a finding above to list the CDM lines that have it. Click a line to open the finding.</div> : (
+          <div className="overflow-auto flex-1 min-h-0">
+            {tLoading && !tData ? <div className="p-4 text-[11px] text-[#64748B]">Loading…</div> : selType.tied ? (
+              <table className="f2ss" style={{ minWidth: 900 }}>
+                <thead><tr>{showCols.map((c) => <th key={c.key} className={c.kind === "r" ? "r" : ""}>{c.label}</th>)}<th>Status</th><th className="r">Net</th></tr></thead>
+                <tbody>
+                  {(tData?.mode === "lines" ? tData.rows || [] : []).map((r) => {
+                    const f = r.findings.find((x) => `${x.rule_id || ""}::${x.category || ""}` === typeSel);
+                    return (
+                      <tr key={r.item.id as string} onClick={() => openOnLine(r.item.id as string)}>
+                        {showCols.map((c) => <td key={c.key} className={c.kind === "r" ? "r num" : c.kind ? "mono" : ""} title={cellValue(r.item, c)}>{cellValue(r.item, c)}</td>)}
+                        <td>{f ? <StatusChip status={f.client_status} /> : null}</td>
+                        <td className="r num">{f ? moneyLabel(f as any) : ""}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            ) : (
+              <table className="f2ss" style={{ minWidth: 900 }}>
+                <thead><tr><th>Finding</th><th>Basis</th><th>Owner</th><th className="r">Net</th><th>Status</th></tr></thead>
+                <tbody>
+                  {(tData?.mode === "findings" ? tData.findings || [] : []).map((f) => (
+                    <tr key={f.id} onClick={() => setDrawer({ finding: f, line: null })}>
+                      <td style={{ fontWeight: 600, color: "#0F172A" }}>{f.title || f.client_issue}</td>
+                      <td title={f.basis || ""}>{f.basis}</td>
+                      <td>{f.owner_dept}</td>
+                      <td className="r num">{moneyLabel(f)}</td>
+                      <td><StatusChip status={f.client_status} /></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        )}
+      </div>
+    </>
+  );
+
   // ── Bottom pane ──
   const addNote = async () => {
     if (!lineSel || !noteText.trim()) return;
@@ -675,6 +794,15 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         <div className="flex items-center gap-3 px-4 pt-3 pb-2.5 flex-none flex-wrap">
           <div className="text-[20px] font-bold text-[#0F172A] tracking-[-.01em]">{filters.report === "All" ? "Findings" : `Findings · ${filters.report}`}</div>
           <span className="text-[11px] text-[#64748B]">{caption}</span>
+          <div className="flex-1" />
+          {filters.report !== NOT_TIED ? (
+            <div className="inline-flex rounded-md border border-[#CBD5E1] bg-white overflow-hidden text-[12px]" role="group" aria-label="View findings by">
+              {([["line", "By CDM line"], ["finding", "By finding"]] as const).map(([k, l]) => (
+                <button key={k} className={`px-3 py-1.5 ${viewBy === k ? "bg-[#0F172A] text-white font-semibold" : "text-[#334155] hover:bg-[#F1F5F9]"}`}
+                  onClick={() => { setViewBy(k); setDrawer(null); setSel([]); }}>{l}</button>
+              ))}
+            </div>
+          ) : null}
         </div>
         {meta.locked ? <div className="mx-4 mb-2 f2callout !py-2"><span className="ic">i</span><div>This engagement is completed, so findings are read-only.</div></div> : null}
         {migrationMissing ? (
@@ -683,7 +811,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         {error ? <div className="mx-4 mb-2 f2callout err"><span className="ic">!</span><div>{error}</div></div> : null}
         {meta.totalFindings === 0 ? <div className="mx-4 mb-2 f2callout"><span className="ic">i</span><div>No findings yet. Run the analysis from Setup.</div></div> : null}
         {bulkBar}
-        {byFinding ? findingsTable : <>{linesGrid}{bottomPane}</>}
+        {byFinding ? findingsTable : viewBy === "finding" ? byTypeView : <>{linesGrid}{bottomPane}</>}
       </div>
       {drawer ? (
         <FindingDrawer

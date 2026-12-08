@@ -332,7 +332,11 @@ export function cellValue(row: Record<string, any>, c: CdmColumn): string {
 }
 
 export interface RuleSourceInfo { rule_id: string; name: string | null; status: string; source: string | null; link: string | null; version_checked: string | null; checked_on: string | null }
-export interface FindingType { key: string; label: string; tab: string; ref: string; count: number; tied: boolean }
+export interface FindingType {
+  key: string; label: string; tab: string; ref: string; count: number; tied: boolean;
+  /** By-finding view: CDM lines with it, open (not resolved) findings, owning department, net ($ level). */
+  lines?: number; open?: number; owner?: string | null; net?: number;
+}
 
 // ── Event detail tags (engagement_events.detail) ───────────
 export const lineTag = (id: string) => `[line ${id}]`;

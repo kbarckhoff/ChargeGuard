@@ -11,6 +11,7 @@ import { LockedNote, MigrationNote, Toast, ValidationOffBanner, download, postJs
 import { PHASES, money, type ActionOverride, type OppAction, type Opportunity } from "@/lib/opportunity";
 import { GREG_RULES, ruleDefaultsFor } from "@/lib/greg-model";
 import { SinceLastRunCard } from "@/components/engagement/RunDiffView";
+import { Donut, Gauge, HBars, KpiTile, Panel, PhaseWaterfall } from "@/components/engagement/SummaryCharts";
 import type { DiffHeadline } from "@/components/findings2/multi-analyst";
 
 const LOCK_REASON = "This engagement is completed and locked. It is read-only.";
@@ -38,39 +39,6 @@ function Conf({ c }: { c: string }) {
 }
 const dash = (n: number) => (n > 0 ? money(n) : "None");
 const familyName = (ref: string) => (GREG_RULES[ref]?.tab || ref).replace(/^FLAG\s*[–-]\s*/, "").replace(/^\d+\s+/, "").replace(/\s*\(proposed\)$/, "");
-
-function Waterfall({ opp }: { opp: Opportunity }) {
-  const H = 170, bw = 74, gap = 34;
-  const max = Math.max(opp.highRecurring, opp.netRecurring, 1) * 1.05;
-  let x = 60, run = 0;
-  const bars = opp.phases.map((p) => {
-    const y0 = H - (run / max) * H, h = (p.net / max) * H;
-    run += p.net;
-    const el = (
-      <g key={p.p}>
-        <rect x={x} y={y0 - h + 20} width={bw} height={Math.max(h, p.net > 0 ? 1 : 0)} rx={3} fill="#94A3B8" />
-        <text x={x + bw / 2} y={y0 - h + 14} textAnchor="middle" fontSize={12} fontWeight={600} fill="#0F172A">{money(p.net)}</text>
-        <text x={x + bw / 2} y={H + 38} textAnchor="middle" fontSize={11} fill="#475569">Phase {p.p}</text>
-        <text x={x + bw / 2} y={H + 52} textAnchor="middle" fontSize={10} fill="#94A3B8">{p.when}</text>
-      </g>
-    );
-    x += bw + gap;
-    return el;
-  });
-  const th = (opp.netRecurring / max) * H;
-  const yHigh = 20 + H - (opp.highRecurring / max) * H, yLow = 20 + H - (opp.lowRecurring / max) * H;
-  return (
-    <svg viewBox={`0 0 ${x + bw + 20} ${H + 60}`} style={{ width: "100%", maxWidth: 640, height: "auto" }}>
-      <line x1={40} y1={H + 20} x2={x + bw + 10} y2={H + 20} stroke="#CBD5E1" />
-      {bars}
-      <rect x={x} y={20 + H - th} width={bw} height={th} rx={3} fill="#0F172A" />
-      {opp.netRecurring > 0 && <line x1={x + bw / 2} y1={yHigh} x2={x + bw / 2} y2={yLow} stroke={th > 8 ? "#fff" : "#0F172A"} strokeWidth={2} />}
-      <text x={x + bw / 2} y={20 + H - th - 6} textAnchor="middle" fontSize={12} fontWeight={700} fill="#0F172A">{money(opp.netRecurring)}</text>
-      <text x={x + bw / 2} y={H + 38} textAnchor="middle" fontSize={11} fill="#475569">Target</text>
-      <text x={x + bw / 2} y={H + 52} textAnchor="middle" fontSize={10} fill="#94A3B8">per year</text>
-    </svg>
-  );
-}
 
 export function SummaryView(p: Props) {
   const router = useRouter();
@@ -120,6 +88,15 @@ export function SummaryView(p: Props) {
   })();
 
   const noData = !p.migrationMissing && p.totalFindings === 0;
+  const byCategory = (() => {
+    const m = new Map<string, number>();
+    for (const a of opp.actions) {
+      if (!(a.net > 0)) continue;
+      const cat = (a.ref && GREG_RULES[a.ref]?.cat) || "Other";
+      m.set(cat, (m.get(cat) || 0) + a.net);
+    }
+    return [...m.entries()].map(([label, value]) => ({ label, value })).sort((x, y) => y.value - x.value);
+  })();
   const phaseActions = opp.actions.filter((a) => a.phase === phase);
   const phaseInfo = opp.phases.find((x) => x.p === phase) || opp.phases[0];
   const ovFor = (a: OppAction) => ov[a.key] || {};
@@ -140,37 +117,51 @@ export function SummaryView(p: Props) {
         {noData && <Callout>No findings yet, so there is nothing to total. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}
         {p.rapid && <Callout>Rapid Assessment: only the rules marked Rapid in the Rule library ran. Pricing, dormancy and the deeper CDM structure checks are in the Full Diagnostic, so they aren&apos;t in these numbers.</Callout>}
 
-        <div className="grid grid-cols-4 gap-3">
-          <Kpi label="Net recurring, per year" value={money(opp.netRecurring)} band={opp.netRecurring > 0 ? `${money(opp.lowRecurring)} to ${money(opp.highRecurring)} · expected case` : "expected case"} />
-          <Kpi label="Net one-time" value={money(opp.netOneTime)} band={opp.netOneTime > 0 ? `${money(opp.lowOneTime)} to ${money(opp.highOneTime)}` : "never added to recurring"} />
-          <Kpi label="Cost of inaction" value={money(opp.exposureTotal)} band="compliance exposure" />
-          <Kpi label="Open items" value={p.openItems} band="rules blocked until answered" onClick={() => router.push(`/workbooks?${q}#openitems`)} />
+        {/* ── Dashboard ── */}
+        <div className="grid grid-cols-5 gap-3">
+          <KpiTile value={money(p.grossReviewed > 0 ? p.grossReviewed : opp.grossScope)} label="Gross charges reviewed" sub={p.grossReviewed > 0 ? "analysis scope, not revenue" : "gross on the counted findings"} />
+          <KpiTile value={money(opp.netRecurring)} label="Net recurring, per year" sub={opp.netRecurring > 0 ? `${money(opp.lowRecurring)} to ${money(opp.highRecurring)}` : "expected case"} />
+          <KpiTile value={money(opp.netOneTime)} label="Net one-time" sub="never added to recurring" />
+          <KpiTile value={money(opp.exposureTotal)} label="Cost of inaction" sub="compliance exposure" />
+          <KpiTile value={opp.counted.toLocaleString("en-US")} label="Findings" sub={`${p.openItems} open item${p.openItems === 1 ? "" : "s"} blocked on setup`} onClick={() => router.push(`/findings?${q}`)} />
         </div>
         <div className="text-[12px] text-[#64748b] -mt-1">
-          <Info text="After realization rates per finding type. The band is a placeholder method until the method is finalized." />{" "}
-          Analysis scope: {p.grossReviewed > 0 ? `${money(p.grossReviewed)} in gross charges reviewed` : `${money(opp.grossScope)} gross on the counted findings`}. That&apos;s the size of what was looked at, not a revenue figure. Every included finding counts; findings you excluded and internal-only findings don&apos;t. Count-only findings ({opp.judgment.toLocaleString("en-US")}) are never added to these dollars.
+          <Info text="After realization rates per payer class. The band is a placeholder method until the method is finalized." />{" "}
+          Net on the headline after realization rates; gross charges are the size of what was looked at, not revenue. Excluded and internal-only findings don&apos;t count, and the {opp.judgment.toLocaleString("en-US")} count-only findings are never added to the dollars.
         </div>
 
         {p.diffHead && !noData && <SinceLastRunCard auditId={p.auditId} head={p.diffHead} />}
 
-        <div className="flex gap-4 items-stretch">
-          <Card className="flex-[1.2]" title="Opportunity waterfall" cap="Net recurring by phase. The line on the target bar is the low-to-high band.">
-            <div className="p-4"><Waterfall opp={opp} /></div>
-          </Card>
-          <Card className="flex-1" title="Phases and SOWs" right={<div className="flex gap-3">
+        <div className="grid grid-cols-[1fr_1.15fr_1.45fr] gap-4">
+          <Panel title="Net recurring" cap="Expected case against the high case. The tick is the low case.">
+            <div className="flex justify-center"><Gauge value={opp.netRecurring} low={opp.lowRecurring} high={opp.highRecurring} /></div>
+          </Panel>
+          <Panel title="Net by category" cap="Share of net (recurring and one-time).">
+            <div className="flex justify-center"><Donut parts={byCategory} /></div>
+          </Panel>
+          <Panel title="Net by owning department" cap="Where the dollars sit. Click a department for its workbook." right={<Link className="text-[12px] text-[#197ff9] hover:underline" href={`/workbooks?${q}`}>Workbooks</Link>}>
+            <HBars rows={opp.byDept.map((d) => ({ label: d.dept, value: d.recurring + d.oneTime }))} onClick={() => router.push(`/workbooks?${q}`)} />
+          </Panel>
+        </div>
+
+        <div className="grid grid-cols-[1.4fr_1fr] gap-4 items-stretch">
+          <Panel title="Opportunity by phase" cap="Each phase adds to the net recurring total. The line on the last bar is the low-to-high band.">
+            <PhaseWaterfall opp={opp} />
+          </Panel>
+          <Panel title="Phases and SOWs" right={<div className="flex gap-3">
             <button className="text-[12px] text-[#197ff9] hover:underline disabled:opacity-40" disabled={noData || !families.length} onClick={() => setMapOpen(true)}>Change phases</button>
             <button className="text-[12px] text-[#197ff9] hover:underline disabled:opacity-40" disabled={noData} onClick={() => setPhaseOpen(true)}>Scope a phase</button>
           </div>}>
             <table className="w-full"><tbody>
               {opp.phases.map((ph) => (
                 <tr key={ph.p} className="cursor-pointer hover:bg-[#f8fafc]" onClick={() => { if (!noData) { setPhase(ph.p); setPhaseOpen(true); } }}>
-                  <td className={TD}><div className="font-semibold text-[#0f172a]">Phase {ph.p} · {ph.name}</div><div className="text-[12px] text-[#64748b]">{ph.desc} · {ph.when} · {ph.actions} action{ph.actions === 1 ? "" : "s"}</div></td>
-                  <td className={`${TD} text-right tabular-nums font-semibold`}>{dash(ph.net)}</td>
+                  <td className="py-2.5 pr-3 border-b border-[#F1F5F9]"><div className="font-semibold text-[13px] text-[#0f172a]">Phase {ph.p} · {ph.name}</div><div className="text-[12px] text-[#64748b]">{ph.desc} · {ph.when} · {ph.actions} action{ph.actions === 1 ? "" : "s"}</div></td>
+                  <td className="py-2.5 text-right tabular-nums font-semibold text-[13px] border-b border-[#F1F5F9]">{dash(ph.net)}</td>
                 </tr>
               ))}
             </tbody></table>
-            <div className="px-4 py-2.5 text-[11px] text-[#64748b]">Phases by test: 1 a CDM correction the data proves, 2 a department confirms or changes a workflow, 3 a price change through the approval cycle, 4 structural fixes and ongoing monitoring.{Object.keys(phaseOv).length ? ` ${Object.keys(phaseOv).length} rule famil${Object.keys(phaseOv).length === 1 ? "y is" : "ies are"} moved for this engagement.` : ""}</div>
-          </Card>
+            <div className="pt-2.5 text-[11px] text-[#64748b]">Phases by test: 1 a CDM correction the data proves, 2 a department confirms or changes a workflow, 3 a price change through the approval cycle, 4 structural fixes and ongoing monitoring.{Object.keys(phaseOv).length ? ` ${Object.keys(phaseOv).length} rule famil${Object.keys(phaseOv).length === 1 ? "y is" : "ies are"} moved for this engagement.` : ""}</div>
+          </Panel>
         </div>
 
         <Card title="Action list (Start Here)" cap="Ranked by net × confidence weight. Page one of every workbook." right={

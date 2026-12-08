@@ -8,7 +8,7 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { part2SafeAll } from "@/lib/part2";
 import { isMissingColumnError, normalizeTier, type Tier } from "@/lib/greg-model";
 import {
-  LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, reportSections,
+  LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, reportSections, normStatus,
   type LightFinding, type CdmColumn, type ColumnsSource, type RuleSourceInfo, type FindingType,
 } from "./lib";
 export type { RuleSourceInfo, FindingType };
@@ -149,16 +149,23 @@ export function summarize(findings: LightFinding[]) {
   const tabCounts: Record<string, number> = {};
   const types = new Map<string, FindingType>();
   let notTied = 0;
+  const linesOf = new Map<string, Set<string>>();
   for (const f of findings) {
     const tied = isTied(f);
     const tab = tabOf(f);
     if (!tied) { notTied++; tabCounts[NOT_TIED] = (tabCounts[NOT_TIED] || 0) + 1; }
     if (tab !== NOT_TIED) tabCounts[tab] = (tabCounts[tab] || 0) + 1;
     const key = typeKeyOf(f);
-    const t = types.get(key);
+    let t = types.get(key);
     if (t) { t.count++; if (!tied) t.tied = false; }
-    else types.set(key, { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied });
+    else { t = { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied, lines: 0, open: 0, owner: f.owner_dept || null, net: 0 }; types.set(key, t); }
+    if (f.charge_item_id) { const s = linesOf.get(key) || new Set<string>(); s.add(f.charge_item_id); linesOf.set(key, s); }
+    const st = normStatus(f.client_status);
+    if (!["done", "excluded", "internal_only"].includes(st)) t.open = (t.open || 0) + 1;
+    if (f.level === "$" && Number(f.net_realizable) > 0) t.net = (t.net || 0) + Number(f.net_realizable);
+    if (t.owner !== (f.owner_dept || null)) t.owner = t.owner && f.owner_dept && t.owner !== f.owner_dept ? "Several" : t.owner || f.owner_dept || null;
   }
+  for (const [k, s] of linesOf) { const t = types.get(k); if (t) t.lines = s.size; }
   const findingTypes = [...types.values()].sort((a, b) => a.tab.localeCompare(b.tab) || b.count - a.count);
   return { tabCounts, notTied, findingTypes, sections: reportSections(tabCounts) };
 }

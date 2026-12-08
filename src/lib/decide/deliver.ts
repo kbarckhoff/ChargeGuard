@@ -20,7 +20,7 @@ import { hasClientViolation } from "../workbook-builder";
 
 export type DeliverableKind = "client_workbook" | "dept_workbook" | "internal_report" | "narrative" | "deck" | "sow" | "start_here";
 export const KIND_LABEL: Record<DeliverableKind, string> = {
-  client_workbook: "Client workbook", dept_workbook: "Department workbook", internal_report: "Internal report",
+  client_workbook: "Client workbook", dept_workbook: "Department workbook", internal_report: "CDM Analysis Report",
   narrative: "Findings narrative", deck: "Executive deck", sow: "SOW draft", start_here: "Start Here",
 };
 export const MIME: Record<string, string> = {

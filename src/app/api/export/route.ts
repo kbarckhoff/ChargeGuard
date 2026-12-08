@@ -2,6 +2,7 @@ import { part2SafeAll } from "@/lib/part2";
 import { NextResponse } from "next/server";
 import { grossReviewed, logEvent, openItemsFor, opportunityFor, phaseOverridesFrom, ratesFrom } from "@/lib/engagement-data";
 import { buildInternalReport, type IrFinding, type IrItem, type IrUsage } from "@/lib/decide/internal-report";
+import { buildCdmAnalysisReport, type CarItem, type CarRef, type CarUsage } from "@/lib/decide/cdm-analysis-report";
 import { fileSafe, metaFor, storeDeliverable, todayIso } from "@/lib/decide/deliver";
 import { engagementRequest, xlsxResponse } from "@/lib/route-helpers";
 
@@ -22,8 +23,9 @@ async function pageAll(qFactory: (from: number, to: number) => any) {
   return out;
 }
 
-// GET /api/export?auditId=&format=report|xlsx|csv
-//   report / xlsx  the internal report (never sent to the client):
+// GET /api/export?auditId=&format=report|internal|csv
+//   report         the CDM Analysis Report (src/lib/decide/cdm-analysis-report.ts)
+//   internal / xlsx  the internal report (never sent to the client):
 //                  Executive Summary (same opportunity model as the Summary page,
 //                  with a reconciliation check), one sheet per report tab, and
 //                  Hospital CDM + All Flags. See src/lib/decide/internal-report.ts.
@@ -37,7 +39,39 @@ export async function GET(request: Request) {
     const format = searchParams.get("format") || "csv";
     const auditId = ctx.audit.id;
 
-    if (format === "xlsx" || format === "report") {
+    if (format === "report") {
+      // CDM Analysis Report (the analyst's end-of-engagement workbook, v9 layout).
+      const findings = part2SafeAll(await pageAll((from, to) => admin.from("findings").select("*").eq("audit_id", auditId).order("id").range(from, to)));
+      const itemsRaw = await pageAll((from, to) => admin.from("charge_items")
+        .select("id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1")
+        .eq("audit_id", auditId).order("procedure_number").range(from, to));
+      const items: CarItem[] = itemsRaw.map((i: any) => ({ id: i.id, code: String(i.procedure_number ?? ""), desc: String(i.charge_description ?? ""), hcpcs: String(i.hcpcs_cpt_code ?? "").trim().toUpperCase(), rev: String(i.revenue_code ?? ""), dept: String(i.department ?? ""), price: i.gross_charge == null || i.gross_charge === "" ? null : num(i.gross_charge), modifier: i.modifier_1 ? String(i.modifier_1) : "" }));
+      // R&U: the payer columns exist after supabase-payer-realization-migration.sql.
+      let usage: any[] = await pageAll((from, to) => admin.from("charge_usage").select("charge_code, hcpcs, department, units, gross, visits, medicare, mc_adv, mc_ma, payer_name, financial_class").eq("audit_id", auditId).range(from, to)).catch(() => null as any);
+      if (!usage) usage = await pageAll((from, to) => admin.from("charge_usage").select("charge_code, hcpcs, department, units, gross, visits, medicare, mc_adv, mc_ma").eq("audit_id", auditId).range(from, to)).catch(() => []);
+      const ru: CarUsage[] = usage.map((u: any) => ({ charge_code: String(u.charge_code ?? "").trim(), hcpcs: u.hcpcs, department: u.department, units: num(u.units), gross: num(u.gross), visits: num(u.visits), medicare: num(u.medicare), mc_adv: num(u.mc_adv), mc_ma: num(u.mc_ma), payer_name: u.payer_name ?? null, financial_class: u.financial_class ?? null }));
+      // CMS reference values for the CDM's codes.
+      const codes = [...new Set(items.map((i) => i.hcpcs).filter(Boolean))];
+      const refByHcpcs = new Map<string, CarRef>();
+      for (let i = 0; i < codes.length; i += 300) {
+        const { data } = await admin.from("cms_reference").select("hcpcs, si, apc_payment, mc_fee, clfs, asp, retired, short_desc").in("hcpcs", codes.slice(i, i + 300));
+        for (const r of data || []) refByHcpcs.set(String((r as any).hcpcs).toUpperCase(), { si: (r as any).si, apc_payment: num((r as any).apc_payment) || null, mc_fee: num((r as any).mc_fee) || null, clfs: num((r as any).clfs) || null, asp: num((r as any).asp) || null, retired: (r as any).retired, short_desc: (r as any).short_desc });
+      }
+      const { count: activeFormulary, error: fErr } = await admin.from("charge_formulary").select("id", { count: "exact", head: true }).eq("audit_id", auditId).ilike("status", "active%");
+      const opp = opportunityFor(ctx, findings as any);
+      const meta = metaFor(ctx);
+      const rep = await buildCdmAnalysisReport({
+        clientName: meta.clientName, engagement: meta.engagement || "", preparedOn: meta.preparedOn || todayIso(), dataPeriod: meta.dataPeriod || "Not set",
+        opp, findings, items, usage: ru, refByHcpcs, activeFormulary: fErr ? null : activeFormulary ?? null,
+        references: ctx.audit.metadata?.last_run?.references || null,
+      });
+      const fileName = `CDM_Analysis_Report_${fileSafe(meta.clientName)}_${todayIso()}.xlsx`;
+      await storeDeliverable(admin, ctx, { kind: "internal_report", fileName, buffer: rep.buffer });
+      await logEvent(admin, { auditId, orgId: ctx.orgId, actor: ctx.userId, action: "Downloaded CDM Analysis Report", detail: `${rep.flags.length} flag tabs; ${rep.tieOut.ok ? "ties to the Summary page" : "DOES NOT tie to the Summary page"}` });
+      return xlsxResponse(rep.buffer, fileName, { "X-Reconciles": rep.tieOut.ok ? "yes" : "no" });
+    }
+
+    if (format === "xlsx" || format === "internal") {
       // 42 CFR Part 2: flagged findings lose their claim references before they reach the report.
       const findings: IrFinding[] = part2SafeAll(await pageAll((from, to) => admin.from("findings").select("*").eq("audit_id", auditId).order("id").range(from, to)));
       const itemsRaw = await pageAll((from, to) => admin.from("charge_items")
