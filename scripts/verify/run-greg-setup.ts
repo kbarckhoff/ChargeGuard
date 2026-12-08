@@ -30,9 +30,9 @@ check("rapid runs CC2.or_no_anesthesia", engineRuleRunsInTier("CC2.or_no_anesthe
 check("rapid does not run CC10.fluid (needs R&U and a baseline: Full only)", !engineRuleRunsInTier("CC10.fluid", "rapid") && engineRuleRunsInTier("CC10.fluid", "full"));
 check("rapid runs DEN.CO45", engineRuleRunsInTier("DEN.CO45", "rapid"));
 check("rapid runs NCCI.ptp.1", engineRuleRunsInTier("NCCI.ptp.1", "rapid"));
-check("rapid skips 12 (retired, CDM)", !engineRuleRunsInTier("12", "rapid"));
+check("rapid runs 12 (retired codes: register #20 is Rapid and Full; every tier has the CDM)", engineRuleRunsInTier("12", "rapid"));
 check("rapid skips PVP.low (cross-file)", !engineRuleRunsInTier("PVP.low", "rapid"));
-check("rapid skips IM.device", !engineRuleRunsInTier("IM.device", "rapid"));
+check("rapid runs IM.device (register CC-4 is Rapid) and skips Full-only #17 pricing", engineRuleRunsInTier("IM.device", "rapid") && !engineRuleRunsInTier("PVP.low", "rapid"));
 check("full runs 12", engineRuleRunsInTier("12", "full"));
 check("full runs CC.drug_no_admin", engineRuleRunsInTier("CC.drug_no_admin", "full"));
 check("remediation runs everything", engineRuleRunsInTier("RVU.low", "remediation"));
@@ -45,7 +45,7 @@ check("remediation runs everything", engineRuleRunsInTier("RVU.low", "remediatio
   check("every catalog rule is in exactly one setup group", !missing.length && !dup.length && !unknown.length, { missing, dup, unknown });
   const rItems = SETUP_RULE_GROUPS.filter((g) => g.tier === "R").flatMap((g) => g.items);
   const rIds = RULE_CATALOG.flatMap((g) => g.items).filter((i) => rItems.includes(i.key)).flatMap((i) => i.ids);
-  check("Rapid group ids are all claims rules", rIds.every((id) => engineRuleRunsInTier(id, "rapid")), rIds.filter((id) => !engineRuleRunsInTier(id, "rapid")));
+  check("Rapid group ids all run in Rapid", rIds.every((id) => engineRuleRunsInTier(id, "rapid")), rIds.filter((id) => !engineRuleRunsInTier(id, "rapid")));
 }
 
 console.log("\n(3) Setup-fact gates");

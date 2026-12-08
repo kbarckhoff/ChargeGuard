@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { fail, wsAdminRequest } from "@/lib/route-helpers";
 import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
+import { refSignatures, ruleSignature, sigText } from "@/lib/rule-revalidation";
 
 export const runtime = "nodejs";
 
@@ -33,6 +34,9 @@ export async function POST(request: Request) {
 
   const now = new Date().toISOString();
   const updated: any[] = [];
+  // Signature columns exist once supabase-rule-revalidation-migration.sql has run.
+  const { error: sigErr } = await inWorkspace(admin.from("rule_sources").select("validated_sig").limit(1), workspaceId);
+  const sigs = sigErr ? null : await refSignatures(admin);
   for (const id of ids) {
     const row = found.get(id);
     const patch = {
@@ -40,6 +44,7 @@ export async function POST(request: Request) {
       link: row.link || link,
       version_checked: row.version_checked || txt(b.version_checked, 200),
       checked_on: checkedOn, status: "validated", updated_by: userId, updated_at: now,
+      ...(sigs ? { validated_sig: sigText(ruleSignature(id, sigs)), recheck_reason: null } : {}),
     };
     const { data, error } = await inWorkspace(admin.from("rule_sources").update(patch).eq("rule_id", id), workspaceId).select("*").single();
     if (error) return fail(`${id}: ${error.message}`, 500);

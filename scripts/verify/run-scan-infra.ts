@@ -26,7 +26,7 @@ import { diffRuns, diffPage } from "@/lib/run-diff";
 import { indexPrevious, carryKey } from "@/lib/finding-carry";
 import { loadRelevantPtp } from "@/lib/ncci";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
-import { gregRefFor } from "@/lib/greg-model";
+import { gregRefFor, engineRuleRunsInTier } from "@/lib/greg-model";
 import { GOLDEN, loadInputs, papaRows } from "./golden-load";
 
 let pass = 0, fail = 0;
@@ -465,19 +465,24 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
   }
 
   // ── (8) Rapid tier ──
-  console.log("\n(8) Rapid tier (claims only, no CDM)");
+  console.log("\n(8) Rapid tier (CDM + claims extract)");
   {
-    const rapid = await loadInputs({ cdm: null, claims: "rapid_bundle/04_claims_extract.csv" });
+    const rapid = await loadInputs({ cdm: "rapid_bundle/01_charge_master.csv", claims: "rapid_bundle/04_claims_extract.csv", withOptional: false, ru: false });
     const dbr = new FakeDb(TABLES); seed(dbr, rapid, "rapid");
     const str = await captureEngagementState(dbr, { auditId: AUDIT, orgId: ORG });
     const sp = runEngine(await inputsFromDb(dbr), engineOptionsFrom(str));
     const rj = await runJob(dbr, CHUNKY);
     check("rapid chunked job == single pass", rj.done && sameSet(rowsOfEngine(sp), rowsOfDb(dbr)), firstDiff(rowsOfEngine(sp), rowsOfDb(dbr)));
-    check("rapid skips the CDM rule stage", !rj.stages.has("cdm_rules"));
-    check("rapid findings have claim evidence by billed code", dbr.tables.findings.every((f) => !f.line_tied && f.source_lines.refs.every((r: any) => r.src === "claims")));
+    check("rapid runs both rule stages on the CDM (the tier picks the rules)", rj.stages.has("cdm_rules") && rj.stages.has("claims_rules"));
+    check("rapid findings only from rules marked Rapid or Rapid and Full", dbr.tables.findings.every((f) => engineRuleRunsInTier(f.rule_id, "rapid")));
     const rb = Object.fromEntries(Object.entries(EXP.rapid_baseline).map(([k, v]: any) => [k, v.count]));
     const got: Record<string, number> = {}; for (const f of dbr.tables.findings) got[f.rule_id] = (got[f.rule_id] || 0) + 1;
-    check("rapid rule counts match expected.json", canonicalJson(got) === canonicalJson(rb));
+    check("rapid rule counts match expected.json", canonicalJson(got) === canonicalJson(rb), { got, rb });
+    // No CDM: Rapid won't start.
+    const dbn = new FakeDb(TABLES); seed(dbn, await loadInputs({ cdm: null, claims: "rapid_bundle/04_claims_extract.csv" }), "rapid");
+    let err = "";
+    try { await runJob(dbn, CHUNKY); } catch (e: any) { err = e?.message || String(e); }
+    check("rapid with no CDM does not start and says the CDM is needed", /No CDM loaded\. Rapid Assessment needs the CDM/.test(err), err);
   }
 
   // The fake DB in this harness returns whole rows, so a column missing from the

@@ -1,3 +1,4 @@
+import { detectLayout, parseTextTable } from "./text-table";
 // ─── Converge intake parsers (step 1: imports) ───────────────
 // Header-mapped CSV parsers for the three new de-identified inputs: the claims
 // extract, the item master, and the GL/department list. Framework-free (browser
@@ -43,6 +44,13 @@ export interface ParseMeta { rows: number; format: "csv"; note?: string; phi?: P
 /** A CSV file as cells: header + data rows (blank lines dropped), each with its 1-based line number. */
 export function csvTable(text: string): { headers: string[]; rows: string[][]; lineNos: number[] } {
   const all = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  // Text files from IT may be tab, pipe, semicolon or fixed-width instead of comma-delimited.
+  const layout = detectLayout(all);
+  if (layout !== "comma") {
+    const tt = parseTextTable(text);
+    const nonBlank = all.map((l, i) => (l.trim() ? i + 1 : 0)).filter(Boolean);
+    return { headers: tt.fields, rows: tt.rows.map((r) => tt.fields.map((f) => r[f] ?? "")), lineNos: tt.rows.map((_, i) => nonBlank[i + 1] || i + 2) };
+  }
   const rows: string[][] = []; const lineNos: number[] = [];
   let headers: string[] | null = null;
   all.forEach((l, i) => {

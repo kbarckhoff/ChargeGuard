@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { fail, wsAdminRequest } from "@/lib/route-helpers";
 import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
 import { CONFIDENCES } from "@/lib/greg-model";
+import { signatureForValidation } from "@/lib/rule-revalidation";
 
 export const runtime = "nodejs";
 
@@ -44,6 +45,12 @@ export async function POST(request: Request) {
     checked_on: checkedOn || (b.validate ? new Date().toISOString().slice(0, 10) : null),
     status, updated_by: userId, updated_at: new Date().toISOString(),
   };
+  // Validating records the rule's signature (definition + the reference structure it relies on),
+  // so a later reference refresh only re-opens it if the rule itself changed.
+  if ("validated_sig" in cur) {
+    if (b.validate) { patch.validated_sig = await signatureForValidation(admin, ruleId); patch.recheck_reason = null; }
+    else if (b.unvalidate) { patch.validated_sig = null; patch.recheck_reason = null; }
+  }
   const wantsMeta = "confidence" in (b || {}) || "cadence" in (b || {});
   if (wantsMeta) {
     if (!("confidence" in cur) || !("cadence" in cur)) return fail("Confidence and cadence per rule need supabase-greg-answers-migration.sql. Run it in Supabase, then save again.", 409);

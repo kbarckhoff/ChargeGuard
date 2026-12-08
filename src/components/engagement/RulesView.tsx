@@ -14,6 +14,7 @@ export interface RuleSourceRow {
   source: string | null; link: string | null; version_checked: string | null; checked_on: string | null;
   status: "validated" | "not_validated" | "not_started"; notes: string | null; updated_at: string | null;
   confidence?: string | null; cadence?: string | null;   // overrides (supabase-greg-answers-migration.sql)
+  recheck_reason?: string | null;   // why a reference update re-opened it (supabase-rule-revalidation-migration.sql)
 }
 
 const ST: Record<string, [string, Tone]> = { validated: ["Validated", "done"], not_validated: ["Not validated", "att"], not_started: ["Not started", "open"] };
@@ -103,7 +104,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title={p.workspaceName ? `Rule library: ${p.workspaceName}` : "Rule library"} sub="The Rule-to-Source Map for this workspace. Each rule records its public source and when it was checked, and the confidence and cadence its findings carry. Rules that aren't validated still run, but their findings stay internal and out of every client output." />
+      <PageHead title={p.workspaceName ? `Rule library: ${p.workspaceName}` : "Rule library"} sub="The Rule-to-Source Map for this workspace. Each rule records its public source and when it was checked, and the confidence and cadence its findings carry. Rules that aren't validated still run, but their findings stay internal and out of every client output. A validated rule only needs re-checking when the rule itself changes, never just because new reference files loaded." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && rows.length > 0 && !metaColumns && (
@@ -177,7 +178,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
                             <td className={TD}>{r.owner_dept || "Not set"}</td>
                             <td className={TD}>{m.confidence}{!m.confOverride && <span className="text-[11px] text-[#94a3b8]"> default</span>}</td>
                             <td className={TD}>{CAD[m.cadence]}{!m.cadOverride && <span className="text-[11px] text-[#94a3b8]"> default</span>}</td>
-                            <td className={TD}><Chip tone={ST[r.status]?.[1] || "open"}>{ST[r.status]?.[0] || r.status}</Chip></td>
+                            <td className={TD}><Chip tone={ST[r.status]?.[1] || "open"}>{ST[r.status]?.[0] || r.status}</Chip>{r.status === "not_validated" && r.recheck_reason && <div className="text-[11px] text-[#8a5a1a] mt-1 max-w-[220px]" title={r.recheck_reason}>Re-check after a reference update</div>}</td>
                             <td className={`${TD} tabular-nums`}>{usDate(r.checked_on)}</td>
                           </tr>
                         );
@@ -191,6 +192,8 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
                   right={<button className="text-[#94a3b8] hover:text-[#0f172a]" onClick={() => { setSel(null); setForm({}); }} aria-label="Close"><X size={14} strokeWidth={1.75} aria-hidden /></button>}>
                   <div className="p-4 flex flex-col gap-3">
                     <div><Chip tone={ST[current.status]?.[1] || "open"}>{ST[current.status]?.[0]}</Chip></div>
+                    {current.status === "not_validated" && current.recheck_reason && <Callout tone="att">{current.recheck_reason}</Callout>}
+                    {current.status === "validated" && <div className="text-[11px] text-[#64748b]">Stays validated through reference updates unless the rule itself or the reference structure it relies on changes.</div>}
                     {err && !picked.length && <Callout tone="err">{err}</Callout>}
                     <Field label="Public source">
                       <textarea className={`${INPUT} min-h-[70px]`} disabled={!p.isOwner} placeholder="Manual, file or regulation, with section" value={form.source || ""} onChange={(e) => setForm((s) => ({ ...s, source: e.target.value }))} />

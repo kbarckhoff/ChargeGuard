@@ -63,7 +63,8 @@ export function setupRuleView(args: {
         ...i,
         group,
         applies: i.ids.some((id) => facIds.has(id)),
-        inTier: groupRunsInTier(groupTier[group] || "F", args.tier),
+        // Per rule, from the register tier of its checks (Rapid runs the R and R/F rules), not the group's label.
+        inTier: i.ids.length ? i.ids.some((id) => engineRuleRunsInTier(id, args.tier)) : groupRunsInTier(groupTier[group] || "F", args.tier),
         enabled: !i.ids.some((id) => disabled.has(id)),
         blocked: i.ids.length > 0 && i.ids.every((id) => blockedIds.has(id)),
         validated: isValidated ? i.ids.some((id) => isValidated(id)) : null,
@@ -72,7 +73,7 @@ export function setupRuleView(args: {
   }
   const groups: GroupState[] = SETUP_RULE_GROUPS.map((g) => ({
     ...g,
-    inTier: groupRunsInTier(g.tier, args.tier),
+    inTier: groupRunsInTier(g.tier, args.tier) || rules.some((r) => r.group === g.key && r.applies && r.inTier),
     rules: rules.filter((r) => r.group === g.key && r.applies),
   }));
   return { groups, rules, blocked };

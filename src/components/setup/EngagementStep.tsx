@@ -181,7 +181,7 @@ export function EngagementStep({ data, go }: StepProps) {
         )}
       </Card>
 
-      <Callout>Rapid runs on the claims extract alone. Full adds the CDM and R&amp;U. Remediation adds chart-level evidence for findings already flagged.</Callout>
+      <Callout>Every engagement starts from the CDM. Rapid runs the rules marked Rapid on the CDM and claims extract. Full runs every rule and adds R&amp;U for dollars at the facility&apos;s volume. Remediation adds chart-level evidence for findings already flagged.</Callout>
     </StepPage>
   );
 }

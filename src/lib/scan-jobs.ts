@@ -111,9 +111,8 @@ export const SOURCES: { table: InputTable; cols: string; required?: boolean; opt
   { table: "item_master", cols: "id, item_number, description, hcpcs, rev_code, c_code, is_device, charge_code, is_active" },
   { table: "peer_prices", cols: "id, hcpcs, gross_charge, competitor" },
 ];
-const CDM_SIDE: InputTable[] = ["charge_usage", "charge_formulary", "item_master", "peer_prices"];
-/** Rapid runs only claims rules: the CDM side files are not read. */
-const sourcesFor = (tier: Tier) => SOURCES.filter((s) => tier !== "rapid" || !CDM_SIDE.includes(s.table));
+/** Every tier reads every file it has (Rapid needs the CDM too); the tier decides which rules run. */
+const sourcesFor = (_tier: Tier) => SOURCES;
 
 // ── Job row ─────────────────────────────────────────────────
 export interface ScanJob {
@@ -266,8 +265,8 @@ export async function startScanJob(db: any, args: { auditId: string; orgId: stri
   const state = await captureEngagementState(db, { auditId: args.auditId, orgId: args.orgId, audit: args.audit, settings: args.settings });
   const tier = normalizeTier(state.audit.tier);
   const counts = state.inputs.row_counts;
-  if (tier !== "rapid" && !(counts.charge_items ?? 0)) return { ok: false, status: 404, error: `No CDM loaded. ${TIERS[tier].name} needs the CDM; load it on the Imports step.` };
-  if (tier === "rapid" && !(counts.charge_items ?? 0) && !(counts.claims_extract ?? 0)) return { ok: false, status: 404, error: "No claims extract loaded. Rapid Assessment needs the claims extract; load it on the Imports step." };
+  if (!(counts.charge_items ?? 0)) return { ok: false, status: 404, error: `No CDM loaded. ${TIERS[tier].name} needs the CDM; load it on the Imports step.` };
+  if (tier === "rapid" && !(counts.claims_extract ?? 0)) return { ok: false, status: 404, error: "No claims extract loaded. Rapid Assessment needs the claims extract; load it on the Imports step." };
 
   const rowsTotal = sourcesFor(tier).reduce((s, x) => s + (counts[x.table] ?? 0), 0);
   const row = {
@@ -424,8 +423,8 @@ async function stageLoad(ctx: StepCtx): Promise<StageOut> {
   if (t < srcs.length) return { stage: "load", cursor: { t, last, seq } };
   // Rapid runs only claims rules, so the CDM rule families are skipped.
   const fams = (st: FamilyStage) => RULE_FAMILIES.filter((f) => f.stage === st).length;
-  ctx.progress.families = { cdm_rules: { total: ctx.tier === "rapid" ? 0 : fams("cdm"), done: 0 }, claims_rules: { total: fams("claims"), done: 0 } };
-  return { stage: ctx.tier === "rapid" ? "claims_rules" : "cdm_rules", cursor: { next: 0 } };
+  ctx.progress.families = { cdm_rules: { total: fams("cdm"), done: 0 }, claims_rules: { total: fams("claims"), done: 0 } };
+  return { stage: "cdm_rules", cursor: { next: 0 } };
 }
 
 /** Rebuild the engine inputs from the staged chunks (only the tables asked for). */
@@ -452,7 +451,8 @@ const RES_SEQ = 1_000_000;  // results seq = family index * RES_SEQ + part, so t
 async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
   const { db, job, cfg, state } = ctx;
   const stageName = st === "cdm" ? "cdm_rules" : "claims_rules";
-  const fams = ctx.tier === "rapid" && st === "cdm" ? [] : RULE_FAMILIES.filter((f) => f.stage === st);
+  // Every tier runs both stages; engineRuleRunsInTier keeps each tier to its rules.
+  const fams = RULE_FAMILIES.filter((f) => f.stage === st);
   let next = Number((job.cursor as any).next) || 0;
   if (next < fams.length) {
     // The references must still be the ones pinned at the start of the run.

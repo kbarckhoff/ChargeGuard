@@ -2,7 +2,9 @@
 
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
-import Papa from "papaparse";
+import { parseTextTable } from "@/lib/text-table";
+import { readWorkbook } from "@/lib/sheet";
+import { cdmSheetAsText } from "@/lib/import-mappers";
 import { Upload, Loader2 } from "lucide-react";
 import { mapRuRow } from "@/lib/import-mappers";
 import { buildControls } from "@/lib/ingest-controls";
@@ -23,9 +25,12 @@ export function RUImport({ auditId, label = "Import R&U" }: { auditId: string; l
     try {
       const { text, fp } = await readAndFingerprint(file);
       // Codes stay text: Papa without dynamicTyping never turns 0450 into 450.
-      const res = Papa.parse(text(), { header: true, skipEmptyLines: true });
-      const rows = (res.data as Record<string, string>[]).filter((r) => r && Object.keys(r).length);
-      const headers = (res.meta.fields || Object.keys(rows[0] || {})).map(String);
+      // CSV or a text file from IT (tab, pipe, comma or fixed-width): all values stay text.
+      const tt = /\.xlsx$/i.test(file.name)
+        ? await (async () => { const wb = await readWorkbook(await file.arrayBuffer()); const recs = cdmSheetAsText(wb.sheets[wb.sheetNames[0]]); return { rows: recs, fields: Object.keys(recs[0] || {}) }; })()
+        : parseTextTable(text());
+      const rows = tt.rows;
+      const headers = tt.fields;
       const { controls, keep } = buildControls({
         kind: "ru", headers, rows, map: mapRuRow,
         skipReason: (rec) => (rec.charge_code ? null : "Row has no charge code"),
@@ -57,7 +62,7 @@ export function RUImport({ auditId, label = "Import R&U" }: { auditId: string; l
 
   return (
     <div className="flex flex-col items-stretch">
-      <input ref={fileRef} type="file" accept=".csv" onChange={onFile} className="hidden" />
+      <input ref={fileRef} type="file" accept=".csv,.txt,.tsv,.dat,.prn,.xlsx" onChange={onFile} className="hidden" />
       <button
         onClick={() => fileRef.current?.click()}
         disabled={busy}

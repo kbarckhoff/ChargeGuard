@@ -448,6 +448,8 @@ rep(3, () => claim([{ h: "15271", rev: "0360" }, { h: "15272", rev: "0360" }, { 
 
 writeCsv("04_claims_extract.csv", CE_HEADER, ce);
 fs.copyFileSync(path.join(OUT, "04_claims_extract.csv"), path.join(OUT, "rapid_bundle", "04_claims_extract.csv"));
+// Every tier needs the CDM: the Rapid bundle is the CDM plus the claims extract (no R&U or side files).
+fs.copyFileSync(path.join(OUT, "01_charge_master.csv"), path.join(OUT, "rapid_bundle", "01_charge_master.csv"));
 
 // ── Item master ──
 writeCsv("05_item_master.csv", ["Item Number", "Description", "HCPCS/CPT", "Revenue Code", "C-Code", "Is Device", "Charge Code", "Cost Center", "UOM", "Active"], [

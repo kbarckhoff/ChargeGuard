@@ -687,12 +687,12 @@ export interface TierInfo {
 export const TIERS: Record<Tier, TierInfo> = {
   rapid: {
     name: "Rapid Assessment", short: "Rapid",
-    files: "Claims extract only",
+    files: "CDM and claims extract (Revenue & Usage, formulary, item master and GL list optional)",
     setup: "10 setup questions",
-    runs: "Claims rules: companion charges, denials, NCCI, add-on codes, modifier 25, observation, drug waste and administration, inpatient-only, ED levels",
-    out: "Opportunity summary and the claims-side action list",
+    runs: "The rules marked Rapid in the Rule library: claims checks (companion charges, denials, NCCI, modifier 25, observation, drug waste and administration, ED levels) plus the quick CDM checks (retired codes, Rev 637, add-ons, vaccine admin, inpatient-only, panels, NDC)",
+    out: "Opportunity summary and the action list for the Rapid rules",
     time: "About 1 week",
-    ruleTiers: ["R", "R/F"], requiredFiles: ["claims_extract"], optionalFiles: [], questions: "subset",
+    ruleTiers: ["R", "R/F"], requiredFiles: ["cdm", "claims_extract"], optionalFiles: ["ru", "formulary", "item_master", "gl"], questions: "subset",
   },
   full: {
     name: "Full Diagnostic", short: "Full",
@@ -767,7 +767,7 @@ export function periodLabel(start?: string | null, end?: string | null): string 
 // rules; Remediation runs everything. The engine has no remediation-only
 // (chart-review) rules yet, so Full and Remediation currently run the same set.
 // CC-10 (procedure follow-on rates) needs R&U volume and a baseline rate, so it
-// runs in Full only (Rapid has no R&U).
+// runs in Full only (its register tier is F).
 const CLAIMS_RULE_RE = /^(CC\.|CC(?!10\.)\d+\.|DEN(\.|$)|NCCI\.|X1\.|C25$|C59$|CNIC$|CUNIT$|M25\.|OBS\.|IPO\.claim$|637\.paid$|JWZ\.|DAH\.)/;
 const REMEDIATION_ONLY_RE = /^CHART\./; // reserved for the chart-review protocol
 
@@ -778,7 +778,15 @@ export function isClaimsRule(ruleId: string): boolean {
 
 /** Does an engine rule id run in this tier? */
 export function engineRuleRunsInTier(ruleId: string, tier: Tier): boolean {
-  if (tier === "rapid") return isClaimsRule(ruleId);
+  if (tier === "rapid") {
+    // Every tier has the CDM. A check that maps to a register rule runs in Rapid when the
+    // register says Rapid ("R") or Rapid and Full ("R/F"); checks with no register rule run
+    // in Rapid when they are claims checks.
+    const ref = gregRefFor(ruleId, null);
+    const reg = ref ? GREG_RULES[ref] : null;
+    if (reg) return reg.tier === "R" || reg.tier === "R/F";
+    return isClaimsRule(ruleId);
+  }
   if (tier === "full") return !REMEDIATION_ONLY_RE.test(ruleId || "");
   return true;
 }

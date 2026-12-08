@@ -89,7 +89,7 @@ export function ConvergeInputImport({ auditId, kind, label }: { auditId: string;
 
   return (
     <div className="flex flex-col items-stretch">
-      <input ref={fileRef} type="file" accept=".csv,.txt" onChange={onFile} className="hidden" />
+      <input ref={fileRef} type="file" accept=".csv,.txt,.tsv,.dat,.prn" onChange={onFile} className="hidden" />
       <button onClick={() => fileRef.current?.click()} disabled={busy}
         className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-[#e2e6ec] text-[#374151] rounded-lg text-sm font-medium hover:bg-[#f6f7f9] disabled:opacity-50"
         title={cfg.title}>

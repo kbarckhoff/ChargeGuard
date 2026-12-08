@@ -65,7 +65,6 @@ async function postJson<T>(url: string, body: any): Promise<T & { error?: string
 }
 
 export function FindingsApp({ meta }: { meta: FindingsMeta }) {
-  const rapid = meta.tier === "rapid";
   const validReport = (r: string | null) => !!r && (r === NOT_TIED || meta.sections.some(([, tabs]) => tabs.some(([t]) => t === r)));
   const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All", keys: meta.initialKeys || [], q: meta.initialQ || "" });
   const [qInput, setQInput] = useState(meta.initialQ || "");
@@ -102,7 +101,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const [busy, setBusy] = useState(false);
   const seq = useRef(0);
 
-  const byFinding = rapid || filters.report === NOT_TIED;
+  const byFinding = filters.report === NOT_TIED;
   const viewsKey = `converge.findings.views.${meta.userId}`;
 
   const flash = useCallback((m: string) => { setToast(m); window.setTimeout(() => setToast((t) => (t === m ? null : t)), 3200); }, []);
@@ -172,7 +171,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
 
   // ── Filter pane ──
   const typeItems = useMemo(() => meta.findingTypes.filter((t) =>
-    rapid || filters.report === "All" ? true : filters.report === NOT_TIED ? !t.tied : t.tab === filters.report), [meta.findingTypes, filters.report, rapid]);
+    filters.report === "All" ? true : filters.report === NOT_TIED ? !t.tied : t.tab === filters.report), [meta.findingTypes, filters.report]);
   const typeShown = typeItems.filter((t) => !fSearch || `${t.label} ${t.tab} ${t.ref}`.toLowerCase().includes(fSearch.toLowerCase()));
   const allTypes = !filters.keys.length;
   const toggleType = (k: string) => {
@@ -447,15 +446,14 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   );
 
   // ── One finding per row (Rapid tier, Not tied to a CDM line) ──
-  const claimCode = (f: FullFinding) => /code ([A-Z0-9]{4,7})\b/i.exec(f.basis || "")?.[1] || "Several";
   const findingsTable = (
     <>
       <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none">
         <span className="text-[11px] text-[#64748B]">
-          {rapid ? "No CDM in a Rapid Assessment. Each row is one finding; codes come from the claims extract." : "These findings come from a rate or a payer pattern, so there's no single CDM line to show them on."}
+          These findings come from a rate or a payer pattern, so there&apos;s no single CDM line to show them on.
         </span>
         <div className="flex-1" />
-        {!rapid ? <button className="text-[11px] text-[#197FF9]" onClick={() => changeFilters({ report: "All", keys: [] })}>Back to the CDM ›</button> : null}
+        <button className="text-[11px] text-[#197FF9]" onClick={() => changeFilters({ report: "All", keys: [] })}>Back to the CDM ›</button>
         <span className="text-[11px] text-[#64748B]">{total.toLocaleString()} findings</span>
       </div>
       <div className="overflow-auto flex-1 min-h-0 bg-white">
@@ -463,7 +461,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           <thead>
             <tr>
               <th style={{ width: 28 }}><Chk on={allOnPage} part={!allOnPage && someOnPage} onClick={togglePage} label="Select all findings on this page" /></th>
-              <th>Finding</th><th>Report</th><th>Rule</th><th>{rapid ? "HCPCS on claims" : "Basis"}</th><th>Owner</th><th className="r">Net</th><th>Status</th>
+              <th>Finding</th><th>Report</th><th>Rule</th><th>Basis</th><th>Owner</th><th className="r">Net</th><th>Status</th>
             </tr>
           </thead>
           <tbody>
@@ -473,7 +471,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
                 <td style={{ fontWeight: 600, color: "#0F172A" }} title={f.title || ""}>{f.title || f.client_issue}</td>
                 <td>{tabOf(f)}</td>
                 <td className="mono">{refOf(f)}</td>
-                <td title={f.basis || ""} className={rapid ? "mono" : ""}>{rapid ? claimCode(f) : f.basis}</td>
+                <td title={f.basis || ""}>{f.basis}</td>
                 <td>{f.owner_dept}</td>
                 <td className="r num">{moneyLabel(f)}</td>
                 <td><StatusChip status={f.client_status} /></td>
@@ -665,9 +663,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     : meta.columnsSource === "mapped"
       ? `${meta.columns.length} mapped columns under the file's header names${meta.fileColumns && meta.fileColumns > meta.columns.length ? ` (${meta.fileColumns} in the file)` : ""}`
       : `${meta.columns.length} standard columns (the file's headers weren't saved at import)`;
-  const caption = rapid
-    ? `${meta.tierName} · claims extract only (no CDM), so findings are listed one per row · ${meta.totalFindings.toLocaleString()} findings`
-    : filters.report === NOT_TIED
+  const caption = filters.report === NOT_TIED
       ? "Findings that come from a pattern or a rate, not one CDM line"
       : `${meta.fileName || "Main CDM"} · ${meta.totalLines.toLocaleString()} lines · ${srcNote} · ${meta.totalFindings.toLocaleString()} findings`;
 

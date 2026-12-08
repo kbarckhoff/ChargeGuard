@@ -2,6 +2,7 @@ import { NextResponse, after } from "next/server";
 import { dueFromLoaded, allSourceStatus, type LoadedSourceRow } from "@/lib/reference-sources";
 import { runReferenceStep, runReferenceUntil, loaderKind, type RefreshStep } from "@/lib/reference-dispatch";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { computeRefSignatures, recheckRuleValidations } from "@/lib/rule-revalidation";
 
 // Vercel Cron hits this every day (see vercel.json). It reads what is loaded
 // (cms_reference_sources) and refreshes every free source that was never
@@ -79,6 +80,16 @@ export async function GET(req: Request) {
   }
 
   const refreshed = results.filter((r) => r.status === "loaded");
+  // New reference files: recompute the reference structure rules rely on (status indicators,
+  // NCCI modifier indicators) and re-open only the validated rules that changed.
+  let recheck: { reopened: number } | null = null;
+  if (refreshed.some((r) => ["addendum_b", "ncci_ptp"].includes(r.key))) {
+    try {
+      const sigs = await computeRefSignatures(db);
+      const rr = await recheckRuleValidations(db, { sigs });
+      recheck = { reopened: rr.reopened.length };
+    } catch { /* the Rule library re-checks when it next opens */ }
+  }
   const failed = results.filter((r) => r.status === "failed");
   const partial = results.filter((r) => r.status === "partial");
   const continueKeys = [...partial.map((r) => r.key), ...deferred];
@@ -105,5 +116,6 @@ export async function GET(req: Request) {
     partial: partial.map((r) => ({ key: r.key, progress: r.progress?.label })),
     deferred,
     continuation,
+    recheck,
   }, { status: failed.length ? 207 : 200 });
 }

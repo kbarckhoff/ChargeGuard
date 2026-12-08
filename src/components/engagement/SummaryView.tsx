@@ -138,7 +138,7 @@ export function SummaryView(p: Props) {
         {p.locked && <LockedNote />}
         {p.migrationMissing && <MigrationNote />}
         {noData && <Callout>No findings yet, so there is nothing to total. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}
-        {p.rapid && <Callout>Rapid Assessment: claims-side rules only. Pricing, dormancy and CDM structure need the Full Diagnostic, so they aren&apos;t in these numbers.</Callout>}
+        {p.rapid && <Callout>Rapid Assessment: only the rules marked Rapid in the Rule library ran. Pricing, dormancy and the deeper CDM structure checks are in the Full Diagnostic, so they aren&apos;t in these numbers.</Callout>}
 
         <div className="grid grid-cols-4 gap-3">
           <Kpi label="Net recurring, per year" value={money(opp.netRecurring)} band={opp.netRecurring > 0 ? `${money(opp.lowRecurring)} to ${money(opp.highRecurring)} · expected case` : "expected case"} />

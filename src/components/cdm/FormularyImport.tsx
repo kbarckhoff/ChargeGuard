@@ -2,7 +2,9 @@
 
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
-import Papa from "papaparse";
+import { parseTextTable } from "@/lib/text-table";
+import { readWorkbook } from "@/lib/sheet";
+import { cdmSheetAsText } from "@/lib/import-mappers";
 import { Upload, Loader2 } from "lucide-react";
 import { mapFormularyRow } from "@/lib/import-mappers";
 import { buildControls } from "@/lib/ingest-controls";
@@ -23,9 +25,12 @@ export function FormularyImport({ auditId, label = "Import Formulary" }: { audit
     try {
       const { text, fp } = await readAndFingerprint(file);
       // Codes and NDCs stay text (no dynamicTyping), so leading zeros survive.
-      const res = Papa.parse(text(), { header: true, skipEmptyLines: true });
-      const rows = (res.data as Record<string, string>[]).filter((r) => r && Object.keys(r).length);
-      const headers = (res.meta.fields || Object.keys(rows[0] || {})).map(String);
+      // CSV or a text file from IT (tab, pipe, comma or fixed-width): all values stay text.
+      const tt = /\.xlsx$/i.test(file.name)
+        ? await (async () => { const wb = await readWorkbook(await file.arrayBuffer()); const recs = cdmSheetAsText(wb.sheets[wb.sheetNames[0]]); return { rows: recs, fields: Object.keys(recs[0] || {}) }; })()
+        : parseTextTable(text());
+      const rows = tt.rows;
+      const headers = tt.fields;
       const { controls, keep } = buildControls({
         kind: "formulary", headers, rows, map: mapFormularyRow,
         skipReason: (rec) => (rec.charge_code ? null : "Row has no charge code"),
@@ -53,7 +58,7 @@ export function FormularyImport({ auditId, label = "Import Formulary" }: { audit
 
   return (
     <div className="flex flex-col items-stretch">
-      <input ref={fileRef} type="file" accept=".csv" onChange={onFile} className="hidden" />
+      <input ref={fileRef} type="file" accept=".csv,.txt,.tsv,.dat,.prn,.xlsx" onChange={onFile} className="hidden" />
       <button onClick={() => fileRef.current?.click()} disabled={busy}
         className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-[#e2e6ec] text-[#374151] rounded-lg text-sm font-medium hover:bg-[#f6f7f9] disabled:opacity-50"
         title="Import pharmacy formulary / drug master (status, NDC, package) by charge code">

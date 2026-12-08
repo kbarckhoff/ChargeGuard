@@ -50,11 +50,10 @@ export async function POST(request: Request) {
 
     // ── One finding per row ──
     if (mode === "findings") {
-      const rapid = audit.tier === "rapid";
       const ql = q.toLowerCase();
       const rows = all.rows
-        .filter((f) => (rapid ? true : !isTied(f)))
-        .filter((f) => matchFinding(f, rapid ? filters : { ...filters, report: filters.report === NOT_TIED ? "All" : filters.report }))
+        .filter((f) => !isTied(f))
+        .filter((f) => matchFinding(f, { ...filters, report: filters.report === NOT_TIED ? "All" : filters.report }))
         .filter((f) => !ql || [f.title, f.basis, f.rule_id, f.category, f.client_issue].some((v) => String(v || "").toLowerCase().includes(ql)))
         .sort((a, b2) => tabOf(a).localeCompare(tabOf(b2)) || (Number(b2.net_realizable) || 0) - (Number(a.net_realizable) || 0) || a.id.localeCompare(b2.id));
       const total = rows.length;

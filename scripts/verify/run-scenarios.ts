@@ -81,7 +81,8 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
 (async () => {
   const EXP_PATH = path.join(GOLDEN, "expected.json");
   const full = await loadInputs({ cdm: "01_charge_master.csv" });
-  const rapid = await loadInputs({ cdm: null, claims: "rapid_bundle/04_claims_extract.csv" });
+  // Rapid: the CDM and the claims extract (every tier needs the CDM); no R&U or side files.
+  const rapid = await loadInputs({ cdm: "rapid_bundle/01_charge_master.csv", claims: "rapid_bundle/04_claims_extract.csv", withOptional: false, ru: false });
   // The GL / department list is a Full side file (cost-center routing of dual-assigned items, q10).
   const GL = loadGl();
   const run = (tier: Tier, fac: string, answered: boolean, inputs = tier === "rapid" ? rapid : full, extra: any = {}) =>
@@ -165,12 +166,10 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
         check(`${label}: blocked rules`, JSON.stringify(out.blockedRules.map((b) => b.rule).sort()) === JSON.stringify([...expBlocked].sort()), out.blockedRules.map((b) => b.rule));
         if (!answered) check(`${label}: gated rules produce no findings`, out.findings.every((f) => !out.blockedRules.some((b) => b.engine_ids.includes(f.rule_id))));
         if (tier === "rapid") {
-          check(`${label}: rapid has only claims-extract rules`, out.findings.every((f) => isClaimsRule(f.rule_id)), out.findings.filter((f) => !isClaimsRule(f.rule_id)).map((f) => f.rule_id));
-          check(`${label}: rapid findings are not tied to a CDM line (stand-in codes only)`, out.findings.filter((f) => !isLevel(f)).every((f) => !f.line_tied && f.charge_item_id === null && f.report_tab === NOT_TIED && /^From the claims extract, code \S+\./.test(f.basis || "") && String(f.result.charge_item_id).startsWith("claims:")));
-          check(`${label}: rapid ED level distribution keeps its tab, is not tied, and says why there is no peer comparison`, out.findings.filter(isLevel).every((f) => f.rule_id.startsWith("X1.") && !f.line_tied && f.charge_item_id === null && f.report_tab === "FLAG – ED Level Distribution" && /^Level distribution across \d/.test(f.basis || "") && (f.rule_id !== "X1.dist" || /Full Diagnostic/.test(f.result.description))));
-        } else {
-          check(`${label}: CDM tiers tie every finding to a real line or mark it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.report_tab === NOT_TIED)));
+          check(`${label}: rapid runs only the rules marked Rapid or Rapid and Full in the register`, out.findings.every((f) => engineRuleRunsInTier(f.rule_id, "rapid")), out.findings.filter((f) => !engineRuleRunsInTier(f.rule_id, "rapid")).map((f) => f.rule_id));
+          check(`${label}: rapid ED level distribution says why there is no peer comparison`, out.findings.filter((f) => f.rule_id === "X1.dist").every((f) => /Full Diagnostic/.test(f.result.description)));
         }
+        check(`${label}: every tier ties each finding to a real CDM line or marks it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.report_tab === NOT_TIED)));
         if (fac === "pro_fee") check(`${label}: pro-fee drops every OPPS/UB-04 rule`, out.findings.every((f) => !OPPS_ONLY.has(f.rule_id)), out.findings.filter((f) => OPPS_ONLY.has(f.rule_id)).map((f) => f.rule_id));
         // client-facing contract
         const cf = out.findings.filter((f) => isClientFacing(f));
@@ -205,12 +204,15 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const a = countBy(run("full", "short_term_acute", true).findings), b = countBy(run("remediation", "short_term_acute", true).findings);
     check("remediation == full until chart-review rules exist", diffCounts(a, b).length === 0, diffCounts(a, b));
   }
-  // Rapid (claims only) and Full find the same claims-rule issues on the same codes
+  // Rapid and Full find the same issues on the same lines for the claims rules (no R&U needed)
   {
-    const key = (f: EngineFinding) => `${f.rule_id}|${(f.result.charge_item_id || "").startsWith("claims:") ? f.result.charge_item_id!.slice(7) : full.items.find((i) => i.id === f.result.charge_item_id)?.hcpcs_cpt_code}`;
-    const r = run("rapid", "short_term_acute", true).findings.map(key).sort();
+    const key = (f: EngineFinding) => `${f.rule_id}|${f.charge_code || full.items.find((i) => i.id === f.result.charge_item_id)?.hcpcs_cpt_code || ""}`;
+    const r = run("rapid", "short_term_acute", true).findings.filter((f) => isClaimsRule(f.rule_id)).map(key).sort();
     const fz = run("full", "short_term_acute", true).findings.filter((f) => isClaimsRule(f.rule_id)).map(key).sort();
-    check("rapid and full agree on every claims-rule finding (rule + code)", JSON.stringify(r) === JSON.stringify(fz), { rapidOnly: r.filter((x) => !fz.includes(x)), fullOnly: fz.filter((x) => !r.includes(x)) });
+    check("rapid and full agree on every claims-rule finding (rule + line)", JSON.stringify(r) === JSON.stringify(fz), { rapidOnly: r.filter((x) => !fz.includes(x)), fullOnly: fz.filter((x) => !r.includes(x)) });
+    const rf = run("rapid", "short_term_acute", true).findings;
+    check("rapid runs the quick CDM checks on the CDM (retired codes, Rev 637)", rf.some((f) => !isClaimsRule(f.rule_id) && f.line_tied), [...new Set(rf.map((f) => f.rule_id))]);
+    check("rapid never runs Full-only rules (pricing, duplicates, zero price, peer)", !rf.some((f) => /^(MK\.|U$|PVP\.|PEER|13$|ZP|BM\.)/.test(f.rule_id) && !engineRuleRunsInTier(f.rule_id, "rapid")));
   }
 
   // ── (2) Seeded defects fire where planted; clean lines stay clean ──
@@ -566,7 +568,8 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     // Rapid scoping (R vs F)
     const rIds = new Set(run("rapid", "short_term_acute", true).findings.map((f) => f.rule_id));
     check("Rapid runs the claims-only register rules (modifier 25, observation, inpatient-only, 0637 paid, JW/JZ, drug admin, room and board)", ["M25.missing", "M25.unsupported", "OBS.under8", "OBS.no_visit", "OBS.no_hours", "IPO.claim", "637.paid", "JWZ.missing", "DAH.multi_initial", "CC9.rb_over", "CC9.rb_under"].every((id) => rIds.has(id)), [...rIds]);
-    check("Rapid does not run the Full register rules (340B, QW, medical necessity, co-billing, billed not in CDM, skin substitutes, CDM rules)", ![...rIds].some((id) => /^(B340|QW|MN|COB|BNC|SKIN|SHC|GOV|BLOOD|PBD|IPO\.cdm|637\.exception|SIA)/.test(id)), [...rIds]);
+    check("Rapid does not run the Full register rules (340B, QW, medical necessity, co-billing, skin substitutes, pricing)", ![...rIds].some((id) => /^(B340|QW|MN|COB|SKIN|SHC|GOV|BLOOD|PBD|SIA|MK\.|PVP\.|U$)/.test(id)), [...rIds]);
+    check("Rapid runs the register's Rapid and Rapid-and-Full CDM checks (retired #20, panels #38, add-on #19, inpatient-only #25, Rev 637 #16, billed not in CDM #29)", ["12", "L1", "A1", "IPO.cdm", "637.exception", "BNC"].every((id) => rIds.has(id)), [...rIds]);
     // Gates: an unanswered question blocks (no guess)
     const minus = (q: string) => { const f: Record<string, any> = { ...ALL_FACTS }; delete f[q]; return f; };
     for (const [q, rule, gid, tier] of [["q4", "#26", "B340.missing", "full"], ["q5", "#24", "JWZ.missing", "full"], ["q5", "#24", "JWZ.missing", "rapid"], ["q7", "#45", "SKIN.no_product", "full"], ["q8", "#1 QW", "QW.missing", "full"], ["q13", "#30", "MN.review", "full"], ["q16", "#46", "BLOOD.none", "full"], ["q19", "#47", "PBD.missing", "full"]] as [string, string, string, Tier][]) {

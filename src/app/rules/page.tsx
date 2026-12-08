@@ -3,6 +3,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { RulesView, type RuleSourceRow } from "@/components/engagement/RulesView";
 import { resolveWorkspace } from "@/lib/workspace";
 import { fillRuleMeta, readRuleSources } from "@/lib/rule-library";
+import { recheckRuleValidations } from "@/lib/rule-revalidation";
 
 export const dynamic = "force-dynamic";
 
@@ -13,6 +14,8 @@ export default async function RulesPage({ searchParams }: { searchParams: Promis
   const { data: { user } } = await supabase.auth.getUser();
   const admin = createAdminClient();
   const ws = await resolveWorkspace(admin, user!.id);
+  // Re-open only the validated rules whose definition or relied-on reference structure changed.
+  await recheckRuleValidations(admin, { workspaceId: ws.workspaceId }).catch(() => null);
   const { data, error } = await readRuleSources(admin, ws.workspaceId);
   const key = (id: string) => {
     const m = /^#(\d+)/.exec(id);

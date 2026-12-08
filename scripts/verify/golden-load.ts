@@ -114,13 +114,13 @@ export async function loadReferenceFixtures(claims: any[]): Promise<PtpMap> {
   return loadRelevantPtp(fakeDb({ ncci_ptp: ptpRows }), codes);
 }
 
-export async function loadInputs(o: { cdm?: string | null; claims?: string; withOptional?: boolean } = {}): Promise<EngineInputs> {
+export async function loadInputs(o: { cdm?: string | null; claims?: string; withOptional?: boolean; ru?: boolean } = {}): Promise<EngineInputs> {
   const claimsExtract = loadClaims(o.claims || "04_claims_extract.csv");
   const ptpMap = await loadReferenceFixtures(claimsExtract);
   const withOpt = o.withOptional !== false;
   return {
     items: o.cdm === null ? [] : await loadCdm(o.cdm || "01_charge_master.csv"),
-    usageByCode: o.cdm === null ? new Map() : loadRu(),
+    usageByCode: o.cdm === null || o.ru === false ? new Map() : loadRu(),
     formularyByCode: o.cdm === null || !withOpt ? new Map() : loadFormulary(),
     claimLines: [],
     claimsExtract,

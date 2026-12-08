@@ -2,8 +2,8 @@
 
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
-import Papa from "papaparse";
 import { readWorkbook } from "@/lib/sheet";
+import { isTextTableName, parseTextTable } from "@/lib/text-table";
 import { Upload, Loader2, Check, X } from "lucide-react";
 import { CDM_TARGETS, autoMapCdm, cdmSheetAsText, mapCdmRow } from "@/lib/import-mappers";
 import { buildControls, type FileFingerprint } from "@/lib/ingest-controls";
@@ -68,12 +68,14 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
     };
     try {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith(".csv")) {
-        Papa.parse(file, { header: true, skipEmptyLines: true, complete: (r) => load(r.data as any[], r.meta.fields), error: (err) => { setMsg("Parse error: " + err.message); setBusy(false); } });
+      if (isTextTableName(lower)) {
+        // CSV or a text file from IT (tab, pipe, comma or fixed-width).
+        const tt = parseTextTable(await file.text());
+        load(tt.rows, tt.fields);
       } else if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
         const wb = await readWorkbook(await file.arrayBuffer());
         load(sheetAsText(wb.sheets[wb.sheetNames[0]]));
-      } else { setMsg("Upload a .csv, .xlsx, or .xls file."); setBusy(false); }
+      } else { setMsg("Upload a .csv, .txt, .xlsx, or .xls file."); setBusy(false); }
     } catch (err: any) { setMsg("Failed: " + err.message); setBusy(false); }
     finally { if (fileRef.current) fileRef.current.value = ""; }
   };
@@ -136,10 +138,10 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
 
   return (
     <div className="flex flex-col items-stretch">
-      <input ref={fileRef} type="file" accept=".csv,.xlsx,.xls" onChange={onFile} className="hidden" />
+      <input ref={fileRef} type="file" accept=".csv,.txt,.tsv,.dat,.prn,.xlsx,.xls" onChange={onFile} className="hidden" />
       <button onClick={() => fileRef.current?.click()} disabled={busy}
         className="flex items-center justify-center gap-2 px-4 py-2 bg-white border border-[#e2e6ec] text-[#374151] rounded-lg text-sm font-medium hover:bg-[#f6f7f9] disabled:opacity-50"
-        title="Upload the chargemaster (.csv/.xlsx)">
+        title="Upload the chargemaster (.csv, .txt or .xlsx)">
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {label}
       </button>
       {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
