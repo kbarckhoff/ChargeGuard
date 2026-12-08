@@ -190,11 +190,42 @@ async function resolveNcciZipUrl(landing: string, mustMatch: RegExp): Promise<st
     return r ? Math.floor(r / 100) * 10 + Math.floor(((r % 100 || 1) - 1) / 3) + 1 : 0;
   };
   const inEffect = pool.filter((u) => { const q = qOf(u); return q > 0 && q <= curQ; });
-  const use = inEffect.length ? inEffect : pool.filter((u) => qOf(u) === 0);
+  let use = inEffect.length ? inEffect : pool.filter((u) => qOf(u) === 0);
+  if (!use.length) {
+    // CMS replaces the page links with next quarter's files weeks before they take
+    // effect; the current quarter's file is still downloadable under its own name
+    // (CMS writes it "q4-2026" or "2026-q4"). Build those names and use the first that exists.
+    for (const u of ncciQuarterVariants(pool, curQ)) {
+      try {
+        const h = await fetch(u, { method: "HEAD", headers: { "User-Agent": UA } });
+        if (h.ok && !/text\/html/i.test(h.headers.get("content-type") || "")) { use = [u]; break; }
+      } catch { /* try the next name */ }
+    }
+  }
   if (!use.length) throw new Error("no NCCI file for the current quarter on the CMS page yet");
   use.sort((a, b) => (qOf(b) - qOf(a)) || (a.length - b.length));
   pool.splice(0, pool.length, ...use);
   return pool[0];
+}
+
+/** "2026 Q4" from an NCCI file name in any CMS spelling (2026q4, 2026-q4, q4-2026). */
+export function ncciVintage(url: string): string {
+  const f = (url.split("/").pop() || url).toLowerCase();
+  const m = f.match(/(20\d\d)[-_]?q([1-4])/) || f.match(/q([1-4])[-_]?(20\d\d)/);
+  if (m) return m[1].length === 4 ? `${m[1]} Q${m[2]}` : `${m[2]} Q${m[1]}`;
+  return (f.match(/20\d\d/g)?.pop()) || String(new Date().getUTCFullYear());
+}
+
+/** Download names for quarter `q` (year*10+n) built from the page's other-quarter NCCI links, both CMS spellings. */
+export function ncciQuarterVariants(urls: string[], q: number): string[] {
+  const y = Math.floor(q / 10), n = q % 10;
+  const out: string[] = [];
+  for (const u of urls) {
+    const re = /(20\d\d)[-_]?q([1-4])|q([1-4])[-_]?(20\d\d)/i;
+    if (!re.test(u)) continue;
+    for (const rep of [`q${n}-${y}`, `${y}-q${n}`]) { const v = u.replace(re, rep); if (v !== u && !out.includes(v)) out.push(v); }
+  }
+  return out;
 }
 
 // Read the data table from an NCCI zip. Handles xlsx/csv/txt, skips the AMA
@@ -320,7 +351,7 @@ export async function refreshNcciPtpTable(s: SourceStatus): Promise<RefreshOutco
       if (error) throw new Error(`ncci_ptp insert failed @${i}: ${error.message}`);
       written += slice.length;
     }
-    const vintage = (zipUrl.match(/20\d\d/g)?.pop()) || String(new Date().getUTCFullYear());
+    const vintage = ncciVintage(zipUrl);
     await admin().from("cms_reference_sources").upsert({ key: s.key, vintage, last_refreshed: new Date().toISOString(), row_count: written, status: "ok", last_error: null }, { onConflict: "key" });
     return { key: s.key, status: "refreshed", rows: written, vintage };
   } catch (e: any) {
@@ -523,8 +554,7 @@ const REFRESHERS: Record<string, Refresher> = {
     const zipUrl = await resolveNcciZipUrl(s.cmsUrl, /hospital|outpatient/i);
     const buf = await (await fetch(zipUrl, { headers: { "User-Agent": UA } })).arrayBuffer();
     const rows = await parseMueWorkbook(buf);
-    const qm = zipUrl.match(/(20\d\d)q([1-4])/i);
-    const vintage = qm ? `${qm[1]} Q${qm[2]}` : ((zipUrl.match(/20\d\d/g)?.pop()) || String(new Date().getUTCFullYear()));
+    const vintage = ncciVintage(zipUrl);
     return { rows, vintage };
   },
   asp: async (s) => {

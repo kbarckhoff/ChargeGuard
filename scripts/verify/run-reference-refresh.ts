@@ -477,6 +477,13 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     check("CMS posted the new quarter late: loaded on Jan 1 with October 2026, retried after 3 days; not before; not once January is in; CLIA exempt", late.includes("asp") && !fresh.includes("asp") && !cur.includes("asp") && !clia.includes("clia_waived"), { late, fresh, cur, clia });
   }
 
+  {
+    const { ncciQuarterVariants, ncciVintage } = await import("@/lib/reference-refresh");
+    check("NCCI vintage from any CMS spelling", ncciVintage("x/medicare-ncci-2026-q4-facility-mue-table.zip") === "2026 Q4" && ncciVintage("x/medicare-ncci-q1-2027-hospital-ptp-edits-f1.zip") === "2027 Q1" && ncciVintage("x/ncci-2026q4.zip") === "2026 Q4");
+    const v = ncciQuarterVariants(["https://www.cms.gov/files/zip/medicare-ncci-q1-2027-facility-outpatient-hospital-services-mue-table.zip"], 20264);
+    check("NCCI: when CMS only links next quarter, the current quarter's file is tried under both CMS spellings", v.includes("https://www.cms.gov/files/zip/medicare-ncci-q4-2026-facility-outpatient-hospital-services-mue-table.zip") && v.includes("https://www.cms.gov/files/zip/medicare-ncci-2026-q4-facility-outpatient-hospital-services-mue-table.zip"), v);
+  }
+
   // ══ (3) One refresh route for every source ══
   console.log("\n(3) Generic refresh route and button");
   {
