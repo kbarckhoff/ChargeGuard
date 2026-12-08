@@ -361,7 +361,7 @@ function fakeDataCms(o: { physician: any[]; outpatient: any[]; catalogDown?: boo
       check(`admin trigger /api/admin/${r}: platform admin only, JSON {} downloads, multipart upload fallback`, /ownerRequest\(\)/.test(src) && src.includes(k) && /multipart\/form-data/.test(src));
     }
     const page = fs.readFileSync(path.join(ROOT, "src/app/references/page.tsx"), "utf8");
-    check("References page: icons, descriptions and load buttons for the three sources", keys.every((k) => new RegExp(`${k}:`).test(page)) && /LoadSourceButton/.test(page) && !/—\s*[A-Z]/.test(page.split("DESC")[1].split("};")[0]) && !/Greg/.test(page));
+    check("References page: icons and descriptions for the three sources, updated automatically (no buttons)", keys.every((k) => new RegExp(`${k}:`).test(page)) && /Updates automatically/.test(page) && !/—\s*[A-Z]/.test(page.split("DESC")[1].split("};")[0]) && !/Greg/.test(page));
     // pinning
     const db = new MiniDb();
     db.tables.cms_reference_sources.push({ key: "asp", vintage: "Oct 2026", last_refreshed: "2026-10-01" }, { key: "level_benchmarks", vintage: "E/M CY2024 (national)", last_refreshed: "2026-12-01" }, { key: "clia_waived", vintage: "December 2023", last_refreshed: "2026-12-01" }, { key: "lab_ncd", vintage: "January 2027", last_refreshed: "2026-12-01" });

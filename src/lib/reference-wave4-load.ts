@@ -981,7 +981,7 @@ export interface StepResult extends Omit<LoadResult, "status"> { status: "loaded
 export const STEP_BUDGET_MS = 45_000;
 const JOB_MAX_AGE_MS = 24 * 3600_000;
 const stepDeadline = (o: StepOpts) => o.deadline ?? (Date.now() + (o.budgetMs ?? STEP_BUDGET_MS));
-const outOfTime = (store: JobStore, key: string): string[] => (store.available ? [] : [`could not finish inside one request and progress cannot be saved between requests: run ${JOBS_MIGRATION}, then press Load now again`]);
+const outOfTime = (store: JobStore, key: string): string[] => (store.available ? [] : [`could not finish inside one request and progress cannot be saved between requests: run ${JOBS_MIGRATION}, then the next daily refresh continues`]);
 /** Run steps until the load is no longer partial (scripts, cron loops, tests). */
 /** A finished step as a LoadResult (a load still partial after the step limit counts as failed). */
 export const asLoadResult = (r: StepResult): LoadResult => (r.status === "partial" ? { ...r, status: "failed", problems: [...(r.problems || []), `not finished: ${r.progress?.label || "still loading"}`] } : { ...r, status: r.status });
@@ -1122,7 +1122,7 @@ export async function stepLevelBenchmarks(db: any, o: StepOpts & { only?: LevelP
       await save();
       const finished = job.parts.filter((x) => x.done && x.result).map((x) => ({ part: x.part, r: x.result! }));
       const res = await finishLevel(db, [...finished, { part: p.part, r: { loaded: null, rows: 0, problems: [msg], notes: [], srcUrl: null, year: null, detail: {} } }]);
-      return { ...res, notes: [...(res.notes || []), `Progress is saved: Load now continues ${LEVEL_PART_LABEL[p.part]} from page ${p.subs.reduce((s, q) => s + pagesDone(q, size), 0) + 1}.`] };
+      return { ...res, notes: [...(res.notes || []), `Progress is saved: the next refresh continues ${LEVEL_PART_LABEL[p.part]} from page ${p.subs.reduce((s, q) => s + pagesDone(q, size), 0) + 1}.`] };
     }
   }
   const res = await finishLevel(db, job.parts.map((x) => ({ part: x.part, r: x.result! })));

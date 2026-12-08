@@ -470,13 +470,10 @@ function fakeCms(crs: FakeCr[], o: { delayMs?: number; years?: number[] } = {}):
     for (const r of ["level-benchmarks", "clia-waived"]) check(`/api/admin/${r} JSON path delegates to the same step (multipart upload kept)`, /runReferenceStep\(auth\.admin/.test(src(`src/app/api/admin/${r}/route.ts`)) && /multipart\/form-data/.test(src(`src/app/api/admin/${r}/route.ts`)));
     const cron = src("src/app/api/cron/refresh-reference/route.ts");
     check("cron: same loaders, resumable sources looped with a deadline, follow-up request for what is left", /runReferenceUntil\(db, s\.key, deadline\)/.test(cron) && /after\(async/.test(cron) && /chain/.test(cron) && /runReferenceStep/.test(cron));
-    const btn = src("src/app/references/LoadSourceButton.tsx");
-    check("button: one route for every key, keeps calling on 202 partial with the progress label", /\/api\/admin\/reference-refresh/.test(btn) && /res\.status === 202 && json\?\.status === "partial"/.test(btn) && /setProgress\(/.test(btn));
-    check("button: never left spinning (timeout abort, non-JSON / non-2xx shown, busy reset in finally)", /AbortController/.test(btn) && /FUNCTION_INVOCATION_TIMEOUT/.test(btn) && /finally \{\s*setBusy\(false\)/.test(btn) && /failureText\(res\.status/.test(btn));
     const page = src("src/app/references/page.tsx");
-    check("References page: every source with a loader gets the same button for admins only; manual sources show a note", /isOwner && loaderKind\(s\.key\)/.test(page) && /<LoadSourceButton sourceKey=\{s\.key\} label=\{notLoaded \? "Load now" : "Refresh now"\}/.test(page) && /MANUAL_NOTE\[s\.key\]/.test(page) && !/LOAD_ROUTE/.test(page));
+    check("References page: no refresh buttons; every source with a loader says it updates automatically; manual sources show a note", !/LoadSourceButton|Refresh now|Load now/.test(page) && /Updates automatically/.test(page) && /MANUAL_NOTE\[s\.key\]/.test(page) && !/LOAD_ROUTE/.test(page));
     check("CLIA card text says it is built from CMS change requests", page.includes(CLIA_SOURCE_TEXT) && REFERENCE_SOURCES.find((s) => s.key === "clia_waived")!.note!.startsWith(CLIA_SOURCE_TEXT));
-    check("UI copy: no em dashes, never the forbidden name", ![page, btn].some((t) => /—/.test(t) || /Greg/.test(t)));
+    check("UI copy: no em dashes, never the forbidden name", ![page].some((t) => /—/.test(t) || /Greg/.test(t)));
     const mig = src("supabase-reference-jobs-migration.sql");
     check("migration: idempotent jobs table + CLIA source columns, RLS, no auth.user_org_id", /create table if not exists reference_load_jobs/.test(mig) && /drop policy if exists/.test(mig) && /enable row level security/.test(mig) && (mig.match(/add column if not exists/g) || []).length === 3 && !/auth\.user_org_id/.test(mig));
   }

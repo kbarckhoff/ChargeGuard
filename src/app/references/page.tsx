@@ -1,10 +1,8 @@
 import { referenceCoverage } from "@/lib/cms-reference";
 import { allSourceStatus, dueFromLoaded, nextRelease, type SourceStatus } from "@/lib/reference-sources";
 import { createClient } from "@supabase/supabase-js";
-import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { loaderKind, MANUAL_NOTE } from "@/lib/reference-dispatch";
 import { Database, Layers, Stethoscope, FlaskConical, Pill, Archive, ShieldCheck, CalendarClock, Syringe, FileText, AlertTriangle, CheckCircle2, Lock, ExternalLink, XCircle, ChartColumn, TestTube, ClipboardCheck } from "lucide-react";
-import LoadSourceButton from "./LoadSourceButton";
 
 const ICONS: Record<string, any> = {
   addendum_b: Layers, addendum_a: Database, mpfs: Stethoscope, clfs: FlaskConical,
@@ -12,12 +10,8 @@ const ICONS: Record<string, any> = {
   level_benchmarks: ChartColumn, clia_waived: TestTube, lab_ncd: ClipboardCheck,
 };
 
-// Every source with a loader gets the same platform-admin button (LoadSourceButton,
-// POST /api/admin/reference-refresh { key }); manual sources show how they are updated.
-// Very large files that may not finish inside one 60 s request (the scheduled GitHub Action also loads them).
-const LARGE_NOTE: Record<string, string> = {
-  ncci_ptp: "Large file: if a refresh here runs out of time, the scheduled GitHub Action loads it.",
-};
+// No buttons: every source with a loader is refreshed by the daily cron
+// (/api/cron/refresh-reference); manual (licensed) sources show how they are updated.
 // Row-count unit per source (most sources count HCPCS codes).
 const UNIT: Record<string, string> = { level_benchmarks: "benchmark rows", clia_waived: "waived codes", lab_ncd: "ICD-10 entries", ncci_ptp: "code pairs" };
 
@@ -71,17 +65,6 @@ export default async function BenchmarksPage() {
   };
   const sources = allSourceStatus();
 
-  // Only platform admins see the refresh buttons.
-  let isOwner = false;
-  try {
-    const sc = await createSessionClient();
-    const { data: { user } } = await sc.auth.getUser();
-    if (user) {
-      const adm = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, process.env.SUPABASE_SERVICE_ROLE_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
-      const { data: me } = await adm.from("users").select("is_platform_owner").eq("id", user.id).maybeSingle();
-      isOwner = !!me?.is_platform_owner;
-    }
-  } catch { /* no session: no buttons */ }
 
   // Live refresh status from the metadata table the refresh job writes to.
   type RefreshMeta = { status?: string; last_refreshed?: string; last_checked?: string; last_error?: string | null; row_count?: number; vintage?: string; source_url?: string | null };
@@ -207,11 +190,8 @@ export default async function BenchmarksPage() {
                   )}
                   {loaderKind(s.key) === "manual" ? (
                     <p className="mt-3 text-[11px] text-[#64748b]">{MANUAL_NOTE[s.key] || "Updated by hand."}</p>
-                  ) : isOwner && loaderKind(s.key) ? (
-                    <>
-                      <LoadSourceButton sourceKey={s.key} label={notLoaded ? "Load now" : "Refresh now"} />
-                      {LARGE_NOTE[s.key] && <p className="mt-1 text-[11px] text-[#94a3b8]">{LARGE_NOTE[s.key]}</p>}
-                    </>
+                  ) : loaderKind(s.key) ? (
+                    <p className="mt-3 text-[11px] text-[#64748b]">Updates automatically: checked every day and loaded as soon as CMS posts a new release. A failed download retries the next day.</p>
                   ) : null}
                 </div>
               );
