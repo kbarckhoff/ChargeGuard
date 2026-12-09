@@ -25,7 +25,7 @@ export function F2Styles() {
 .f2chk{width:15px;height:15px;border:1.5px solid #CBD5E1;border-radius:4px;display:inline-block;vertical-align:middle;background:#fff;flex:none}
 .f2chk.on{background:#197FF9;border-color:#197FF9;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='m6 12 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");background-size:12px;background-position:center;background-repeat:no-repeat}
 .f2chk.part{background:#197FF9;border-color:#197FF9;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M6 12h12' stroke='white' stroke-width='3' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");background-size:12px;background-position:center;background-repeat:no-repeat}
-.f2toggle{width:30px;height:18px;border-radius:9px;background:#CBD5E1;position:relative;display:inline-block;vertical-align:middle;cursor:pointer;flex:none}
+.f2toggle{margin-right:8px;width:30px;height:18px;border-radius:9px;background:#CBD5E1;position:relative;display:inline-block;vertical-align:middle;cursor:pointer;flex:none}
 .f2toggle::after{content:"";position:absolute;left:2px;top:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
 .f2toggle.on{background:#197FF9}.f2toggle.on::after{left:14px}
 .f2field label{display:block;font-size:12px;font-weight:600;color:#475569;margin-bottom:5px}
