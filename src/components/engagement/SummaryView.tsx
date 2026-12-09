@@ -3,7 +3,6 @@
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { PageHead } from "@/components/layout/PageHead";
 import { BTN_P, BTN_S, BTN_SM, Callout, Card, TD, TH, Toggle, Tag } from "@/components/setup/ui";
 import { Modal, Info } from "@/components/portfolio/ui";
 import { LockedNote, MigrationNote, Toast, ValidationOffBanner, download, postJson } from "@/components/engagement/common";
@@ -79,8 +78,15 @@ export function SummaryView(p: Props) {
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <PageHead title="Summary" sub={p.sub} actions={p.logo ? <img src={p.logo} alt={`${p.clientName} logo`} className="max-h-[48px] max-w-[200px] object-contain" /> : undefined} />
+      <div className="flex items-center gap-4 px-6 pt-5 pb-3.5">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        {p.logo ? <img src={p.logo} alt={`${p.clientName} logo`} className="max-h-[48px] max-w-[200px] object-contain shrink-0" /> : null}
+        {p.logo ? <div className="w-px self-stretch bg-[#E5E9F0]" /> : null}
+        <div className="flex flex-col gap-0.5 min-w-0">
+          <h1 className="text-[20px] font-bold text-[#0f172a] tracking-[-0.01em]">Summary</h1>
+          <div className="text-[13px] text-[#64748b]">{p.sub}</div>
+        </div>
+      </div>
       <div className="px-6 pb-8 flex flex-col gap-4">
         {p.validationOff && <ValidationOffBanner />}
         {p.locked && <LockedNote />}
