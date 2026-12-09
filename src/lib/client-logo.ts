@@ -27,7 +27,7 @@ export function logoForExcel(v: unknown): { base64: string; extension: "png" | "
       if (buf[i] !== 0xff) { i++; continue; }
       const marker = buf[i + 1];
       const len = buf.readUInt16BE(i + 2);
-      if (marker >= 0xc0 && marker <= 0xc3) { height = buf.readUInt16BE(i + 5); width = buf.readUInt16BE(i + 7); break; }
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) { height = buf.readUInt16BE(i + 5); width = buf.readUInt16BE(i + 7); break; }
       i += 2 + len;
     }
   }
@@ -51,6 +51,13 @@ export async function readLogoFile(file: File): Promise<string> {
   c.width = Math.max(1, width); c.height = Math.max(1, height);
   c.getContext("2d")!.drawImage(img, 0, 0, c.width, c.height);
   const out = c.toDataURL("image/png");
-  if (!cleanLogo(out)) throw new Error("That image is too large. Try a smaller logo.");
-  return out;
+  if (cleanLogo(out)) return out;
+  // Photographic logos can be too big as PNG: fall back to JPEG on white.
+  const j = document.createElement("canvas");
+  j.width = c.width; j.height = c.height;
+  const g = j.getContext("2d")!;
+  g.fillStyle = "#fff"; g.fillRect(0, 0, j.width, j.height); g.drawImage(c, 0, 0);
+  const jpg = j.toDataURL("image/jpeg", 0.85);
+  if (!cleanLogo(jpg)) throw new Error("That image is too large. Try a smaller logo.");
+  return jpg;
 }

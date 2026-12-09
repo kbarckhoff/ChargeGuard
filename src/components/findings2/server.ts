@@ -157,8 +157,10 @@ export function summarize(findings: LightFinding[]) {
     if (tab !== NOT_TIED) tabCounts[tab] = (tabCounts[tab] || 0) + 1;
     const key = typeKeyOf(f);
     let t = types.get(key);
-    if (t) { t.count++; if (!tied) t.tied = false; }
-    else { t = { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied, lines: 0, open: 0, owner: f.owner_dept || null, net: 0 }; types.set(key, t); }
+    // A type counts as tied when any of its findings sits on a CDM line; untied counts the rest.
+    if (t) { t.count++; if (tied) t.tied = true; }
+    else { t = { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied, untied: 0, lines: 0, open: 0, owner: f.owner_dept || null, net: 0 }; types.set(key, t); }
+    if (!tied) t.untied = (t.untied || 0) + 1;
     if (f.charge_item_id) { const s = linesOf.get(key) || new Set<string>(); s.add(f.charge_item_id); linesOf.set(key, s); }
     const st = normStatus(f.client_status);
     if (!["done", "excluded", "internal_only"].includes(st)) t.open = (t.open || 0) + 1;

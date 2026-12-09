@@ -79,7 +79,7 @@ export function changeReason(stored: RuleSig, now: RuleSig): string | null {
   if (stored.def !== now.def) parts.push("the rule's definition changed in Converge");
   for (const d of Object.keys(now.refs) as RefDep[]) {
     const a = stored.refs[d], b = now.refs[d];
-    if (a === undefined || !b || a === b) continue;   // not recorded at validation, or not loaded now
+    if (!a || !b || a === b) continue;   // not recorded (or not loaded) at validation, or not loaded now
     const was = new Set(a.split(",").filter(Boolean)), is = new Set(b.split(",").filter(Boolean));
     const added = [...is].filter((x) => !was.has(x)), removed = [...was].filter((x) => !is.has(x));
     const bits = [added.length ? `new: ${added.join(", ")}` : "", removed.length ? `retired: ${removed.join(", ")}` : ""].filter(Boolean).join("; ");
@@ -89,8 +89,18 @@ export function changeReason(stored: RuleSig, now: RuleSig): string | null {
 }
 
 // ── Reading today's reference structure ──
-/** Distinct values of one column, read in pages (reference tables are tens of thousands of rows). */
+/**
+ * Distinct values of one column. Uses the ref_distinct_values RPC (one query,
+ * supabase-ref-distinct-migration.sql); without it, reads the column in pages.
+ */
 async function distinctValues(db: any, table: string, col: string, max = 600_000): Promise<string[] | null> {
+  try {
+    const { data, error } = await db.rpc("ref_distinct_values", { tbl: table, col });
+    if (!error && Array.isArray(data)) {
+      const vals = data.map((r: any) => String(typeof r === "string" ? r : r?.ref_distinct_values ?? Object.values(r || {})[0] ?? "").trim().toUpperCase()).filter(Boolean);
+      return [...new Set<string>(vals)].sort();
+    }
+  } catch { /* fall back to paging */ }
   const seen = new Set<string>();
   for (let off = 0; off < max; off += 1000) {
     const { data, error } = await db.from(table).select(col).not(col, "is", null).order(col).range(off, off + 999);
@@ -114,11 +124,19 @@ export async function computeRefSignatures(db: any): Promise<RefSignatures> {
   return out;
 }
 
-/** The cached signatures (computed when missing). */
+/**
+ * The cached signatures. Recomputed when missing, or when Addendum B or NCCI PTP was
+ * loaded after the cache was made (any loader: the daily refresh, a manual load or
+ * the GitHub Action), so a changed status-indicator set is never missed.
+ */
 export async function refSignatures(db: any): Promise<RefSignatures> {
   const { data } = await db.from("reference_load_jobs").select("state").eq("key", SIG_KEY).maybeSingle().then((r: any) => r, () => ({ data: null }));
   const sigs = (data as any)?.state?.sigs;
-  return sigs && typeof sigs === "object" ? sigs : computeRefSignatures(db);
+  const at = Date.parse((data as any)?.state?.at || "");
+  if (!sigs || typeof sigs !== "object" || !Number.isFinite(at)) return computeRefSignatures(db);
+  const { data: srcs } = await db.from("cms_reference_sources").select("key, last_refreshed").in("key", ["addendum_b", "ncci_ptp"]).then((r: any) => r, () => ({ data: null }));
+  const newer = ((srcs || []) as any[]).some((r) => { const t = Date.parse(r?.last_refreshed || ""); return Number.isFinite(t) && t > at; });
+  return newer ? computeRefSignatures(db) : sigs;
 }
 
 export interface RecheckResult { checked: number; baselined: number; reopened: { rule_id: string; reason: string }[]; available: boolean }
@@ -140,7 +158,8 @@ export async function recheckRuleValidations(db: any, opts: { workspaceId?: stri
     res.checked++;
     const cur = ruleSignature(String(row.rule_id), sigs);
     const stored = parseSig(row.validated_sig);
-    const scope = (qq: any) => (row.workspace_id ? qq.eq("workspace_id", row.workspace_id) : qq);
+    // Only this row: a row with no workspace must not touch other workspaces' rows.
+    const scope = (qq: any) => (row.workspace_id ? qq.eq("workspace_id", row.workspace_id) : qq.is("workspace_id", null));
     if (!stored) {
       await scope(db.from("rule_sources").update({ validated_sig: sigText(cur) }).eq("rule_id", row.rule_id));
       res.baselined++;

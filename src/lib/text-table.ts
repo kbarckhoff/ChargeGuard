@@ -20,13 +20,22 @@ const DELIMS: { layout: TextLayout; ch: string }[] = [
   { layout: "tab", ch: "\t" }, { layout: "pipe", ch: "|" }, { layout: "comma", ch: "," }, { layout: "semicolon", ch: ";" },
 ];
 
-/** Count fields in a line for a delimiter, ignoring delimiters inside double quotes. */
+/**
+ * Count fields in a line for a delimiter, ignoring delimiters inside a quoted field.
+ * A quote only opens a field when it is the field's first character, so inch marks
+ * like CATH 12" in a pipe or tab file don't swallow the rest of the line.
+ */
 function fieldCount(line: string, ch: string): number {
-  let n = 1, q = false;
+  let n = 1, q = false, start = true;
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (c === '"') q = !q;
-    else if (c === ch && !q) n++;
+    if (q) {
+      if (c === '"') { if (line[i + 1] === '"') i++; else q = false; }
+      continue;
+    }
+    if (c === ch) { n++; start = true; continue; }
+    if (c === '"' && start) { q = true; start = false; continue; }
+    if (c !== " ") start = false;
   }
   return n;
 }

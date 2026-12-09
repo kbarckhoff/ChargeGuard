@@ -35,6 +35,11 @@ check("semicolon-delimited", parseTextTable(semi).layout === "semicolon" && pars
 
 check("blank and repeated headers get names", parseTextTable("Code\t\tCode\n1\t2\t3\n").fields.join("|") === "Code|Column 2|Code 2");
 check("blank lines and BOM ignored", parseTextTable("﻿a\tb\n\n1\t2\n\n").rows.length === 1);
+{
+  const inch = ["Code|Description|Price", '1001|CATH 12" FOLEY|45.00', '1002|TUBE 6" SUCTION|12.50', "1003|GAUZE 4X4|1.00"].join("\n");
+  const t = parseTextTable(inch);
+  check("pipe file with inch marks stays pipe-delimited", t.layout === "pipe" && t.rows.length === 3 && t.rows[0]["Description"] === 'CATH 12" FOLEY' && t.rows[0]["Price"] === "45.00", t);
+}
 check("detectLayout prefers the consistent delimiter", detectLayout(["a,b\tc\td", "1,2\t3\t4"]) === "tab");
 
 const ct = csvTable("Claim\tHCPCS\tUnits\nC1\t99283\t1\nC2\t71046\t2\n");

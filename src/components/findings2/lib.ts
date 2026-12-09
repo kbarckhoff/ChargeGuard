@@ -336,6 +336,7 @@ export interface FindingType {
   key: string; label: string; tab: string; ref: string; count: number; tied: boolean;
   /** By-finding view: CDM lines with it, open (not resolved) findings, owning department, net ($ level). */
   lines?: number; open?: number; owner?: string | null; net?: number;
+  untied?: number;   // findings of this type not tied to a CDM line
 }
 
 // ── Event detail tags (engagement_events.detail) ───────────

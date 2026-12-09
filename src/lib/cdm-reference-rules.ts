@@ -258,10 +258,11 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
     // lines are flagged here.
     if ((rev === "637" || rev === "0637") && !isSadException(normalizeHcpcs(item.hcpcs_cpt_code || ""))) {
       // Only flag ACTIVE lines (billed in the R&U period) — the report screens
-      // the ~700 Rev-637 lines down to the ~392 with 2025 activity.
+      // the ~700 Rev-637 lines down to the ~392 with 2025 activity. With no R&U
+      // loaded (Rapid, or R&U not imported) every Rev 637 line is flagged.
       const u637 = usageByCode?.get(String(item.procedure_number ?? "").trim());
       const billed637 = u637 ? num(u637.units) : 0;
-      if (billed637 > 0 || !usageByCode) {
+      if (billed637 > 0 || !usageByCode || usageByCode.size === 0) {
         out.push({
           rule_id: "637", charge_item_id: item.id,
           title: `Self-administered drug (Rev 637) - ${procNum}`,

@@ -37,6 +37,7 @@ export async function POST(request: Request) {
 
     const { hospital_name, admin_email, admin_name, run_cadence, access_months, provision_admin, state, contact_email, access_until, analyst_ids, logo } = await request.json();
     const logoUrl = cleanLogo(logo);
+    if (logo && !logoUrl) return NextResponse.json({ error: "Use a PNG or JPG logo under 400 KB." }, { status: 400 });
     const name = String(hospital_name || "").trim();
     // Greg's model (Portfolio "Add client"): hospitals never log in, so no admin
     // account is created. The main contact is optional and only stored.

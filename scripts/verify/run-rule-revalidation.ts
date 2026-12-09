@@ -1,6 +1,6 @@
 // Rule library: a reference refresh re-opens a validated rule only when the rule
 // itself changed (its definition, or the reference structure it relies on).
-import { ruleSignature, changeReason, recheckRuleValidations, sigText, parseSig, refDepsFor } from "@/lib/rule-revalidation";
+import { ruleSignature, changeReason, recheckRuleValidations, sigText, parseSig, refDepsFor, refSignatures } from "@/lib/rule-revalidation";
 
 let pass = 0, fail = 0;
 const check = (name: string, ok: boolean, got?: unknown) => {
@@ -10,10 +10,12 @@ const check = (name: string, ok: boolean, got?: unknown) => {
 
 // Minimal Supabase-style fake: from().select().eq().not().order().range()/limit(), update().eq(), upsert(), maybeSingle().
 class Q {
-  private filters: [string, any][] = []; private patch: any = null; private single = false; private rng: [number, number] | null = null; private nn: string | null = null;
+  private filters: [string, any][] = []; private patch: any = null; private single = false; private rng: [number, number] | null = null; private nn: string | null = null; private inF: [string, any[]] | null = null;
   constructor(private db: Fake, private table: string) {}
   select(_c?: string) { return this; }
   eq(k: string, v: any) { this.filters.push([k, v]); return this; }
+  is(k: string, v: any) { this.filters.push([k, v]); return this; }
+  in(k: string, vs: any[]) { this.inF = [k, vs]; return this; }
   not(k: string) { this.nn = k; return this; }
   order() { return this; }
   limit() { return this; }
@@ -23,7 +25,7 @@ class Q {
   upsert(row: any) { const t = this.db.t[this.table] ||= []; const i = t.findIndex((r) => r.key === row.key); if (i >= 0) t[i] = row; else t.push(row); return Promise.resolve({ data: null, error: null }); }
   then(res: any, rej?: any) {
     try {
-      const rows = (this.db.t[this.table] || []).filter((r) => this.filters.every(([k, v]) => r[k] === v) && (!this.nn || r[this.nn] != null));
+      const rows = (this.db.t[this.table] || []).filter((r) => this.filters.every(([k, v]) => (r[k] ?? null) === v) && (!this.nn || r[this.nn] != null) && (!this.inF || this.inF[1].includes(r[this.inF[0]])));
       if (this.patch) { rows.forEach((r) => Object.assign(r, this.patch)); return Promise.resolve({ data: rows, error: null }).then(res, rej); }
       let out = rows;
       if (this.rng) out = rows.slice(this.rng[0], this.rng[1] + 1);
@@ -31,7 +33,15 @@ class Q {
     } catch (e) { return Promise.reject(e).then(res, rej); }
   }
 }
-class Fake { t: Record<string, any[]> = {}; from(table: string) { return new Q(this, table); } }
+class Fake {
+  t: Record<string, any[]> = {}; rpcCalls = 0;
+  from(table: string) { return new Q(this, table); }
+  rpc(_fn: string, a: { tbl: string; col: string }) {
+    this.rpcCalls++;
+    const vals = [...new Set((this.t[a.tbl] || []).map((r) => r[a.col]).filter((v) => v != null).map(String))];
+    return Promise.resolve({ data: vals.map((v) => ({ ref_distinct_values: v })), error: null });
+  }
+}
 
 (async () => {
   console.log("\n(1) Signatures");
@@ -50,7 +60,8 @@ class Fake { t: Record<string, any[]> = {}; from(table: string) { return new Q(t
 
   console.log("\n(2) Re-check against the library");
   const db = new Fake();
-  db.t.reference_load_jobs = [{ key: "rule_ref_signatures", state: { sigs: sigsQ4 } }];
+  db.t.reference_load_jobs = [{ key: "rule_ref_signatures", state: { sigs: sigsQ4, at: "2026-10-02T00:00:00Z" } }];
+  db.t.cms_reference_sources = [{ key: "addendum_b", last_refreshed: "2026-10-01T00:00:00Z" }, { key: "ncci_ptp", last_refreshed: "2026-10-01T00:00:00Z" }];
   db.t.rule_sources = [
     { rule_id: "#5", workspace_id: "W", status: "validated", validated_sig: sigText(ruleSignature("#5", sigsQ4)) },
     { rule_id: "#20", workspace_id: "W", status: "validated", validated_sig: sigText(ruleSignature("#20", sigsQ4)) },
@@ -67,6 +78,33 @@ class Fake { t: Record<string, any[]> = {}; from(table: string) { return new Q(t
   check("a new status indicator re-opens only the SI rules (#5, #11), not #20", st["#5"] === "not_validated" && st["#11"] === "not_validated" && st["#20"] === "validated" && r2.reopened.length === 2, st);
   check("the re-opened rule says why", /K1/.test(db.t.rule_sources.find((r) => r.rule_id === "#5").recheck_reason || ""));
   check("not-started rules are never touched", st["#14"] === "not_started");
+
+
+  console.log("\n(3) Edge cases");
+  // A rule validated before NCCI was loaded stored "" for the modifier indicators: loading NCCI later must not re-open it.
+  const blank = { ...ruleSignature("#35", sigsQ4), refs: { ncci_mod: "" } };
+  check("a reference not loaded at validation never re-opens the rule when it loads", changeReason(blank, ruleSignature("#35", sigsQ4)) === null);
+  // Rows with no workspace only update themselves.
+  const db2 = new Fake();
+  db2.t.reference_load_jobs = [{ key: "rule_ref_signatures", state: { sigs: sigsQ4, at: "2026-10-02T00:00:00Z" } }];
+  db2.t.cms_reference_sources = [];
+  db2.t.rule_sources = [
+    { rule_id: "#5", workspace_id: null, status: "validated", validated_sig: sigText(ruleSignature("#5", sigsQ4)) },
+    { rule_id: "#5", workspace_id: "OTHER", status: "validated", validated_sig: sigText(ruleSignature("#5", sigsNewSI)) },
+  ];
+  await recheckRuleValidations(db2, { sigs: sigsNewSI });
+  check("re-opening a row with no workspace leaves other workspaces' rows alone", db2.t.rule_sources[0].status === "not_validated" && db2.t.rule_sources[1].status === "validated", db2.t.rule_sources);
+  // A load after the cached signatures were made forces a recompute (manual load or GitHub Action).
+  const db3 = new Fake();
+  db3.t.reference_load_jobs = [{ key: "rule_ref_signatures", state: { sigs: sigsQ4, at: "2026-10-02T00:00:00Z" } }];
+  db3.t.cms_reference_sources = [{ key: "addendum_b", last_refreshed: "2026-11-01T00:00:00Z" }];
+  db3.t.cms_reference = ["A", "B", "K1"].map((si) => ({ si }));
+  db3.t.ncci_ptp = [{ modifier_indicator: "0" }, { modifier_indicator: "1" }];
+  const sigs3 = await refSignatures(db3);
+  check("signatures recompute when Addendum B loaded after the cache", sigs3.si === "A,B,K1" && sigs3.ncci_mod === "0,1" && db3.rpcCalls === 2, sigs3);
+  db3.rpcCalls = 0;
+  await refSignatures(db3);
+  check("and stay cached until the next load", db3.rpcCalls === 0);
 
   console.log(`\n--------------------------------------------------------\nPASS ${pass}   FAIL ${fail}\n--------------------------------------------------------`);
   if (fail) process.exitCode = 1;

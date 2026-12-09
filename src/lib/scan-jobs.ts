@@ -421,7 +421,7 @@ async function stageLoad(ctx: StepCtx): Promise<StageOut> {
   }
   ctx.progress.loaded = loaded;
   if (t < srcs.length) return { stage: "load", cursor: { t, last, seq } };
-  // Rapid runs only claims rules, so the CDM rule families are skipped.
+  // Both stages run for every tier; engineRuleRunsInTier keeps each tier to its rules.
   const fams = (st: FamilyStage) => RULE_FAMILIES.filter((f) => f.stage === st).length;
   ctx.progress.families = { cdm_rules: { total: fams("cdm"), done: 0 }, claims_rules: { total: fams("claims"), done: 0 } };
   return { stage: "cdm_rules", cursor: { next: 0 } };

@@ -66,7 +66,7 @@ async function postJson<T>(url: string, body: any): Promise<T & { error?: string
 
 export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const validReport = (r: string | null) => !!r && (r === NOT_TIED || meta.sections.some(([, tabs]) => tabs.some(([t]) => t === r)));
-  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : "All", keys: meta.initialKeys || [], q: meta.initialQ || "" });
+  const [filters, setFilters] = useState<FindingFilters>({ ...EMPTY_FILTERS, report: validReport(meta.initialReport) ? meta.initialReport! : meta.totalLines === 0 && meta.notTiedCount > 0 ? NOT_TIED : "All", keys: meta.initialKeys || [], q: meta.initialQ || "" });
   const [qInput, setQInput] = useState(meta.initialQ || "");
   const [onlyFlag, setOnlyFlag] = useState(true);
   const [page, setPage] = useState(1);
@@ -185,12 +185,27 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     if (f) setDrawer({ finding: f, line: j.item });
   };
 
-  // Keep an open drawer in sync with refreshed data.
+  // A new finding type: drop the previous type's rows until its own load returns.
+  useEffect(() => { setTData(null); }, [typeSel]);
+
+  // Keep an open drawer in sync with refreshed data (the line grid, the findings list, or the By finding pane).
   useEffect(() => {
     if (!drawer) return;
-    const fresh = drawer.line ? detail?.findings.find((f) => f.id === drawer.finding.id) : data?.findings?.find((f) => f.id === drawer.finding.id);
-    if (fresh && fresh !== drawer.finding) setDrawer({ finding: fresh, line: drawer.line ? detail?.item || drawer.line : null });
-  }, [detail, data]); // eslint-disable-line react-hooks/exhaustive-deps
+    const id = drawer.finding.id;
+    let fresh = drawer.line ? detail?.findings.find((f) => f.id === id) : data?.findings?.find((f) => f.id === id);
+    let line = drawer.line ? detail?.item || drawer.line : null;
+    if (!fresh && tData && !drawer.line) fresh = (tData.findings || []).find((f) => f.id === id);
+    if (!fresh && tData && drawer.line && viewBy === "finding") {
+      // Opened from the By finding pane: reload that line so the drawer shows the saved change.
+      const itemId = String((drawer.line as any).id || "");
+      if (itemId) postJson<LineDetail>("/api/findings2/line", { auditId: meta.auditId, chargeItemId: itemId }).then((j) => {
+        const f = j?.findings?.find((x) => x.id === id);
+        if (f) setDrawer((d) => (d && d.finding.id === id ? { finding: f, line: j.item } : d));
+      }).catch(() => null);
+      return;
+    }
+    if (fresh && fresh !== drawer.finding) setDrawer({ finding: fresh, line });
+  }, [detail, data, tData]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const refresh = () => setTick((t) => t + 1);
   const onChanged = (msg: string) => { flash(msg); refresh(); };
@@ -200,7 +215,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
 
   // ── Filter pane ──
   const typeItems = useMemo(() => meta.findingTypes.filter((t) =>
-    filters.report === "All" ? true : filters.report === NOT_TIED ? !t.tied : t.tab === filters.report), [meta.findingTypes, filters.report]);
+    filters.report === "All" ? true : filters.report === NOT_TIED ? (t.untied ?? (t.tied ? 0 : t.count)) > 0 : t.tab === filters.report), [meta.findingTypes, filters.report]);
   const typeShown = typeItems.filter((t) => !fSearch || `${t.label} ${t.tab} ${t.ref}`.toLowerCase().includes(fSearch.toLowerCase()));
   const allTypes = !filters.keys.length;
   const toggleType = (k: string) => {
@@ -548,7 +563,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
       </div>
       <div className="flex-none h-[280px] border-t-2 border-[#CBD5E1] bg-white flex flex-col">
         <div className="flex items-center gap-2.5 px-3 py-1.5 bg-[#E9EDF2] font-semibold text-[#0F172A] text-[12px]">
-          {selType ? <>{selType.label}<span className="font-normal text-[#64748B]">{selType.tied ? `${tTotal.toLocaleString()} CDM line${tTotal === 1 ? "" : "s"} with this finding` : `${tTotal.toLocaleString()} finding${tTotal === 1 ? "" : "s"}, not tied to a CDM line`}</span></> : "Select a finding"}
+          {selType ? <>{selType.label}<span className="font-normal text-[#64748B]">{selType.tied ? `${tTotal.toLocaleString()} CDM line${tTotal === 1 ? "" : "s"} with this finding${selType.untied ? `, plus ${selType.untied.toLocaleString()} not tied to a line` : ""}` : `${tTotal.toLocaleString()} finding${tTotal === 1 ? "" : "s"}, not tied to a CDM line`}</span></> : "Select a finding"}
           <div className="flex-1" />
           {selType && tPages > 1 ? (
             <span className="font-normal text-[11px] text-[#475569] flex items-center gap-1.5">
