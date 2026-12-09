@@ -168,6 +168,14 @@ export function summarize(findings: LightFinding[]) {
     if (t.owner !== (f.owner_dept || null)) t.owner = t.owner && f.owner_dept && t.owner !== f.owner_dept ? "Several" : t.owner || f.owner_dept || null;
   }
   for (const [k, s] of linesOf) { const t = types.get(k); if (t) t.lines = s.size; }
+  // Several rules can share one category label (e.g. one denial row per CARC): add what tells them apart.
+  const byLabel = new Map<string, FindingType[]>();
+  for (const t of types.values()) byLabel.set(t.label, [...(byLabel.get(t.label) || []), t]);
+  for (const [, ts] of byLabel) if (ts.length > 1) for (const t of ts) {
+    const id = t.key.split("::")[0];
+    const den = /^DEN\.(.+)$/.exec(id);
+    t.label = `${t.label} · ${den ? `CARC ${den[1]}` : id || "other"}`;
+  }
   const findingTypes = [...types.values()].sort((a, b) => a.tab.localeCompare(b.tab) || b.count - a.count);
   return { tabCounts, notTied, findingTypes, sections: reportSections(tabCounts) };
 }
