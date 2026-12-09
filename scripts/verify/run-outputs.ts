@@ -115,7 +115,7 @@ const xmlText = (xml: string) => xml.replace(/<[^>]+>/g, " ").replace(/&amp;/g, 
   for (const ws of wb.worksheets) {
     check(`${ws.name}: sheet is protected`, !!(ws as any).sheetProtection?.sheet);
     check(`${ws.name}: no protection password`, !(ws as any).sheetProtection?.hashValue);
-    check(`${ws.name}: header rows frozen`, ws.views?.[0]?.state === "frozen" && Number((ws.views[0] as any).ySplit) >= 1);
+    check(`${ws.name}: no frozen panes`, ws.views?.[0]?.state !== "frozen");
     check(`${ws.name}: title block (client, engagement, data period)`, cellStr(ws.getCell(2, 2)) === meta.clientName && cellStr(ws.getCell(3, 2)) === meta.engagement && cellStr(ws.getCell(5, 2)) === meta.dataPeriod);
   }
   // Start Here: owner links, columns

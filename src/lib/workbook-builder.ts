@@ -32,6 +32,7 @@
 
 import { clientSafeText, DEPARTMENTS, CODING_METHODS, NOT_VALUED, REALIZATION_LABELS, DEFAULT_REALIZATION_RATES, REALIZATION_NOTE, PAYER_CLASSES, netOfSplit, type RealizationKey } from "./greg-model";
 import { carryKey } from "./finding-carry";
+import { fitLogo, logoForExcel } from "./client-logo";
 import { money, PHASES, type NotValuedRow, type OppAction } from "./opportunity";
 import { ExcelJS, applyProps, readWorkbook, toBytes, type CellValue } from "./sheet";
 
@@ -140,6 +141,20 @@ export interface WbMeta {
   engagement?: string;   // e.g. "Phase 0 · Full Diagnostic"
   preparedOn?: string;   // YYYY-MM-DD (defaults to today)
   dataPeriod?: string;   // e.g. "Jan 2025 to Dec 2025"
+  logo?: string | null;  // client logo data URL (organizations.settings.logo)
+}
+
+// One image per workbook, placed in the top-right of every title block.
+const logoIds = new WeakMap<ExcelJS.Workbook, { id: number; width: number; height: number } | null>();
+function placeLogo(ws: WS, logo: string | null | undefined, col: number) {
+  const wb = ws.workbook;
+  if (!logoIds.has(wb)) {
+    const l = logoForExcel(logo);
+    logoIds.set(wb, l ? { id: wb.addImage({ base64: l.base64, extension: l.extension }), width: l.width, height: l.height } : null);
+  }
+  const l = logoIds.get(wb);
+  if (!l) return;
+  ws.addImage(l.id, { tl: { col, row: 0.15 }, ext: fitLogo(l.width, l.height, 200, 60), editAs: "oneCell" } as any);
 }
 
 export function levelLabel(level: string | null | undefined): string {
@@ -185,6 +200,7 @@ function titleBlock(ws: WS, title: string, meta: WbMeta, span: number): number {
   t.value = title;
   t.font = { bold: true, size: 16, color: { argb: NAVY } };
   ws.getRow(1).height = 24;
+  placeLogo(ws, meta.logo, Math.max(span, 4) + 1);
   const rows: [string, string][] = [
     ["Client", meta.clientName || ""],
     ["Engagement", meta.engagement || ""],
@@ -366,7 +382,7 @@ function addStartHere(wb: ExcelJS.Workbook, meta: WbMeta, actions: OppAction[], 
     const v = ws.getCell(r, 5); v.value = rateOf(k); inputCell(v); v.numFmt = PCT_FMT;
     r++;
   }
-  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
+  ws.views = [{ state: "normal", showGridLines: true }]; // no frozen panes: the title block sits above the header, so a freeze locked most of the screen
   return ws;
 }
 
@@ -460,9 +476,7 @@ function addDepartmentSheet(wb: ExcelJS.Workbook, meta: WbMeta, department: stri
     });
   }
 
-  // Freeze the column header when only one block has rows; with both, keep the title in view.
-  const split = !lines.length ? firstHeader : !questions.length ? linesHeader : 1;
-  ws.views = [{ state: "frozen", ySplit: split, xSplit: 0 }];
+  ws.views = [{ state: "normal", showGridLines: true }]; // no frozen panes: the title block sits above the header, so a freeze locked most of the screen
   return { questions: questions.length, lines: lines.length };
 }
 
@@ -485,7 +499,7 @@ function addOpenItems(wb: ExcelJS.Workbook, meta: WbMeta, items: WbOpenItem[], w
     r++;
   });
   if (!items.length) { ws.getCell(r, 1).value = withDept ? "No open items." : "No open items for this department."; ws.getCell(r, 1).font = { italic: true, size: 10, color: { argb: MUTED } }; }
-  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
+  ws.views = [{ state: "normal", showGridLines: true }]; // no frozen panes: the title block sits above the header, so a freeze locked most of the screen
   return ws;
 }
 
@@ -582,7 +596,7 @@ function table(ws: WS, r: number, headers: string[], rows: CellValue[][], moneyC
     vals.forEach((v, j) => { const c = row.getCell(j + 1); c.value = v as any; bodyCell(c, { money: moneyCols.includes(j), band: i % 2 === 1 }); });
     r++;
   });
-  ws.views = [{ state: "frozen", ySplit: hdr, xSplit: 0 }];
+  ws.views = [{ state: "normal", showGridLines: true }]; // no frozen panes: the title block sits above the header, so a freeze locked most of the screen
   return r;
 }
 

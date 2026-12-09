@@ -86,15 +86,13 @@ function EngagementSwitcher({ engagements }: { engagements: ShellEngagement[] })
   );
 }
 
-export function ClientTopBar({ clientName, engagements, initials, userName }: { clientName: string; engagements: ShellEngagement[]; initials: string; userName: string }) {
+// Top bar: data period and the signed-in user. The client is picked on Portfolio; the
+// engagement switcher only shows when this client has more than one engagement.
+export function ClientTopBar({ engagements, initials, userName }: { clientName: string; engagements: ShellEngagement[]; initials: string; userName: string }) {
   const cur = useCurrent(engagements);
   return (
-    <div className="h-14 bg-white border-b border-[#e5e9f0] flex items-center gap-3.5 px-5 shrink-0">
-      <Link href="/portfolio" className={SWITCH} title="Switch client">
-        <span className="font-normal text-[11px] text-[#64748b] mr-0.5">Client</span>
-        <span className="truncate max-w-[260px]">{clientName}</span> <Chev />
-      </Link>
-      <EngagementSwitcher engagements={engagements} />
+    <div className="h-12 bg-white border-b border-[#e5e9f0] flex items-center gap-3.5 px-5 shrink-0">
+      {engagements.length > 1 ? <EngagementSwitcher engagements={engagements} /> : null}
       <div className="flex-1" />
       {cur && <span className="text-[11px] text-[#64748b]">Data period {periodLabel(cur.start, cur.end)}</span>}
       <div className="w-7 h-7 rounded-full bg-[#0f172a] text-white text-[11px] font-bold grid place-items-center" title={userName}>{initials}</div>

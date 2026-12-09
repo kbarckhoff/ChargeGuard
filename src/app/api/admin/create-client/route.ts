@@ -1,3 +1,4 @@
+import { cleanLogo } from "@/lib/client-logo";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
@@ -34,7 +35,8 @@ export async function POST(request: Request) {
     const ws = await resolveWorkspace(db, user.id);
     if (!ws.isWsAdmin) return NextResponse.json({ error: "Only an admin can add hospitals" }, { status: 403 });
 
-    const { hospital_name, admin_email, admin_name, run_cadence, access_months, provision_admin, state, contact_email, access_until, analyst_ids } = await request.json();
+    const { hospital_name, admin_email, admin_name, run_cadence, access_months, provision_admin, state, contact_email, access_until, analyst_ids, logo } = await request.json();
+    const logoUrl = cleanLogo(logo);
     const name = String(hospital_name || "").trim();
     // Greg's model (Portfolio "Add client"): hospitals never log in, so no admin
     // account is created. The main contact is optional and only stored.
@@ -61,7 +63,7 @@ export async function POST(request: Request) {
     const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") + "-" + Date.now().toString(36);
     const { data: org, error: orgErr } = await db
       .from("organizations")
-      .insert({ name, slug, contact_email: email || null, product: PRODUCT, ...(ws.workspaceId ? { workspace_id: ws.workspaceId } : {}), settings: { run_cadence: cadence, access_expires_at: accessExpiresAt, ...(state ? { state: String(state) } : {}) } })
+      .insert({ name, slug, contact_email: email || null, product: PRODUCT, ...(ws.workspaceId ? { workspace_id: ws.workspaceId } : {}), settings: { run_cadence: cadence, access_expires_at: accessExpiresAt, ...(state ? { state: String(state) } : {}), ...(logoUrl ? { logo: logoUrl } : {}) } })
       .select("id, name")
       .single();
     if (orgErr || !org) return NextResponse.json({ error: orgErr?.message || "Could not create hospital" }, { status: 500 });

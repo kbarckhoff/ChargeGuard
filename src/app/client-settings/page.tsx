@@ -30,6 +30,7 @@ export default async function ClientSettingsPage() {
       canEdit={canEdit}
       routing={(s.routing || {}) as Record<string, string>}
       rates={realizationRatesFrom(s.realization_rates)}
+      logo={typeof s.logo === "string" ? s.logo : null}
       weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(s.confidence_weights) || {}) }}
     />
   );

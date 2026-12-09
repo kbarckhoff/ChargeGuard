@@ -6,6 +6,7 @@ import { grossReviewed, loadFindings, openItemsFor, opportunityFor, phaseOverrid
 import { TIERS, normalizeTier, periodLabel } from "@/lib/greg-model";
 import { latestDiffFor } from "@/lib/scan-jobs";
 import { diffHeadline } from "@/components/findings2/multi-analyst";
+import { cleanLogo } from "@/lib/client-logo";
 import { RunDiffView } from "@/components/engagement/RunDiffView";
 
 // Summary (opportunity): net recurring / one-time with bands, cost of inaction,
@@ -50,6 +51,7 @@ export default async function SummaryPage({ searchParams }: { searchParams: Prom
       validationOff={await ruleValidationOff(admin, ctx.orgId)}
       diffHead={head}
       phaseOverrides={phaseOverridesFrom(a)}
+      logo={cleanLogo(ctx.settings?.logo)}
     />
   );
 }

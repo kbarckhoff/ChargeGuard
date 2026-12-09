@@ -61,7 +61,7 @@ export async function GET(request: Request) {
       const opp = opportunityFor(ctx, findings as any);
       const meta = metaFor(ctx);
       const rep = await buildCdmAnalysisReport({
-        clientName: meta.clientName, engagement: meta.engagement || "", preparedOn: meta.preparedOn || todayIso(), dataPeriod: meta.dataPeriod || "Not set",
+        clientName: meta.clientName, engagement: meta.engagement || "", preparedOn: meta.preparedOn || todayIso(), dataPeriod: meta.dataPeriod || "Not set", logo: meta.logo,
         opp, findings, items, usage: ru, refByHcpcs, activeFormulary: fErr ? null : activeFormulary ?? null,
         references: ctx.audit.metadata?.last_run?.references || null,
       });

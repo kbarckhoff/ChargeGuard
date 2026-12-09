@@ -101,6 +101,16 @@ export function SentVersions(p: { auditId: string; kinds?: string[]; title?: str
   );
 }
 
+// File-type icon (public/icons/excel.png, public/icons/powerpoint.png). Falls back to a
+// text tag if the image isn't there.
+function AppIcon({ app }: { app: string }) {
+  const [bad, setBad] = useState(false);
+  const src = app === "Excel" ? "/icons/excel.png" : "/icons/powerpoint.png";
+  if (bad) return <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#DCEBFE] text-[#0F4C9C]">{app}</span>;
+  // eslint-disable-next-line @next/next/no-img-element
+  return <img src={src} alt={app} title={app} className="h-7 w-auto shrink-0" onError={() => setBad(true)} />;
+}
+
 export function ReportsView(p: {
   auditId: string; migrationMissing: boolean; hasFindings: boolean; depts: string[];
   lastWorkbook: string | null; lastScoping: string | null; lastRun: string | null;
@@ -112,14 +122,12 @@ export function ReportsView(p: {
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [picked, setPicked] = useState<Record<string, string>>({});
-  const [refresh, setRefresh] = useState(0);
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(null), 6000); };
-  const get = async (name: string, url: string, internal: boolean) => {
+  const get = async (name: string, url: string) => {
     setBusy(name);
     const err = await download(url);
     setBusy(null);
-    say(err || `${name} downloaded${internal ? "" : ". A copy is kept under Sent versions"}`);
-    if (!err) setRefresh((n) => n + 1);
+    say(err || `${name} downloaded`);
   };
 
   const reports: { key: string; name: string; who: string; what: string[]; url: string; internal: boolean; last: string | null; badge: string }[] = [
@@ -160,7 +168,7 @@ export function ReportsView(p: {
                   <span className="absolute left-0 top-0 bottom-0 w-[3px] bg-[#197FF9]" />
                   <div className="flex items-center gap-2">
                     <div className="text-[17px] font-bold text-[#0F172A] flex-1">{r.name}</div>
-                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#DCEBFE] text-[#0F4C9C]">{r.badge}</span>
+                    <AppIcon app={r.badge} />
                   </div>
                   <div className="text-[12px] text-[#64748B] mt-1">{r.who}{r.internal ? " · not sent to the client as is" : " · client-ready"}</div>
                 </div>
@@ -170,14 +178,13 @@ export function ReportsView(p: {
                 <div className="px-5 py-3 border-t border-[#F1F5F9] flex items-center gap-3">
                   <span className="text-[12px] text-[#64748b] flex-1">{r.last ? `Data from the run on ${fmt(r.last)}` : "Built from the current findings"}</span>
                   <button className={BTN_P} disabled={busy === r.name || !p.hasFindings || blocked} title={blocked ? "Blocked until you confirm the rule validation notice above" : undefined}
-                    onClick={() => get(r.name, r.url, r.internal)}>{busy === r.name ? "Building…" : "Download"}</button>
+                    onClick={() => get(r.name, r.url)}>{busy === r.name ? "Building…" : "Download"}</button>
                 </div>
               </div>
             );
           })}
         </div>
-        <SentVersions auditId={p.auditId} allowMarkSent refreshKey={refresh} kinds={["deck", "internal_report"]} />
-        <Callout>The Executive Summary is checked as it is built: no rule numbers, status indicators, APCs or internal fields, and no internal-only or excluded findings. Every file is kept so you can download the exact version that went out.</Callout>
+        <Callout>The Executive Summary is checked as it is built: no rule numbers, status indicators, APCs or internal fields, and no internal-only or excluded findings.</Callout>
       </div>
       <Toast msg={toast} onClose={() => setToast(null)} />
     </div>

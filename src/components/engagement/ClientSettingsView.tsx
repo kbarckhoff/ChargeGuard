@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { PageHead } from "@/components/layout/PageHead";
+import { LogoPicker } from "@/components/portfolio/LogoPicker";
 import { BTN_P, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { Toast, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, REALIZATION_LABELS, REALIZATION_NOTE, DEFAULT_REALIZATION_RATES, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
@@ -16,12 +17,13 @@ const CONF_NOTE: Record<string, string> = {
 const CELL = "w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] text-right tabular-nums focus:outline-none focus:ring-2 focus:ring-[#197ff9]/30";
 
 export function ClientSettingsView(p: {
-  clientName: string; canEdit: boolean; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>;
+  clientName: string; canEdit: boolean; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>; logo?: string | null;
 }) {
   const router = useRouter();
   const [routing, setRouting] = useState<Record<string, string>>(() => Object.fromEntries(ROUTING_FAMILIES.map((f) => [f.key, p.routing[f.key] || f.dept])));
   const [rates, setRates] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(p.rates).map(([k, v]) => [k, String(Math.round(v * 1000) / 10)])));
   const [weights, setWeights] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(p.weights).map(([k, v]) => [k, String(v)])));
+  const [logo, setLogo] = useState<string | null>(p.logo || null);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -50,6 +52,16 @@ export function ClientSettingsView(p: {
     router.refresh();
   };
 
+  const saveLogo = async (v: string | null) => {
+    if (ro) return;
+    setErr(null);
+    const res = await postJson("/api/client-logo", { logo: v });
+    if (!res.ok) { setErr(res.error || "Logo not saved"); return; }
+    setLogo(v);
+    setToast(v ? "Logo saved" : "Logo removed"); setTimeout(() => setToast(null), 4000);
+    router.refresh();
+  };
+
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
       <PageHead title="Client settings" sub={p.clientName} actions={<button className={BTN_P} disabled={busy || ro} title={ro ? SETTINGS_READ_ONLY_NOTE : undefined} onClick={save}>{busy ? "Saving…" : "Save"}</button>} />
@@ -57,6 +69,9 @@ export function ClientSettingsView(p: {
         {ro && <Callout icon="lock">{SETTINGS_READ_ONLY_NOTE}</Callout>}
         {err && <Callout tone="err">{err}</Callout>}
         <Callout>Routing and realization rates apply the next time the analysis runs. Confidence weights change the action list ranking right away.</Callout>
+        <Card title="Logo" cap="Saves right away. Used on the Summary page and the Excel files.">
+          <div className="px-4 py-3"><LogoPicker value={logo} onChange={saveLogo} disabled={ro} /></div>
+        </Card>
         <Card title="Department routing" cap="Each rule family goes to one owning department. This is the standard map; change it if this client's departments are organized differently.">
           <table className="w-full">
             <thead><tr><th className={TH}>Rule family</th><th className={`${TH} w-[300px]`}>Owning department</th></tr></thead>

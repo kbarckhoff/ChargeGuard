@@ -1,3 +1,4 @@
+import { fitLogo, logoForExcel } from "@/lib/client-logo";
 // ─── CDM Analysis Report (xlsx) ──────────────────────────────
 // The end-of-engagement analyst report, in the same layout as the CDM Analysis
 // Report v9 workbook the CDM analyst builds by hand:
@@ -49,6 +50,7 @@ export interface CdmAnalysisArgs {
   engagement: string;
   preparedOn: string;
   dataPeriod: string;
+  logo?: string | null;                  // client logo data URL, shown right of the title banner
   opp: Opportunity;
   findings: CarFinding[];
   items: CarItem[];
@@ -276,6 +278,11 @@ export async function buildCdmAnalysisReport(a: CdmAnalysisArgs): Promise<CdmAna
   const ex = wb.addWorksheet("Executive Summary", { properties: { tabColor: { argb: C.title } }, views: [{ showGridLines: false }] });
   const L = 13; // last column (B..M)
   [3, 40, 9, 11, 16, 16, 24, 9, 48, 48, 44, 44, 14].forEach((w, i) => { ex.getColumn(i + 1).width = w; });
+  const logo = logoForExcel(a.logo);
+  if (logo) {
+    ex.getColumn(L + 1).width = 30;
+    ex.addImage(wb.addImage({ base64: logo.base64, extension: logo.extension }), { tl: { col: L, row: 0.1 }, ext: fitLogo(logo.width, logo.height, 200, 56), editAs: "oneCell" } as any);
+  }
   banner(ex, 1, 2, L, `HOSPITAL CDM ANALYSIS REPORT  |  ${a.clientName.toUpperCase()}`, C.title, "FFFFFFFF", 14);
   banner(ex, 2, 2, L, hasRU
     ? `${Math.round(T.visits).toLocaleString("en-US")} visits  |  ${fmt$(T.gross)} Gross Charges  |  Pharmacy ${fmt$(deptGross(/pharm/i, PHARM_REV))}  |  Lab ${fmt$(deptGross(/\blab/i, LAB_REV))}  |  Supplies ${fmt$(deptGross(/suppl/i, SUPPLY_REV))}  |  ${a.dataPeriod}`

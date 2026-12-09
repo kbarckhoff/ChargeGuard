@@ -426,11 +426,6 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
           <span className={`f2toggle ${onlyFlag ? "on" : ""}`} />Only lines with findings
         </label>
         <span className="text-[11px] text-[#64748B] flex gap-1.5 items-center">{Ico.flag} findings {Ico.note} note {Ico.check} resolved {Ico.lock} internal only</span>
-        {meta.notTiedCount ? (
-          <button className="text-[11px] text-[#197FF9]" onClick={() => { changeFilters({ report: NOT_TIED, keys: [] }); setDrawer(null); setLineSel(null); }}>
-            {meta.notTiedCount.toLocaleString()} finding{meta.notTiedCount === 1 ? "" : "s"} not tied to a CDM line ›
-          </button>
-        ) : null}
       </div>
       <div className="overflow-auto flex-1 min-h-0 bg-white" onClick={() => colMenu && setColMenu(null)}>
         {meta.totalLines === 0 ? (
@@ -523,7 +518,6 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
     .slice().sort((a, b) => (b.net || 0) - (a.net || 0) || b.count - a.count);
   const tTotal = tData?.total || 0;
   const tPages = Math.max(1, Math.ceil(tTotal / PAGE_SIZE));
-  const showCols = meta.columns.slice(0, 7);
   const byTypeView = (
     <>
       <div className="flex items-center gap-2.5 px-3 py-1.5 bg-white border-b border-[#CBD5E1] flex-none">
@@ -567,16 +561,23 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
         {!selType ? <div className="p-4 text-[11px] text-[#64748B]">Click a finding above to list the CDM lines that have it. Click a line to open the finding.</div> : (
           <div className="overflow-auto flex-1 min-h-0">
             {tLoading && !tData ? <div className="p-4 text-[11px] text-[#64748B]">Loading…</div> : selType.tied ? (
-              <table className="f2ss" style={{ minWidth: 900 }}>
-                <thead><tr>{showCols.map((c) => <th key={c.key} className={c.kind === "r" ? "r" : ""}>{c.label}</th>)}<th>Status</th><th className="r">Net</th></tr></thead>
+              <table className="f2ss" style={{ minWidth: Math.max(900, 300 + (visCols.length + xCols.length) * 120) }}>
+                <thead><tr>
+                  <th style={{ width: 74 }}><span className="f2icons"><span className="slot" title="Findings">{Ico.flag}</span><span className="slot" title="Note">{Ico.note}</span><span className="slot" title="Internal only">{Ico.lock}</span></span></th>
+                  <th>Status</th><th className="r">Net</th>
+                  {visCols.map((c) => <th key={c.key} className={c.kind === "r" ? "r" : ""}>{c.label}</th>)}
+                  {xCols.map((c) => <th key={`x:${c.key}`} className={c.r ? "r" : ""}>{c.label}</th>)}
+                </tr></thead>
                 <tbody>
                   {(tData?.mode === "lines" ? tData.rows || [] : []).map((r) => {
                     const f = r.findings.find((x) => `${x.rule_id || ""}::${x.category || ""}` === typeSel);
                     return (
                       <tr key={r.item.id as string} onClick={() => openOnLine(r.item.id as string)}>
-                        {showCols.map((c) => <td key={c.key} className={c.kind === "r" ? "r num" : c.kind ? "mono" : ""} title={cellValue(r.item, c)}>{cellValue(r.item, c)}</td>)}
+                        {iconCell(r)}
                         <td>{f ? <StatusChip status={f.client_status} /> : null}</td>
                         <td className="r num">{f ? moneyLabel(f as any) : ""}</td>
+                        {visCols.map((c) => <td key={c.key} className={c.kind === "r" ? "r num" : c.kind ? "mono" : ""} style={c.kind === "code" ? { color: "#197FF9" } : undefined} title={cellValue(r.item, c)}>{cellValue(r.item, c)}</td>)}
+                        {xCols.map((c) => xcell(r, c.key))}
                       </tr>
                     );
                   })}

@@ -1,3 +1,4 @@
+import { cleanLogo } from "@/lib/client-logo";
 // ─── Deliverables: build client files from the database, store what goes out ──
 // Server-only helpers shared by the workbook, report and Decide routes.
 //
@@ -39,6 +40,7 @@ export function metaFor(ctx: EngagementCtx): WbMeta {
     engagement: engagementTitle(a.engagement_label, a.tier),
     preparedOn: todayIso(),
     dataPeriod: periodLabel(a.data_period_start, a.data_period_end),
+    logo: cleanLogo(ctx.settings?.logo),
   };
 }
 
