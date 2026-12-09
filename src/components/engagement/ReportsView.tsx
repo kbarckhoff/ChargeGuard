@@ -101,11 +101,11 @@ export function SentVersions(p: { auditId: string; kinds?: string[]; title?: str
   );
 }
 
-// File-type icon (public/icons/excel.png, public/icons/powerpoint.png). Falls back to a
+// File-type icon (public/icons/excel.webp, public/icons/powerpoint.webp). Falls back to a
 // text tag if the image isn't there.
 function AppIcon({ app }: { app: string }) {
   const [bad, setBad] = useState(false);
-  const src = app === "Excel" ? "/icons/excel.png" : "/icons/powerpoint.png";
+  const src = app === "Excel" ? "/icons/excel.webp" : "/icons/powerpoint.webp";
   if (bad) return <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#DCEBFE] text-[#0F4C9C]">{app}</span>;
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={app} title={app} className="h-7 w-auto shrink-0" onError={() => setBad(true)} />;
