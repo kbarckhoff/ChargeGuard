@@ -2,6 +2,11 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 import { OTP_COOKIE, verifyOtpValue } from "@/lib/otp-cookie";
 import { stampLastSeen } from "@/lib/last-seen";
+import { auditOrgId } from "@/lib/audit-org";
+import { PRODUCT } from "@/lib/product";
+
+// Same name as ACTIVE_ORG_COOKIE in active-org.ts (not imported: that module uses next/headers).
+const ACTIVE_ORG_COOKIE = "cg_active_org";
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request });
@@ -101,6 +106,22 @@ export async function updateSession(request: NextRequest) {
       await stampLastSeen(user.id);
     }
   } catch { /* non-fatal */ }
+
+  // A link to an engagement (?auditId=) opens that engagement's client: switch the
+  // active client before the page renders, so a page never shows one client's
+  // engagement under another. resolveActiveOrg still checks the user may open it
+  // (an org they can't access is ignored, same as a stale cookie).
+  const wantAudit = !path.startsWith("/api/") ? request.nextUrl.searchParams.get("auditId") : null;
+  if (wantAudit) {
+    const org = await auditOrgId(wantAudit, PRODUCT);
+    if (org && request.cookies.get(ACTIVE_ORG_COOKIE)?.value !== org) {
+      request.cookies.set(ACTIVE_ORG_COOKIE, org);
+      const next = NextResponse.next({ request });
+      for (const c of supabaseResponse.cookies.getAll()) next.cookies.set(c);
+      next.cookies.set(ACTIVE_ORG_COOKIE, org, { httpOnly: true, secure: true, sameSite: "lax", path: "/", maxAge: 60 * 60 * 24 * 90 });
+      supabaseResponse = next;
+    }
+  }
 
   return supabaseResponse;
 }
