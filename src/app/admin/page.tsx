@@ -37,10 +37,22 @@ export default async function AdminPage() {
     for (let page = 1; page <= 25; page += 1) {
       const { data: al } = await db.auth.admin.listUsers({ page, perPage: 200 });
       const list = al?.users || [];
-      for (const au of list) if (au.last_sign_in_at) lastLogin[au.id] = au.last_sign_in_at;
+      // Latest of a password sign-in and the activity stamps (OTP entry and page
+      // activity write app_metadata.last_seen_at; Supabase's last_sign_in_at only
+      // moves on a password sign-in, so OTP-only logins never showed).
+      for (const au of list) {
+        const t = [au.last_sign_in_at, (au.app_metadata as any)?.last_seen_at].filter(Boolean).sort().pop();
+        if (t) lastLogin[au.id] = t as string;
+      }
       if (list.length < 200) break;
     }
   } catch { /* best effort: column shows "Never signed in" */ }
+
+  // public.users.last_seen_at too, when that column has been migrated.
+  try {
+    const { data: seen, error } = await db.from("users").select("id, last_seen_at");
+    if (!error) for (const r of (seen || []) as any[]) if (r.last_seen_at && (!lastLogin[r.id] || r.last_seen_at > lastLogin[r.id])) lastLogin[r.id] = r.last_seen_at;
+  } catch { /* column not migrated */ }
 
   const rows: AnalystRow[] = [];
   for (const u of (users || []) as any[]) {
