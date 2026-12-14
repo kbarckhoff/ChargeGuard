@@ -140,6 +140,24 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("PEER", "Peer Pricing", "cdm", "Pricing", "F"),
   R("RVU", "RVU / Low Volume", "cdm", "Pricing", "F", false),
   R("IM", "Item Master Reconciliation", "cdm", "Charge capture", "F"),
+  // Build guide Parts 3D / 3F / 3G (hygiene-rules.ts).
+  R("HY-1", "FLAG – Missing Revenue Code", "cdm", "Denials", "F", false),
+  R("HY-3", "FLAG – Revenue Code vs CPT", "cdm", "Compliance", "F", false),
+  R("HY-5", "FLAG – Unlisted Codes", "cdm", "Denials", "F", false),
+  R("HY-6", "FLAG – DME Implant Blood Rev", "cdm", "Compliance", "F", false),
+  R("HY-7", "FLAG – Laterality Consistency", "cdm", "Denials", "F", false),
+  R("HY-8", "FLAG – Unit Multiplier", "cdm", "Charge capture", "F", false),
+  R("HY-9", "FLAG – Dormant Low Volume", "cdm", "Compliance", "F", false),
+  R("HY-10", "FLAG – Code Family Gaps", "cdm", "Charge capture", "F", false),
+  R("HY-12", "FLAG – Drug Price vs ASP", "pharmacy", "Pricing", "F"),
+  R("HY-13", "FLAG – Peer Price Compare", "cdm", "Pricing", "F", false),
+  R("HY-14", "FLAG – E/M Price Ladder", "cdm", "Pricing", "F", false),
+  R("HY-15", "FLAG – Codes Terminating Soon", "cdm", "Denials", "F", false),
+  R("HY-16", "FLAG – No GL Mapping", "cdm", "Compliance", "F", false),
+  R("HY-17", "FLAG – Prefix vs Department", "cdm", "Compliance", "F", false),
+  R("IM-1", "FLAG – Items Missing from CDM", "cdm", "Charge capture", "F", false),
+  R("IM-2", "FLAG – Item Cost vs Price", "cdm", "Pricing", "F"),
+  R("CR-3", "FLAG – Drug Price Below Cost", "pharmacy", "Pricing", "F"),
 ].map((r) => [r.ref, r]));
 
 // ── Engine rule id → Greg ref ───────────────────────────────
@@ -565,6 +583,10 @@ export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
   "CC-1": RD(M, REC, 2), "CC-2": RD(M, REC, 2), "CC-3": RD(M, REC, 2), "CC-4": RD(M, REC, 2), "CC-5": RD(M, REC, 2), "CC-6": RD(M, REC, 2),
   "CC-7": RD(M, REC, 2), "CC-8": RD(M, REC, 2), "CC-9": RD(M, REC, 2), "CC-10": RD(L, REC, 2), "CC-11": RD(M, REC, 2), "CC-12": RD(M, REC, 2),
   "CC-13": RD(M, REC, 2), "PEER": RD(L, REC, 3), "RVU": RD(L, ONE, 4), "IM": RD(M, ONE, 2),
+  // Build guide Parts 3D / 3F / 3G (hygiene-rules.ts).
+  "HY-1": RD(H, ONE, 1), "HY-3": RD(M, ONE, 1), "HY-5": RD(L, ONE, 1), "HY-6": RD(M, ONE, 1), "HY-7": RD(M, ONE, 1), "HY-8": RD(M, REC, 1),
+  "HY-9": RD(L, ONE, 2), "HY-10": RD(L, REC, 2), "HY-12": RD(M, REC, 3), "HY-13": RD(L, REC, 3), "HY-14": RD(M, ONE, 3), "HY-15": RD(H, ONE, 1),
+  "HY-16": RD(M, ONE, 4), "HY-17": RD(M, ONE, 4), "IM-1": RD(M, REC, 2), "IM-2": RD(H, REC, 3), "CR-3": RD(H, REC, 3),
 };
 /** Single engine ids that differ from their register ref's defaults. */
 const ENGINE_DEFAULTS: Record<string, Partial<RuleDefaults>> = {

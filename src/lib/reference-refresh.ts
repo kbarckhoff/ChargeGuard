@@ -31,6 +31,7 @@ export interface ParsedRow {
   asp?: string | null;
   dosage?: string | null;
   retired?: string | null;
+  term_date?: string | null;
   mue?: number | string | null;    // NCCI Medically Unlikely Edit unit cap
   mue_mai?: string | null;         // MUE Adjudication Indicator (1/2/3)
 }
@@ -64,7 +65,7 @@ const OWNED_COLUMNS: Record<string, (keyof ParsedRow)[]> = {
   mpfs: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],   // loaded by rvu-loader.ts (also the RVU components + cms_gpci)
   clfs: ["clfs"],
   asp: ["asp", "dosage"],
-  hcpcs: ["retired"],
+  hcpcs: ["retired", "term_date"],
   vaccine: ["mc_fee"],   // the national payment allowance; other columns stay with their own sources
   ncci_mue: ["mue", "mue_mai"],
 };
@@ -538,7 +539,10 @@ const REFRESHERS: Record<string, Refresher> = {
     const past = (v: any) => { if (!v) return false; const t = v instanceof Date ? v.getTime() : Date.parse(String(v)); return !isNaN(t) && t < now; };
     const rows = rowsFromTables(await zipTables(buf), "hcpc").map((r) => {
       const action = String(pick(r, "action code") ?? "").trim().toUpperCase();
-      return { hcpcs: normalizeHcpcs(String(pick(r, "hcpc") ?? "")), retired: past(pick(r, "termination date", "term date")) || action === "D" ? "YES" : null };
+      const term = pick(r, "termination date", "term date");
+      const t = term instanceof Date ? term : term ? new Date(/^\d{8}$/.test(String(term).trim()) ? String(term).trim().replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3") : String(term)) : null;
+      // term_date (HY-15, codes terminating soon) is kept for future terminations too.
+      return { hcpcs: normalizeHcpcs(String(pick(r, "hcpc") ?? "")), retired: past(term) || action === "D" ? "YES" : null, term_date: t && !isNaN(+t) ? t.toISOString().slice(0, 10) : null };
     }).filter((r) => r.hcpcs);
     return { rows, vintage: labelFromUrl(url) || String(new Date().getUTCFullYear()), url };
   },

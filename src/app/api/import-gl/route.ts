@@ -23,6 +23,7 @@ export async function POST(request: Request) {
     const records = rows.map((r: any) => ({
       audit_id: auditId, org_id: orgId,
       gl_number: str(r.gl_number), department_name: str(r.department_name), charge_prefix: str(r.charge_prefix), cost_center: str(r.cost_center),
+      ...(str(r.cdm_department) ? { cdm_department: str(r.cdm_department) } : {}),
     })).filter((r: any) => r.gl_number || r.department_name);
 
     if (records.length === 0) return NextResponse.json({ error: "No usable GL/department rows" }, { status: 400 });

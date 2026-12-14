@@ -30,6 +30,8 @@
 // carrier produced in the rule stage (where the reference is loaded), unless the
 // caller passes them in EngineOptions.
 
+import { runHygieneRules } from "./hygiene-rules";
+import { thresholdsFrom, type RuleThresholds } from "./rule-thresholds";
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
 import { resolveLocality, localityFee, LOCALITY_BLOCK_TEXT, type GpciRow, type LocalityStatus } from "./locality";
@@ -114,6 +116,8 @@ export interface EngineOptions {
   /** Level-distribution flag band in percentage points (default 5) and minimum volume (default 30). */
   levelBandPp?: number;
   levelMinVisits?: number;
+  /** Adjustable rule thresholds (build guide 3.2): defaults merged with the client's overrides. */
+  thresholds?: RuleThresholds;
   /** The engagement's GL / department list (gl_departments). Used for cost-center routing of dual-assigned items when q10 is answered. */
   glDepartments?: GlRow[] | null;
   /** Rule library override of confidence / cadence (rule_sources.confidence, .cadence); the default map applies otherwise. */
@@ -207,11 +211,23 @@ export interface RuleFamilyDef {
   id: string;
   stage: FamilyStage;
   evidence: EvidenceSource[];
-  run: (inputs: EngineInputs, ccItems: any[], o: { auditState?: string | null; lowVolumeThreshold?: number }) => RuleResult[];
+  run: (inputs: EngineInputs, ccItems: any[], o: RuleRunOpts) => RuleResult[];
 }
 
 const lvtOf = (o: { lowVolumeThreshold?: number }) => (Number.isFinite(o.lowVolumeThreshold as number) ? (o.lowVolumeThreshold as number) : 10);
 const formularyCodesOf = (i: EngineInputs) => new Set<string>(i.formularyByCode.keys());
+
+/** Options every rule family receives. */
+export interface RuleRunOpts {
+  auditState?: string | null;
+  lowVolumeThreshold?: number;
+  /** The engagement's GL / cost-center file (HY-16, HY-17). */
+  glDepartments?: any[] | null;
+  /** Adjustable thresholds (build guide 3.2). */
+  thresholds?: RuleThresholds;
+  /** The date the file set was pulled (HY-15 measures forward from it; HY-9 exempts lines added since a year before it). */
+  extractDate?: Date;
+}
 
 export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "structural", stage: "cdm", evidence: [], run: (i) => runRules(i.items) },
@@ -239,6 +255,10 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "denials", stage: "claims", evidence: ["claims"], run: (i, c) => runDenialRules(c, i.claimsExtract) },
   { id: "pricing_vs_paid", stage: "claims", evidence: ["claims"], run: (i) => runPricingVsPaidRules(i.items, i.claimsExtract) },
   { id: "item_master", stage: "cdm", evidence: ["item_master"], run: (i) => runItemMasterRules(i.items, i.itemMaster) },
+  // Greg's Parts 3D/3F/3G: CDM hygiene, item master, E/M price ladder, prefix mapping, drug cost (hygiene-rules.ts).
+  { id: "hygiene", stage: "cdm", evidence: ["ru", "formulary", "item_master"], run: (i, _c, o) => runHygieneRules(
+    { items: i.items, usageByCode: i.usageByCode, formularyByCode: i.formularyByCode, itemMaster: i.itemMaster, glDepartments: o.glDepartments, peerRows: i.peerRows },
+    { thresholds: o.thresholds, extractDate: o.extractDate }) },
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
@@ -397,7 +417,7 @@ export function redactPart2(sl: SourceLines | null, total: number): SourceLines 
 }
 
 /** Run the given families (in RULE_FAMILIES order) and attach evidence to every result. */
-export function runFamilies(familyIds: Iterable<string>, inputs: EngineInputs, ccItems: any[], o: { auditState?: string | null; lowVolumeThreshold?: number }, evidenceCtx?: EvidenceCtx): ScanResult[] {
+export function runFamilies(familyIds: Iterable<string>, inputs: EngineInputs, ccItems: any[], o: RuleRunOpts, evidenceCtx?: EvidenceCtx): ScanResult[] {
   const want = new Set(familyIds);
   const fams = RULE_FAMILIES.filter((f) => want.has(f.id));
   const ctx = evidenceCtx || buildEvidenceCtx(inputs, fams);
@@ -407,7 +427,7 @@ export function runFamilies(familyIds: Iterable<string>, inputs: EngineInputs, c
 }
 
 /** Every rule family, exactly as the scan runs them. */
-export function runAllRules(inputs: EngineInputs, ccItems: any[], o: { auditState?: string | null; lowVolumeThreshold?: number }): ScanResult[] {
+export function runAllRules(inputs: EngineInputs, ccItems: any[], o: RuleRunOpts): ScanResult[] {
   return runFamilies(RULE_FAMILIES.map((f) => f.id), inputs, ccItems, o);
 }
 
@@ -451,7 +471,7 @@ export function ccItemsFor(inputs: { items: any[]; claimsExtract?: any[] }): any
 /** Single pass: every rule family, then scoping, client fields and carry-forward. */
 export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutput {
   const ccItems = ccItemsFor(inputs);
-  const ruleResultsAll = runAllRules(inputs, ccItems, { auditState: opts.auditState, lowVolumeThreshold: opts.lowVolumeThreshold });
+  const ruleResultsAll = runAllRules(inputs, ccItems, { auditState: opts.auditState, lowVolumeThreshold: opts.lowVolumeThreshold, glDepartments: opts.glDepartments, thresholds: opts.thresholds || thresholdsFrom(null), extractDate: opts.reviewDate });
   return finishEngine({ items: inputs.items || [], ccItems }, ruleResultsAll,
     { ...opts, payerMixFor: opts.payerMixFor ?? payerMixLookup(inputs.usageByCode, inputs.claimsExtract) });
 }

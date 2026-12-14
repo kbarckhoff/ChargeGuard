@@ -38,6 +38,7 @@ import { aggregateUsage, payerMixLookup } from "./payer-mix";
 import { realizationOverridesFrom } from "./greg-model";
 import { randomUUID } from "crypto";
 import { loadReferenceFromDb } from "./cms-reference";
+import { thresholdsFrom } from "./rule-thresholds";
 import { loadRelevantPtp } from "./ncci";
 import { loadRelevantLabNcd } from "./reference-wave4-lookup";
 import { loadDeptMaps, isStructuralCategory } from "./departments";
@@ -45,7 +46,7 @@ import { normalizeTier, TIERS, gregRefFor, isMissingColumnError, type Tier } fro
 import { CARRY_SELECT, DONE_STILL_PRESENT, indexPrevious, type CarryRow } from "./finding-carry";
 import {
   RULE_FAMILIES, runFamilies, buildEvidenceCtx, finishEngine, ccItemsFor,
-  type EngineInputs, type EngineFinding, type ScanResult, type FamilyStage,
+  type EngineInputs, type EngineFinding, type ScanResult, type FamilyStage, type RuleRunOpts,
 } from "./scan-engine";
 import type { PriorLevels } from "./level-distribution";
 import { followOnBaselineFrom, type FollowOnBaseline } from "./converge-rules";
@@ -101,14 +102,14 @@ const STAGE_WEIGHT: Record<string, number> = { load: 30, cdm_rules: 15, claims_r
 //   charge_usage.medicare, ...   supabase-ru-migration.sql (Medicare share for lab below CLFS, L3.low)
 //   charge_usage.payer_name, financial_class   supabase-payer-realization-migration.sql (R&U one row per payer)
 export const SOURCES: { table: InputTable; cols: string; required?: boolean; opt?: string }[] = [
-  { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true, opt: "coding_method" },
+  { table: "charge_items", cols: "id, procedure_number, charge_description, hcpcs_cpt_code, revenue_code, gross_charge, department, modifier_1, modifier_2, modifier_3, is_active, ndc_code, raw_data", required: true, opt: "units_billed | coding_method" },
   { table: "charge_usage", cols: "id, charge_code, units, gross, modifier", opt: "medicare, mc_adv, mc_ma | payer_name, financial_class" },
-  { table: "charge_formulary", cols: "id, charge_code, status, ndc, drug_name, pkg_amt, pkg_unit" },
+  { table: "charge_formulary", cols: "id, charge_code, status, ndc, drug_name, pkg_amt, pkg_unit", opt: "acq_cost_pkg" },
   { table: "claim_lines", cols: "id, claim_id, rev_code, hcpcs, mod1, mod2, mod3, mod4, units, line_charge, service_date, dx_primary" },
   // service_date and place_of_service feed the date- and setting-based rules (CC-9 room and board,
   // #39 administration order by date, #23 same-day mammography, #25 inpatient-only).
   { table: "claims_extract", cols: "id, claim_id, line_control, service_date, place_of_service, hcpcs, rev_code, units, mod1, mod2, mod3, mod4, dx_code, billed_amount, allowed_amount, paid_amount, denial_code, payer" },
-  { table: "item_master", cols: "id, item_number, description, hcpcs, rev_code, c_code, is_device, charge_code, is_active" },
+  { table: "item_master", cols: "id, item_number, description, hcpcs, rev_code, c_code, is_device, charge_code, is_active", opt: "unit_cost" },
   { table: "peer_prices", cols: "id, hcpcs, gross_charge, competitor" },
 ];
 /** Every tier reads every file it has (Rapid needs the CDM too); the tier decides which rules run. */
@@ -444,7 +445,19 @@ async function stagedInputs(ctx: StepCtx, tables: InputTable[]): Promise<EngineI
   };
 }
 
-const ruleOpts = (s: EngagementState) => ({ auditState: s.audit.state, lowVolumeThreshold: s.audit.low_volume_threshold ?? undefined });
+const reviewDateOf = (s: EngagementState) => { const rd = s.audit.review_date ? new Date(s.audit.review_date) : null; return rd && !isNaN(rd.getTime()) ? rd : new Date(s.captured_at); };
+const ruleOpts = (s: EngagementState): RuleRunOpts => ({
+  auditState: s.audit.state, lowVolumeThreshold: s.audit.low_volume_threshold ?? undefined,
+  thresholds: thresholdsFrom(s.rule_thresholds), extractDate: reviewDateOf(s),
+});
+/** The engagement's GL / cost-center rows (cdm_department needs supabase-greg-meditech-migration.sql). */
+async function loadGlRows(db: any, auditId: string): Promise<any[]> {
+  for (const cols of ["gl_number, department_name, charge_prefix, cost_center, cdm_department", "gl_number, department_name, charge_prefix, cost_center"]) {
+    const { data, error } = await db.from("gl_departments").select(cols).eq("audit_id", auditId).limit(5000);
+    if (!error) return (data as any[]) || [];
+  }
+  return [];
+}
 
 // ── cdm_rules / claims_rules ──
 const RES_SEQ = 1_000_000;  // results seq = family index * RES_SEQ + part, so they read back in family order
@@ -473,6 +486,7 @@ async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
     const ccItems = ccItemsFor(inputs);
     const evCtx = buildEvidenceCtx(inputs, fams.slice(next));
     const o = ruleOpts(state);
+    if (st === "cdm") o.glDepartments = await loadGlRows(db, job.audit_id);
     while (next < fams.length) {
       const f = fams[next];
       const res = runFamilies([f.id], inputs, ccItems, o, evCtx);
@@ -591,6 +605,7 @@ export function engineOptionsFrom(state: EngagementState) {
     facilityType: state.audit.facility_type,
     auditState: state.audit.state,
     reviewDate: rd && !isNaN(rd.getTime()) ? rd : new Date(state.captured_at),
+    thresholds: thresholdsFrom(state.rule_thresholds),
     lowVolumeThreshold: state.audit.low_volume_threshold ?? undefined,
     routing: state.routing.overrides as any,
     rates: realizationOverridesFrom(state.realization_rates.overrides) as any,
@@ -690,11 +705,7 @@ async function stageFields(ctx: StepCtx): Promise<StageOut> {
   const priorExclusionFor = await priorExclusions(ctx);
   const prior = await priorLevelsFor(db, job.audit_id, job.org_id);
   // GL / department list for cost-center routing of dual-assigned items (q10). Optional: an error or no table means default routing.
-  let glDepartments: any[] = [];
-  try {
-    const { data, error } = await db.from("gl_departments").select("gl_number, department_name, charge_prefix, cost_center").eq("audit_id", job.audit_id).limit(5000);
-    if (!error) glDepartments = (data as any[]) || [];
-  } catch { /* table not there: default routing */ }
+  const glDepartments: any[] = await loadGlRows(db, job.audit_id).catch(() => []);
   const followOnBaseline = await followOnBaselineFor(db, job.audit_id, job.org_id);
   const eng = finishEngine({ items: inputs.items, ccItems: [] }, results, { ...engineOptionsFrom(state), payerMixFor, priorExclusionFor, prevByKey: indexPrevious(prevRows), priorLevels: prior?.levels ?? null, glDepartments, followOnBaseline });
 

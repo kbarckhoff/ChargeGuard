@@ -63,7 +63,7 @@ const LAB_PANELS: Record<string, { name: string; components: string[]; allRequir
 };
 
 // Radiology Crosswalk (from the reference "Radiology Crosswalk" tab)
-const RADIOLOGY_LATERALITY: Record<string, { desc: string; lateralityReq: boolean; allowedMods: string[]; bilateral: string }> = {
+export const RADIOLOGY_LATERALITY: Record<string, { desc: string; lateralityReq: boolean; allowedMods: string[]; bilateral: string }> = {
   "70030": { desc: "Radiologic examination, eye, for detection of ", lateralityReq: true, allowedMods: ["RT", "LT"], bilateral: "" },
   "70120": { desc: "Radiologic examination, mastoids; less than 3 ", lateralityReq: true, allowedMods: ["RT", "LT", "50"], bilateral: "" },
   "70130": { desc: "Radiologic examination, mastoids; complete, mi", lateralityReq: true, allowedMods: ["RT", "LT", "50"], bilateral: "" },

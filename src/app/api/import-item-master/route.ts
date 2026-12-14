@@ -26,6 +26,7 @@ export async function POST(request: Request) {
       item_number: str(r.item_number), description: str(r.description), hcpcs: str(r.hcpcs), rev_code: str(r.rev_code),
       c_code: str(r.c_code), is_device: bool(r.is_device), charge_code: str(r.charge_code),
       cost_center: str(r.cost_center), uom: str(r.uom), is_active: bool(r.is_active),
+      ...(r.unit_cost != null && Number.isFinite(Number(r.unit_cost)) ? { unit_cost: Number(r.unit_cost) } : {}),
     })).filter((r: any) => r.item_number || r.hcpcs || r.description);
 
     if (records.length === 0) return NextResponse.json({ error: "No usable item rows" }, { status: 400 });

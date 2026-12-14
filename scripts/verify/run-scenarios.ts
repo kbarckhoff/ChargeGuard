@@ -228,7 +228,10 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const judg = new Set((EXP.judgment_firings as { code: string; rule: string }[]).map((j) => `${j.code}|${j.rule}`));
     for (const c of EXP.clean_lines as string[]) {
       // CDM-line rules only: claims / cross-file findings anchor on a clean CDM line by design (the defect is in the claims).
-      const cf = base.findings.filter((f) => f.charge_code === c && isClientFacing(f) && !judg.has(`${c}|${f.rule_id}`) && !isClaimsRule(f.rule_id) && !/^(PVP|IM|PC)\./.test(f.rule_id));
+      const cf = base.findings.filter((f) => f.charge_code === c && isClientFacing(f) && !judg.has(`${c}|${f.rule_id}`) && !isClaimsRule(f.rule_id) && !/^(PVP|IM|PC)\./.test(f.rule_id)
+        // Review prompts about the code family or the line's volume/market (missing sibling lines HY-7/HY-10,
+        // dormancy HY-9, peer price HY-13), not a defect on the line itself.
+        && !/^HY-(7|9|10|13)$/.test(f.rule_id));
       check(`clean line ${c} has no client-facing finding`, cf.length === 0, cf.map((f) => f.rule_id));
     }
     check("not-yet-effective line (2027 build) is suppressed", !base.findings.some((f) => f.charge_code === "63600132"));

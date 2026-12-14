@@ -28,6 +28,7 @@ export interface CmsReference {
   asp?: string;         // Part B ASP payment limit
   dosage?: string;      // HCPCS billing unit / dosage (e.g. "per 0.25 mg") from the ASP file
   retired?: string;     // "YES" if HCPCS retired / not in current CPT list
+  term_date?: string;   // HCPCS termination date (YYYY-MM-DD), also for future terminations (HY-15)
   mue?: number;         // NCCI Medically Unlikely Edit — max units of service
   mue_mai?: string;     // MUE Adjudication Indicator (1 line / 2 date / 3 clinical)
   // MPFS RVU components (PPRRVU file), needed for locality-adjusted fees
@@ -56,7 +57,7 @@ const LIVE_TTL_MS = 10 * 60 * 1000; // 10 min — reference only changes quarter
 const DB_COLUMNS = "hcpcs,short_desc,si,apc_payment,mc_fee,mc_rvu,pf_fee,pf_rvu,clfs,asp,dosage,retired,mue,mue_mai";
 // With the RVU components (supabase-locality-levels-migration.sql). Falls back to
 // DB_COLUMNS when the migration has not run.
-const DB_COLUMNS_RVU = `${DB_COLUMNS},work_rvu,pe_rvu_nf,pe_rvu_fac,mp_rvu,conv_factor`;
+const DB_COLUMNS_RVU = `${DB_COLUMNS},work_rvu,pe_rvu_nf,pe_rvu_fac,mp_rvu,conv_factor,term_date`;
 
 /**
  * Load the reference table from Supabase into the in-memory overlay. Call once

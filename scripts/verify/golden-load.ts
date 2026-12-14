@@ -87,6 +87,7 @@ export function loadItemMaster(file = "05_item_master.csv"): any[] {
   return parseItemMaster(read(file)).rows.map((r: any) => ({
     item_number: str(r.item_number), description: str(r.description), hcpcs: str(r.hcpcs), rev_code: str(r.rev_code),
     c_code: str(r.c_code), is_device: bool(r.is_device), charge_code: str(r.charge_code), cost_center: str(r.cost_center), uom: str(r.uom), is_active: bool(r.is_active),
+    unit_cost: r.unit_cost ?? null,
   })).filter((r: any) => r.item_number || r.hcpcs || r.description);
 }
 export const loadGl = (file = "06_gl_departments.csv") => parseGlDepartments(read(file)).rows;

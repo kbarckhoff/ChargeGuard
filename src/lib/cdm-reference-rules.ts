@@ -388,7 +388,9 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
     }
 
     // ── Step 15: Pass-Through (SI=J1/J2/K/K1/G/H) + ASP audit ─
-    if (si in PASS_THROUGH_SI) {
+    // Register #6 tracks pass-through and separately paid status (G, H, K, K1) and its expiry. C-APC
+    // primary services (J1, J2) are not pass-through and are left alone (Greg's answer key: clean).
+    if (si in PASS_THROUGH_SI && si !== "J1" && si !== "J2") {
       out.push({
         rule_id: "15", charge_item_id: item.id,
         title: `Pass-through / C-APC code (SI=${si}) ${code} - ${procNum}`,

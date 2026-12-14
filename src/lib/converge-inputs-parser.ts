@@ -133,6 +133,8 @@ export interface ItemMasterRow {
   item_number: string | null; description: string | null; hcpcs: string | null; rev_code: string | null;
   c_code: string | null; is_device: boolean | null; charge_code: string | null;
   cost_center: string | null; uom: string | null; is_active: boolean | null;
+  /** Unit cost (IM-2, item cost against CDM price). */
+  unit_cost?: number | null;
 }
 export function itemMasterMapper(headerCells: string[]): CellMapper<ItemMasterRow> {
   const idx = headerIndexer(headerCells.map(csvQuote).join(","));
@@ -147,16 +149,19 @@ export function itemMasterMapper(headerCells: string[]): CellMapper<ItemMasterRo
     cc: idx("costcenter", "department", "dept"),
     uom: idx("uom", "unitofmeasure", "billingunit", "packageunit"),
     active: idx("active", "status", "isactive"),
+    cost: idx("unitcost", "itemcost", "avgcost", "averagecost", "lastcost"),
   };
   return {
     map(c) {
       const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
       const ccode = g(ix.ccode);
+      const costN = ix.cost >= 0 ? parseFloat(String(c[ix.cost] ?? "").replace(/[$,]/g, "")) : NaN;
       return {
         item_number: g(ix.item), description: g(ix.desc), hcpcs: g(ix.hcpcs), rev_code: g(ix.rev),
         c_code: ccode, is_device: ix.device >= 0 ? boolOf(c[ix.device]) : (ccode ? true : null),
         charge_code: g(ix.charge), cost_center: g(ix.cc), uom: g(ix.uom),
         is_active: ix.active >= 0 ? boolOf(c[ix.active]) : null,
+        unit_cost: Number.isFinite(costN) ? costN : null,
       };
     },
     keep: (r) => !!(r.item_number || r.hcpcs || r.description),
@@ -171,7 +176,7 @@ export function parseItemMaster(text: string): { rows: ItemMasterRow[]; meta: Pa
   return { rows, meta: { rows: rows.length, format: "csv", skipped: all.length - rows.length } };
 }
 
-export interface GlDeptRow { gl_number: string | null; department_name: string | null; charge_prefix: string | null; cost_center: string | null }
+export interface GlDeptRow { gl_number: string | null; department_name: string | null; charge_prefix: string | null; cost_center: string | null; /** The CDM department name the prefix belongs to (HY-17). */ cdm_department?: string | null }
 export function glDepartmentsMapper(headerCells: string[]): CellMapper<GlDeptRow> {
   const idx = headerIndexer(headerCells.map(csvQuote).join(","));
   const ix = {
@@ -179,11 +184,12 @@ export function glDepartmentsMapper(headerCells: string[]): CellMapper<GlDeptRow
     dept: idx("departmentname", "department", "deptname", "dept"),
     prefix: idx("chargeprefix", "prefix", "chargecodeprefix", "chargenumberprefix"),
     cc: idx("costcenter", "cc"),
+    cdm: idx("cdmdepartment", "cdmdept", "chargemasterdepartment"),
   };
   return {
     map(c) {
       const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
-      return { gl_number: g(ix.gl), department_name: g(ix.dept), charge_prefix: g(ix.prefix), cost_center: g(ix.cc) };
+      return { gl_number: g(ix.gl), department_name: g(ix.dept === ix.cdm ? -1 : ix.dept), charge_prefix: g(ix.prefix), cost_center: g(ix.cc), cdm_department: g(ix.cdm) };
     },
     keep: (r) => !!(r.gl_number || r.department_name),
   };

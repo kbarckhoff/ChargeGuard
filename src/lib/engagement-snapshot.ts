@@ -48,6 +48,8 @@ export interface EngagementState {
   routing: { overrides: Record<string, string>; resolved: Record<RuleFamily, string> };
   realization_rates: { overrides: Record<string, number>; effective: Record<string, number> };
   confidence_weights: { overrides: Record<string, number>; effective: Record<string, number> };
+  /** The client's rule threshold overrides (organizations.settings.rule_thresholds; build guide 3.2). */
+  rule_thresholds?: Record<string, any>;
   inputs: {
     source: "import_batches" | "row_counts";
     row_counts: Partial<Record<InputTable, number>>;
@@ -165,6 +167,7 @@ export async function captureEngagementState(db: any, args: { auditId: string; o
     routing: { overrides, resolved },
     realization_rates: { overrides: rr, effective: realizationRatesFrom(rr) },
     confidence_weights: { overrides: cw, effective: { ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(cw) || {}) } },
+    rule_thresholds: ((settings as any).rule_thresholds || {}) as Record<string, any>,
     inputs: { source: batches && batches.length ? "import_batches" : "row_counts", row_counts, batches: batches && batches.length ? batches : null },
     ref_vintage: await readRefVintage(db),
   };

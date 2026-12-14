@@ -75,6 +75,7 @@ function activeToStatus(v: any): string | null {
 
 export interface FormularyRecord {
   charge_code: string | null; status: string | null; ndc: string | null; drug_name: string | null; pkg_amt: number | null; pkg_unit: string | null;
+  acq_cost_pkg?: number | null;
 }
 /** Formulary row (charge_formulary). Rows with no charge code are dropped by the caller. */
 export function mapFormularyRow(r: Record<string, any>): FormularyRecord {
@@ -86,6 +87,8 @@ export function mapFormularyRow(r: Record<string, any>): FormularyRecord {
     drug_name: txt(pick(r, "drugname", "name", "description")),
     pkg_amt: num(pick(r, "pkgamt", "packageamount", "pkgamount")),
     pkg_unit: txt(pick(r, "pkgunit", "packageunit", "unit")),
+    // Package acquisition cost (CR-3, drug price below cost).
+    acq_cost_pkg: num(pick(r, "acquisitioncostperpackage", "acquisitioncost", "acqcost", "packagecost", "costperpackage")),
   };
 }
 
