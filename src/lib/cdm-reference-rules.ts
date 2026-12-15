@@ -57,7 +57,7 @@ export interface MpfsCandidate {
  * null when the line passes. `rateLabel` names the amount ("MC Fee Schedule" for
  * the national amount on file).
  */
-export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fee Schedule"): RuleResult | null {
+export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fee Schedule", band: { floor: number; ceiling: number } = { floor: 2.75, ceiling: 4.5 }): RuleResult | null {
   const { code, procNum, price } = c;
   if (c.kind === "sia") {
     if (!(price > 0)) return null;
@@ -84,32 +84,32 @@ export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fe
   if (!(rate > 0) || !(price > 0)) return null;
   const markup = price / rate;
   const rawUnits = c.units;
-  if (markup < 2.75 && rawUnits > 0) {
-    const floor = 2.75 * rate;
+  if (markup < band.floor && rawUnits > 0) {
+    const floor = band.floor * rate;
     return {
       rule_id: "U", charge_item_id: c.itemId,
-      title: `Underpriced vs MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x (target 2.75-3.25x) - ${procNum}`,
-      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}. The target self-pay/commercial band is 2.75x to 3.25x; the per-line repricing gap to the 2.75x floor ($${floor.toFixed(2)}) is $${(floor - price).toFixed(2)} on ${rawUnits.toLocaleString()} R&U units. This is a pricing-policy judgment, not recoverable Medicare/APC revenue (those pay a fixed rate regardless of the charge), so it carries a count and a per-line gap rather than a gross-dollar total.`,
+      title: `Underpriced vs MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x (floor ${band.floor}x) - ${procNum}`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}. The facility markup floor is ${band.floor}x; the per-line repricing gap to the floor ($${floor.toFixed(2)}) is $${(floor - price).toFixed(2)} on ${rawUnits.toLocaleString()} R&U units. This is a pricing-policy judgment, not recoverable Medicare/APC revenue (those pay a fixed rate regardless of the charge), so it carries a count and a per-line gap rather than a gross-dollar total.`,
       severity: markup < 1.0 ? "high" : "medium",
       category: "Medicare Markup (Underpriced)",
       // Judgment / pricing-policy finding (per the output contract): no
       // gross-dollar headline. The old (floor-price)*units overstated it as
       // recoverable revenue, which it is not for Medicare/APC/contracted payers.
       financial_impact: undefined,
-      recommendation: `Reprice toward the 2.75x floor ($${floor.toFixed(2)}) per the facility's markup policy; real uplift applies only to charge-based (percent-of-charge / self-pay) volume.`,
+      recommendation: `Reprice toward the ${band.floor}x floor ($${floor.toFixed(2)}) per the facility's markup policy; real uplift applies only to charge-based (percent-of-charge / self-pay) volume.`,
     };
   }
-  if (markup > 4.5) {
+  if (markup > band.ceiling) {
     // Most lines sit above 3.25x already, so only flag extreme outliers
     // here; ordinary above-market pricing is covered by the peer/CMS
     // benchmark rules.
     return {
       rule_id: "MK.high", charge_item_id: c.itemId,
       title: `Far above MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x - ${procNum}`,
-      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}, well above the 3.25x top of the target band. Confirm the charge is defensible for transparency and patient-complaint risk.`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}, above the ${band.ceiling}x review ceiling. Confirm the charge is defensible for transparency and patient-complaint risk.`,
       severity: "medium",
       category: "Medicare Markup (Above Target)",
-      recommendation: `Review whether ${code} should be repriced toward the 2.75x-3.25x band.`,
+      recommendation: `Review whether ${code} should be repriced toward the facility markup band.`,
     };
   }
   return null;
@@ -445,7 +445,8 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
           const lab = labMedicareValue(usageByCode, item, price, clfsRate, si);
           const sharePct = lab.share != null ? `${Math.round(lab.share * 1000) / 10}%` : null;
           out.push({
-            rule_id: "L3.low", charge_item_id: item.id,
+            // Below the CLFS rate itself is underpriced (register #15 / "Underpriced"); below the band only is a pricing judgment.
+            rule_id: markup < 1.0 ? "L3.below" : "L3.low", charge_item_id: item.id,
             title: `Lab priced below CLFS band — ${code} at ${markup.toFixed(1)}x CLFS - ${procNum}`,
             description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. The target self-pay/commercial band is 3.0x to 3.5x CLFS (floor $${floor.toFixed(2)}). ${lab.text}`,
             severity: markup < 1.0 ? "high" : "medium",
@@ -761,6 +762,32 @@ export function runCodingUpdateRules(items: any[], usageByCode?: Map<string, any
         description: `Code ${code} appears in the CDM under multiple revenue codes (${[...revs].join(", ")}). Inconsistent revenue-code assignment for one HCPCS can cause edits/denials and inconsistent payment.`,
         severity: "low", category: "Multi Rev Code",
         recommendation: "Confirm the correct revenue code for this HCPCS and consolidate, unless the multiple assignments are intentional (e.g., different departments).",
+      });
+    }
+  }
+
+  // Same service built twice in one department under different revenue codes (same HCPCS, same
+  // description): one of the lines is on the wrong revenue code. Every line in the group is flagged.
+  const normDesc = (d: any) => String(d ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const sameSvc = new Map<string, any[]>();
+  for (const it of items) {
+    const code = normalizeHcpcs(it.hcpcs_cpt_code);
+    const rev = String(it.revenue_code ?? "").trim();
+    if (!code || !rev || it.is_active === false) continue;
+    const k = `${String(it.department ?? "").trim().toLowerCase()}|${code}|${normDesc(it.charge_description)}`;
+    sameSvc.set(k, [...(sameSvc.get(k) || []), it]);
+  }
+  for (const group of sameSvc.values()) {
+    const revs = [...new Set(group.map((x) => String(x.revenue_code).trim()))];
+    if (revs.length < 2) continue;
+    for (const it of group) {
+      const others = group.filter((x) => x !== it).map((x) => `${x.procedure_number || x.id} (rev ${String(x.revenue_code).trim()})`);
+      out.push({
+        rule_id: "M.dept", charge_item_id: it.id,
+        title: `Same service on ${revs.length} revenue codes in ${it.department || "one department"} - ${it.procedure_number || it.id}`,
+        description: `"${it.charge_description}" (${normalizeHcpcs(it.hcpcs_cpt_code)}) is built in ${it.department || "the same department"} on revenue code ${String(it.revenue_code).trim()}, and again as ${others.join(", ")}. The same service in one department should carry one revenue code.`,
+        severity: "medium", category: "Multi Rev Code",
+        recommendation: "Keep the line on the correct revenue code for the department and inactivate or correct the other.",
       });
     }
   }

@@ -27,7 +27,8 @@ import { loadCdm, loadRu, loadFormulary, loadClaims, loadItemMaster, loadGl, loa
 const DIR = process.env.GOLDEN_DIR || "/sessions/hopeful-wonderful-mayer/mnt/Converge/greg-meditech-test";
 const KEY = path.join(DIR, "Converge_test_sample_-_Brazzel_expected_results.xlsx");
 const REVIEW_DATE = new Date("2026-12-10");
-const ALL_FACTS = Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q.options ? q.options[0] : "Answered for the test"]));
+const ALL_FACTS: Record<string, string> = { ...Object.fromEntries(SETUP_QUESTIONS.map((q) => [q.id, q.options ? q.options[0] : "Answered for the test"])), q1: "MAC 10212 locality 01 (Atlanta)" };
+const TEST_GPCI = [{ year: 2026, mac: "10212", locality_code: "01", locality_name: "Atlanta (test stand-in)", state: "GA", pw_gpci: 1, pe_gpci: 1, mp_gpci: 1 }];
 const norm = (s: any) => String(s ?? "").trim();
 const tabWords = (s: string) => norm(s).toLowerCase().replace(/^flag\s*[–-]\s*/, "").replace(/^\d+[a-z]?\s+/, "").replace(/[^a-z0-9]+/g, " ").trim();
 
@@ -64,28 +65,63 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     if (!inA || a === "Charge code") continue;
     const h = norm(r[3]).toUpperCase();
     if (!h) continue;
+    // "ABSENT" / "n/a" mean the code is not in the file: leave it out so it stays unknown.
+    if (/absent|not in|n\/a/i.test(norm(r[6]))) continue;
     const o = overlay[h] || (overlay[h] = {});
-    if (norm(r[6])) o.si = norm(r[6]);
+    if (/^[A-Z]\d?$/.test(norm(r[6]))) o.si = norm(r[6]);
     if (norm(r[7])) o.term_date = norm(r[7]);
     if (norm(r[8])) o.clfs = norm(r[8]);
     if (norm(r[9])) o.mue = Number(r[9]);
     if (norm(r[10])) o.mc_fee = norm(r[10]);
   }
+  // Addendum B rows for NT-1 (his NT / pass-through / Category III lists carry SI, APC and the rate).
+  for (const [sheet, cols] of [["NT Expected Flags", { si: "SI", apc: "APC", rate: "Payment rate (Oct 2026)" }], ["Pass-Through Expected Flags", { si: "SI", apc: "APC", rate: "Payment rate (Oct 2026)" }], ["Category III Expected Flags", { si: "SI", apc: "APC", rate: "Payment rate (Oct 2026)" }]] as const) {
+    const rows = await sheetRows(KEY, sheet);
+    if (!rows.length) continue;
+    const hh = rows[0].map(norm);
+    for (const r of rows.slice(1)) {
+      const h = norm(r[0]).toUpperCase();
+      if (!/^[A-Z0-9]{5}$/.test(h)) continue;
+      const o = overlay[h] || (overlay[h] = {});
+      const v = (c: string) => norm(r[hh.indexOf(c)]);
+      if (v(cols.si)) o.si = v(cols.si);
+      if (v(cols.apc)) o.apc = v(cols.apc);
+      if (v(cols.rate)) o.apc_payment = v(cols.rate);
+      if (r[1] && !o.short_desc) o.short_desc = norm(r[1]);
+    }
+  }
   const refRows = Object.keys(seed).map((h) => ({ hcpcs: h, ...seed[h], ...(overlay[h] || {}) }));
   for (const h of Object.keys(overlay)) if (!seed[h]) refRows.push({ hcpcs: h, ...overlay[h] });
+  // Locality: Greg priced the fee schedule at Atlanta (PFS non-facility). Stand in a locality whose
+  // GPCIs are 1 and RVU components that reproduce the amount on file, so the locality step prices
+  // every line at that amount (the live app uses the CMS GPCI and RVU files).
+  for (const r of refRows as any[]) {
+    const fee = Number(r.mc_fee);
+    if (fee > 0) Object.assign(r, { work_rvu: "0", pe_rvu_nf: String(fee), pe_rvu_fac: String(fee), mp_rvu: "0", conv_factor: "1" });
+  }
   resetReferenceCache();
   await loadReferenceFromDb(fakeDb({ cms_reference: refRows }));
 
   // ── Inputs (same loaders as the golden harness) ──
-  const claimsExtract = loadClaims("04_claims_extract.csv");
+  // The level files (08 ED/OR/endoscopy, 08b clinic) are facility claims in the same layout: loaded as more claims.
+  const claimsExtract = [...loadClaims("04_claims_extract.csv"), ...loadClaims("08_claims_levels.csv"), ...loadClaims("08b_claims_levels_clinic.csv")];
   const ptpMap = await loadRelevantPtp(fakeDb({ ncci_ptp: [] }), new Set(claimsExtract.map((c: any) => String(c.hcpcs || ""))));
   const inputs: any = {
     items: await loadCdm("01_charge_master.csv"), usageByCode: loadRu("02_revenue_usage.csv"), formularyByCode: loadFormulary("03_formulary.csv"),
     claimLines: [], claimsExtract, itemMaster: loadItemMaster("05_item_master.csv"), peerRows: loadPeers(), ptpMap,
   };
   const t0 = Date.now();
-  const res = runEngine(inputs, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, glDepartments: loadGl("06_gl_departments.csv") });
+  const res = runEngine(inputs, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, gpci: TEST_GPCI as any, glDepartments: loadGl("06_gl_departments.csv") });
   const findings: EngineFinding[] = res.findings;
+  if (process.env.TRACE) {
+    const it = inputs.items.find((i: any) => i.procedure_number === process.env.TRACE);
+    console.log("TRACE item", it?.id, it?.hcpcs_cpt_code);
+    const { runReferenceRules } = require("@/lib/cdm-reference-rules");
+    const { getReference } = require("@/lib/cms-reference");
+    console.log(" ref:", JSON.stringify(getReference(it?.hcpcs_cpt_code)), " alone:", runReferenceRules([it]).map((r: any) => r.rule_id).join(", "));
+    console.log(" raw results:", (res.ruleResultsAll as any[]).filter((r) => r.charge_item_id === it?.id).map((r) => r.rule_id).join(", "));
+    console.log(" findings:", findings.filter((f) => f.result.charge_item_id === it?.id).map((f) => f.rule_id).join(", "));
+  }
   console.log(`engine: ${inputs.items.length} CDM lines, ${claimsExtract.length} claim lines -> ${findings.length} findings in ${Math.round((Date.now() - t0) / 1000)}s`);
 
   if (process.env.RULECOUNTS) {
@@ -134,9 +170,25 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     let result = "", got = "";
     const onLine = onTab.filter((f) => code && codeOf(f) === code);
     const onCode = onTab.filter((f) => hc && hcpcsOf(f) === hc);
-    if (onLine.length) { result = "Caught"; got = [...new Set(onLine.map((f) => f.rule_id))].join(", "); }
+    // Not-tied findings name their codes in the payload (TH-1 missing codes, NT-1 code).
+    const hcs = hc.split(/[,\s]+/).filter(Boolean);
+    const onPayload = !code && hcs.length ? onTab.filter((f) => { const p: any = (f.result as any).payload || {}; const named = [...(p.missing || []), p.hcpcs].filter(Boolean).map((x: any) => String(x).toUpperCase()); return hcs.every((h) => named.includes(h)); }) : [];
+    // List plants ("(list on the NT Expected Flags tab)"): compare the codes Converge flagged with his expected list.
+    const listTab = /^\(list on the (.+) tab\)$/i.exec(norm(p["CPT/HCPCS"]))?.[1];
+    if (listTab) {
+      const rows = await sheetRows(KEY, listTab);
+      const hh = rows[0]?.map(norm) || [];
+      const want = new Set(rows.slice(1).filter((r) => /^Yes/.test(norm(r[hh.indexOf("Expected flag")]))).map((r) => norm(r[0]).toUpperCase()));
+      const flagged = new Set(onTab.map((f) => String(((f.result as any).payload || {}).hcpcs || "").toUpperCase()).filter(Boolean));
+      const hit = [...want].filter((h) => flagged.has(h));
+      const missedCodes = [...want].filter((h) => !flagged.has(h));
+      result = hit.length >= want.size * 0.95 ? "Caught" : "Missed: rule built, did not fire here";
+      got = `${hit.length} of ${want.size} listed codes flagged${missedCodes.length ? `; not flagged: ${missedCodes.slice(0, 12).join(", ")}` : ""}`;
+    }
+    else if (onPayload.length) { result = "Caught"; got = [...new Set(onPayload.map((f) => f.rule_id))].join(", "); }
+    else if (onLine.length) { result = "Caught"; got = [...new Set(onLine.map((f) => f.rule_id))].join(", "); }
     else if (claimsBased && onCode.length) { result = "Caught (same HCPCS, another CDM line)"; got = [...new Set(onCode.map((f) => `${f.rule_id}@${codeOf(f)}`))].slice(0, 4).join(", "); }
-    else if (!code && !hc && onTab.length) { result = "Rule fired (no line key)"; got = `${onTab.length} findings`; }
+    else if (!code && (!hc || /^[A-Z0-9]{5}\s*-\s*[A-Z0-9]{5}$/.test(hc)) && onTab.length) { result = "Rule fired (no line key)"; got = `${onTab.length} findings`; }
     else if (!haveRule(t, rule)) { result = "Missed: rule not built"; }
     else if (code && byCode.get(code)?.length) { result = "Missed: line flagged by other rules"; got = [...new Set(byCode.get(code)!.map((f) => `${f.rule_id}→${tabOfF(f)}`))].slice(0, 5).join("; "); }
     else { result = "Missed: rule built, did not fire here"; got = onTab.length ? `${onTab.length} findings elsewhere` : "rule fired nowhere"; }

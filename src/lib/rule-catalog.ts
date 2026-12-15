@@ -90,7 +90,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "dme_rev", name: "DME revenue code (0274)", desc: "A DME item not using revenue code 0274.", ids: ["1.7"], facilities: OPPS },
       { key: "blood_rev", name: "Blood product revenue code (038X)", desc: "A blood product not using an 038X revenue code.", ids: ["1.8"], facilities: OPPS },
       { key: "implant_rev", name: "Implant revenue code", desc: "An implant not using an implant revenue code.", ids: ["1.9"], facilities: OPPS },
-      { key: "multi_rev", name: "Same code, multiple revenue codes", desc: "One HCPCS billed under several revenue codes.", ids: ["M"], facilities: OPPS },
+      { key: "multi_rev", name: "Same code, multiple revenue codes", desc: "One HCPCS billed under several revenue codes; the same service built twice in one department on different revenue codes.", ids: ["M", "M.dept"], facilities: OPPS },
     ],
   },
   {
@@ -109,6 +109,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "bilateral_price", name: "Bilateral not priced at 1.75x", desc: "A bilateral line not priced at 1.75x the one-sided rate.", ids: ["10"], facilities: OPPS },
       { key: "rad_missing_lat", name: "Radiology missing laterality", desc: "A radiology code that needs LT/RT has none.", ids: ["R1"], facilities: OPPS },
       { key: "rad_bad_lat", name: "Laterality on non-lateral code", desc: "LT/RT applied to a code that shouldn't have it.", ids: ["R4"], facilities: OPPS },
+      { key: "claim_mod_missing", name: "Therapy modifier on claims but not the CDM", desc: "From the claims extract: claims for a code and revenue code consistently carry GP, GO or GN that the CDM line does not.", ids: ["13.claims"], facilities: OPPS },
     ],
   },
   {
@@ -132,7 +133,7 @@ export const RULE_CATALOG: RuleGroup[] = [
     items: [
       { key: "panel_comp", name: "Panel + components both present", desc: "A panel and its component tests are both in the CDM (bundling risk).", ids: ["L1"] },
       { key: "panel_missing", name: "Panel missing, components present", desc: "All components are present but the panel isn't built.", ids: ["L2"] },
-      { key: "lab_clfs", name: "Lab price vs CLFS", desc: "A lab priced below the 2.5x band or above 5x the CLFS rate.", ids: ["L3.low", "L3.high"] },
+      { key: "lab_clfs", name: "Lab price vs CLFS", desc: "A lab priced below the 2.5x band or above 5x the CLFS rate.", ids: ["L3.low", "L3.below", "L3.high"] },
     ],
   },
   {
@@ -169,7 +170,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "cc_contrast", name: "Imaging contrast (CC-7)", desc: "A with-contrast CT or MRI with no contrast agent charge, or a contrast agent with no with-contrast exam.", ids: ["CC2.img_contrast_no_agent", "CC2.img_agent_no_contrast_exam"], facilities: OPPS },
       { key: "cc_followon", name: "Procedure follow-on charges (CC-10)", desc: "Expected-rate test: fluid procedures with no fluid study, tissue sampling with no pathology, central lines with no ultrasound guidance, fracture care with no cast or splint supply. Reported as a rate to review, not a per-claim error.", ids: ["CC10.fluid", "CC10.path", "CC10.usguide", "CC10.cast"], facilities: OPPS },
       { key: "cc_admin_family", name: "Administration family consistency (CC-11)", desc: "A drug billed with an administration code from the wrong family: chemotherapy vs. non-chemotherapy, or an injection-only drug with an infusion code.", ids: ["CC11.chemo_drug_nonchemo_admin", "CC11.chemo_admin_no_chemo_drug", "CC11.inj_drug_infusion_admin"] },
-      { key: "cc_payer_codes", name: "Payer-specific codes (CC-12)", desc: "Medicare-only code substitutions: G0390 with trauma activation and critical care, G0168 for adhesive-only closure, and vaccine administration G-codes.", ids: ["CC12.trauma_no_g0390", "CC12.g0390_unsupported", "CC12.g0168_nonmedicare", "CC12.g0168_with_repair", "CC12.vaccine_gcode"], facilities: OPPS },
+      { key: "cc_payer_codes", name: "Payer-specific codes (CC-12)", desc: "Medicare-only code substitutions: G0390 with trauma activation and critical care, G0168 for adhesive-only closure, and vaccine administration G-codes.", ids: ["CC12.trauma_no_g0390", "CC12.trauma_dx_no_activation", "CC12.g0390_unsupported", "CC12.g0168_nonmedicare", "CC12.g0168_with_repair", "CC12.vaccine_gcode"], facilities: OPPS },
       { key: "cc_ed_dx", name: "ED diagnosis companions (CC-13)", desc: "Expected-rate test: level 3 to 5 ED visits with a chest pain, respiratory or urinary diagnosis and no ECG, breathing treatment or urinalysis.", ids: ["CC13.chestpain", "CC13.resp", "CC13.urinary"], facilities: OPPS },
       { key: "denials", name: "Denial analysis", desc: "Recurring denial reasons by code, CARC and payer from the claims extract, with denied dollars.", ids: ["DEN"] },
       { key: "pricing_vs_paid", name: "Pricing vs paid", desc: "CDM charge priced below the average payer-allowed amount from the claims extract (reimbursement capped by the charge).", ids: ["PVP.low"] },
@@ -193,7 +194,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "ipo_claims", name: "Inpatient-only procedure on an outpatient claim", desc: "A procedure on the Medicare inpatient-only list billed on an outpatient claim. Quantified as exposure (paid amount), not revenue.", ids: ["IPO.claim"], facilities: OPPS },
       { key: "sad_paid", name: "Payments on self-administered drug lines", desc: "Revenue code 0637 lines paid by Medicare, with payable exceptions (nebulizer drugs, drugs paid outside the outpatient system) left out. Quantified as exposure.", ids: ["637.paid"], facilities: OPPS },
       { key: "drug_waste", name: "Drug waste modifiers (JW, JZ)", desc: "Separately paid single-dose drugs billed to Medicare with neither JW nor JZ. Waits for setup question 5.", ids: ["JWZ.missing"] },
-      { key: "drug_admin_order", name: "Drug administration hierarchy", desc: "More than one initial infusion, push or hydration code on the same date of service.", ids: ["DAH.multi_initial"] },
+      { key: "drug_admin_order", name: "Drug administration hierarchy", desc: "More than one initial infusion, push or hydration code on the same date of service, or an add-on administration with no initial service that date.", ids: ["DAH.multi_initial", "DAH.addon_no_initial"] },
       { key: "cc_room_board", name: "Room and board units (CC-9)", desc: "Accommodation units compared with the span of service dates on the inpatient claim (the closest proxy for midnights in the extract).", ids: ["CC9.rb_over", "CC9.rb_under"], facilities: OPPS },
       { key: "med_necessity", name: "Medical necessity review list", desc: "Lab tests under a CMS Lab NCD billed to Medicare with no diagnosis on the NCD covered list (when the Lab NCD list is loaded); other high-risk services on an illustrative list. Local MAC LCDs are not loaded yet. A review list with counts only. Waits for setup question 13.", ids: ["MN.review"] },
       { key: "cobilling", name: "Screening vs diagnostic co-billing", desc: "Screening and diagnostic colonoscopy on one claim, a screening colonoscopy that became therapeutic without PT, and same-day screening and diagnostic mammograms without GG.", ids: ["COB.colon_pair", "COB.colon_no_pt", "COB.mammo_no_gg"] },

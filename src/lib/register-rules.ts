@@ -29,6 +29,7 @@
 // checked against the current year's code sets before a client relies on them.
 // Pure functions; no I/O.
 
+import { anchorIndex } from "./claim-anchor";
 import type { RuleResult } from "./cdm-reference-rules";
 import { getReference, normalizeHcpcs } from "./cms-reference";
 import type { SetupFacts } from "./setup-questions";
@@ -52,10 +53,9 @@ const num = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n : 0
 
 interface Item { id: string; hcpcs_cpt_code?: string | null; revenue_code?: string | null; gross_charge?: any; procedure_number?: string | null; charge_description?: string | null; modifier_1?: string | null; modifier_2?: string | null; modifier_3?: string | null; raw_data?: any }
 
-function cdmIndex(items: Item[]): Map<string, Item> {
-  const m = new Map<string, Item>();
-  for (const it of items) { const k = norm(it.hcpcs_cpt_code); if (k && !m.has(k)) m.set(k, it); }
-  return m;
+/** The CDM line each code's claims findings attach to (claim-anchor.ts). */
+function cdmIndex(items: Item[], claims?: any[] | null): Map<string, Item> {
+  return anchorIndex(items as any[], claims) as Map<string, Item>;
 }
 function byClaim(claims: any[]): any[][] {
   const by = new Map<string, any[]>();
@@ -185,6 +185,8 @@ const DIAG_MAMMO = new Set(["77065", "77066", "G0204", "G0206"]);
 
 // Initial drug administration codes, highest in the hierarchy first.
 const INITIAL_RANK: Record<string, number> = { "96413": 1, "96409": 2, "96365": 3, "96374": 4, "96360": 5 };
+/** Sequential / subsequent administration add-ons that need an initial service on the same date. */
+const ADMIN_ADDON = new Set(["96361", "96366", "96367", "96368", "96375", "96376", "96411", "96415", "96417"]);
 const SEPARATE_SITE_MODS = new Set(["59", "XU", "XS", "XE", "XP"]);
 
 /** Skin substitute application codes (15271 to 15278); the even codes are add-ons. */
@@ -249,6 +251,12 @@ const CLAIM_META: Record<string, Meta> = {
     title: () => "More than one initial drug administration on the same date",
     desc: (a, e) => `${a} is billed as a second initial administration on ${claimsWord(e)} that already carry another initial infusion, push or hydration code on the same date. Only one initial service is reported per encounter (unless a separate access site is documented with modifier 59 or XU); the rest are sequential or concurrent add-ons.`,
     rec: "Re-sequence the administration codes by the hierarchy (chemotherapy, then therapeutic infusion, then push, then hydration): keep one initial service and report the others with the sequential or concurrent add-on codes. Use 59 or XU only when a separate access site is documented.",
+    category: "Drug Admin Hierarchy (Claims)", severity: "medium",
+  },
+  "DAH.addon_no_initial": {
+    title: () => "Administration add-on with no initial service on the same date",
+    desc: (a, e) => `${a} is an add-on (sequential, subsequent or concurrent) administration code billed on ${claimsWord(e)} with no initial infusion, push or hydration service on the same date. An add-on is paid only with its initial service.`,
+    rec: "Report the initial service for the first administration (the highest in the hierarchy), and the add-on codes for the rest. If the initial was given in another setting, confirm the hierarchy with the department.",
     category: "Drug Admin Hierarchy (Claims)", severity: "medium",
   },
   "CC9.rb_over": {
@@ -324,7 +332,7 @@ const CLAIM_META: Record<string, Meta> = {
 /** Every claims-extract rule. `items` is the real CDM (empty in Rapid); `ccItems` the lines claims rules attach to. */
 export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: any[]): RuleResult[] {
   if (!claims?.length) return [];
-  const idx = cdmIndex(ccItems);
+  const idx = cdmIndex(ccItems, claims);
   const hits = new Hits();
   const qwCodes = qwRequiredCodes().codes;
   for (const lines of byClaim(claims)) {
@@ -415,6 +423,14 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
     // #39 drug administration hierarchy: more than one initial service per date
     const byDate = new Map<string, any[]>();
     for (const l of lines) { const h = norm(l.hcpcs); if (!(h in INITIAL_RANK) || modsOf(l).some((m) => SEPARATE_SITE_MODS.has(m))) continue; const d = String(l.service_date ?? ""); (byDate.get(d) || byDate.set(d, []).get(d)!).push(h); }
+    // #39: an add-on administration with no initial service on its date
+    {
+      const initDates = new Set(lines.filter((l) => norm(l.hcpcs) in INITIAL_RANK).map((l) => String(l.service_date ?? "")));
+      for (const l of lines) {
+        const h = norm(l.hcpcs);
+        if (ADMIN_ADDON.has(h) && !initDates.has(String(l.service_date ?? ""))) hits.bump("DAH.addon_no_initial", h, cid);
+      }
+    }
     for (const hs of byDate.values()) {
       if (hs.length < 2) continue;
       const lowest = [...hs].sort((a, b) => INITIAL_RANK[b] - INITIAL_RANK[a])[0];
@@ -443,6 +459,47 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
   }
   const out = emit(idx, hits, CLAIM_META);
   out.push(...billedNotInCdm(items, claims));
+  out.push(...claimModsMissingOnCdm(items, claims));
+  return out;
+}
+
+/** Therapy discipline modifiers: always reported, so they belong on the CDM line (hard-coded). */
+const ALWAYS_MODS = new Set(["GP", "GO", "GN"]);
+/**
+ * #1 modifier issues, from the claims: claims for a code and revenue code consistently carry a therapy
+ * modifier (GP, GO, GN) that a CDM line for the same code and revenue code does not carry. Each such
+ * CDM line is flagged (the modifier is added by hand or by an edit today, so it is missed when it is not).
+ */
+function claimModsMissingOnCdm(items: Item[], claims: any[]): RuleResult[] {
+  if (!isRealCdm(items)) return [];
+  const seen = new Map<string, { n: number; mods: Map<string, number> }>();
+  for (const l of claims) {
+    const h = norm(l.hcpcs), r = rev4(l.rev_code);
+    if (!h || !r) continue;
+    const k = `${h}|${r}`;
+    const e = seen.get(k) || { n: 0, mods: new Map<string, number>() };
+    e.n++;
+    for (const m of modsOf(l)) if (ALWAYS_MODS.has(m)) e.mods.set(m, (e.mods.get(m) || 0) + 1);
+    seen.set(k, e);
+  }
+  const out: RuleResult[] = [];
+  for (const it of items) {
+    if ((it as any).is_active === false) continue;
+    const h = norm(it.hcpcs_cpt_code), r = rev4(it.revenue_code);
+    const e = h && r ? seen.get(`${h}|${r}`) : null;
+    if (!e || e.n < 3) continue;
+    const cdmMods = [it.modifier_1, it.modifier_2, it.modifier_3, (it as any).modifier_4].map((m: any) => String(m ?? "").trim().toUpperCase()).filter(Boolean);
+    for (const [m, c] of e.mods) {
+      if (c / e.n < 0.8 || cdmMods.includes(m)) continue;
+      out.push({
+        rule_id: "13.claims", charge_item_id: String(it.id),
+        title: `Claims carry ${m} on ${h} but the CDM line does not - ${it.procedure_number || it.id}`,
+        description: `${c} of ${e.n} claim lines for ${h} on revenue code ${r} carry modifier ${m}, and CDM line ${it.procedure_number || it.id} ("${it.charge_description || ""}") for the same code and revenue code carries no ${m}. ${m} is required on every line of its therapy discipline, so it belongs on the CDM line rather than being added by hand.`,
+        severity: "medium", category: "Modifier Issues",
+        recommendation: `Add ${m} to the CDM line (hard-code it), or confirm that a claim edit adds it every time.`,
+      });
+    }
+  }
   return out;
 }
 

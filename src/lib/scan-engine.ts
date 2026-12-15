@@ -31,6 +31,7 @@
 // caller passes them in EngineOptions.
 
 import { runHygieneRules } from "./hygiene-rules";
+import { runNewTechRules, runRemoteMonitoringRules } from "./capture-rules";
 import { thresholdsFrom, type RuleThresholds } from "./rule-thresholds";
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
@@ -259,6 +260,11 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "hygiene", stage: "cdm", evidence: ["ru", "formulary", "item_master"], run: (i, _c, o) => runHygieneRules(
     { items: i.items, usageByCode: i.usageByCode, formularyByCode: i.formularyByCode, itemMaster: i.itemMaster, glDepartments: o.glDepartments, peerRows: i.peerRows },
     { thresholds: o.thresholds, extractDate: o.extractDate }) },
+  // Part 3E: remote monitoring / telehealth codes missing from the CDM (TH-1), and new technology,
+  // pass-through and Category III capture and payment (NT-1; Part B reads R&U and claims).
+  { id: "telehealth", stage: "cdm", evidence: ["ru"], run: (i) => runRemoteMonitoringRules({ items: i.items, usageByCode: i.usageByCode }) },
+  { id: "new_tech", stage: "claims", evidence: ["ru", "claims"], run: (i, _c, o) => runNewTechRules(
+    { items: i.items, usageByCode: i.usageByCode, claimsExtract: i.claimsExtract }, { thresholds: o.thresholds, extractDate: o.extractDate }) },
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
@@ -532,7 +538,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       if (!c.comp) { heldNoComponents++; continue; }
       evaluated++;
       const fee = localityFee(c.comp, locality.gpci);
-      const res = mpfsResultFor(c, fee, `Medicare fee schedule for ${locality.label}`);
+      const th = opts.thresholds || thresholdsFrom(null);
+      const res = mpfsResultFor(c, fee, `Medicare fee schedule for ${locality.label}`, { floor: th.markupFloor, ceiling: th.markupCeiling });
       if (res) ruleResultsAll.push({ ...res, evidence: r.evidence, payload: { locality: { mac: locality.gpci.mac, locality: locality.gpci.locality_code, year: locality.gpci.year, fee, national: c.national, setting: c.setting } } });
       continue;
     }

@@ -45,6 +45,11 @@ export interface RuleThresholds {
   denialMinLines: number;
   /** DN-2: front-end denials per payer and CARC. */
   frontEndDenialClaims: number;
+  /** NT-1 Part B: flag a New Technology, pass-through or Category III code paid below this share of the Addendum B rate x units. */
+  ntPaidFloor: number;
+  /** Markup band vs the Medicare fee schedule (U / MK.high): below the floor is underpriced, above the ceiling is far above. */
+  markupFloor: number;
+  markupCeiling: number;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -70,6 +75,9 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   denialRate: 0.05,
   denialMinLines: 20,
   frontEndDenialClaims: 3,
+  ntPaidFloor: 0.5,
+  markupFloor: 2.75,
+  markupCeiling: 4.5,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -92,6 +100,9 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "paymentWindowDays", rule: "IP-1", label: "Payment window before admission", unit: "days" },
   { key: "denialRate", rule: "DN-1", label: "Denial rate by department and root cause", unit: "share" },
   { key: "frontEndDenialClaims", rule: "DN-2", label: "Front-end denials per payer and CARC", unit: "number" },
+  { key: "markupFloor", rule: "Markup band", label: "Underpriced below this multiple of the Medicare fee schedule", unit: "number" },
+  { key: "markupCeiling", rule: "Markup band", label: "Far above at this multiple of the Medicare fee schedule", unit: "number" },
+  { key: "ntPaidFloor", rule: "NT-1", label: "New technology paid below this share of the CMS rate", unit: "share" },
 ];
 
 /** The thresholds for a client: defaults with the client's overrides (organizations.settings.rule_thresholds). */

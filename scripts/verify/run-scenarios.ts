@@ -681,8 +681,8 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     {
       // 82947 (glucose, SI=A) priced below CLFS through the real rule.
       const items = [{ id: "g1", procedure_number: "G1", charge_description: "Glucose", hcpcs_cpt_code: "82947", revenue_code: "0301", gross_charge: 2 }];
-      const r = runReferenceRules(items, new Map([["G1", { units: 100, gross: 200, medicare: 80 }]])).find((x) => x.rule_id === "L3.low");
-      check("5: the L3.low rule values a below-CLFS SI=A lab line on Medicare volume only", !!r && Math.abs(Number(r.financial_impact) - (3.93 - 2) * 40) < 0.01 && /Medicare share of this line's charges: 40%/.test(r.recommendation), r && [r.financial_impact, r.recommendation]);
+      const r = runReferenceRules(items, new Map([["G1", { units: 100, gross: 200, medicare: 80 }]])).find((x) => x.rule_id === "L3.below");
+      check("5: the lab-below-CLFS rule (L3.below) values a below-CLFS SI=A lab line on Medicare volume only", !!r && Math.abs(Number(r.financial_impact) - (3.93 - 2) * 40) < 0.01 && /Medicare share of this line's charges: 40%/.test(r.recommendation), r && [r.financial_impact, r.recommendation]);
     }
 
     // Item 6: CC-10 runs in Full only, and with no baseline it is blocked, never guessed.

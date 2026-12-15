@@ -29,6 +29,7 @@ export interface CmsReference {
   dosage?: string;      // HCPCS billing unit / dosage (e.g. "per 0.25 mg") from the ASP file
   retired?: string;     // "YES" if HCPCS retired / not in current CPT list
   term_date?: string;   // HCPCS termination date (YYYY-MM-DD), also for future terminations (HY-15)
+  apc?: string;         // OPPS APC number from Addendum B (NT-1 New Technology APCs 1491-1599, 1901-1908)
   mue?: number;         // NCCI Medically Unlikely Edit — max units of service
   mue_mai?: string;     // MUE Adjudication Indicator (1 line / 2 date / 3 clinical)
   // MPFS RVU components (PPRRVU file), needed for locality-adjusted fees
@@ -77,12 +78,13 @@ async function loadMainReference(db: any): Promise<number> {
     // Warm-container reuse: skip the reload if we loaded it very recently.
     if (LIVE && Date.now() - LIVE_AT < LIVE_TTL_MS) return Object.keys(LIVE).length;
     const map: Record<string, CmsReference> = {};
-    let cols = DB_COLUMNS_RVU;
+    // Newest column set first; older sets when a migration has not run yet.
+    const COLSETS = [`${DB_COLUMNS_RVU},apc`, DB_COLUMNS_RVU, DB_COLUMNS];
+    let cols = COLSETS[0];
     for (let off = 0; ; off += 1000) {
       let { data, error } = await db.from("cms_reference").select(cols).range(off, off + 999);
-      if (error && cols === DB_COLUMNS_RVU && off === 0) {
-        // RVU component columns not there yet: read the base columns.
-        cols = DB_COLUMNS;
+      for (let k = 1; error && off === 0 && k < COLSETS.length; k++) {
+        cols = COLSETS[k];
         ({ data, error } = await db.from("cms_reference").select(cols).range(off, off + 999));
       }
       if (error || !data || data.length === 0) break;
@@ -98,6 +100,9 @@ async function loadMainReference(db: any): Promise<number> {
     return 0; // keep bundled fallback
   }
 }
+
+/** Every HCPCS in the loaded reference (the live table when loaded, else the bundled seed). NT-1 builds its code lists from it. */
+export function allReferenceCodes(): string[] { return Object.keys(LIVE || REF); }
 
 /** Forget the loaded overlay (tests that load a different reference set). */
 export function resetReferenceCache(): void { LIVE = null; LIVE_AT = 0; AUX = { gpci: [], levelBenchmarks: [], gpciTable: false, benchmarkTable: false }; resetWave4(); }

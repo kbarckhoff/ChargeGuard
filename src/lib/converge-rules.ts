@@ -9,6 +9,7 @@
 // Findings attach to the CDM line that matches the triggering HCPCS, so they show
 // up in the normal findings workbench. Pure functions; no I/O.
 
+import { anchorIndex } from "./claim-anchor";
 import { normalizeHcpcs } from "./cms-reference";
 
 export interface ConvergeRuleResult {
@@ -36,10 +37,9 @@ const dxNorm = (s: any) => String(s ?? "").trim().toUpperCase().replace(/\./g, "
 const inNum = (h: string, a: number, b: number) => /^\d{5}$/.test(h) && +h >= a && +h <= b;
 
 // Build a HCPCS → CDM charge-item-id index (first line wins).
-function cdmIndex(cdm: CdmLite[]): Map<string, CdmLite> {
-  const m = new Map<string, CdmLite>();
-  for (const it of cdm) { const k = norm(it.hcpcs_cpt_code); if (k && !m.has(k)) m.set(k, it); }
-  return m;
+/** The CDM line each code's claims findings attach to (claim-anchor.ts). */
+function cdmIndex(cdm: CdmLite[], claims?: any[] | null): Map<string, CdmLite> {
+  return anchorIndex(cdm as any[], claims) as Map<string, CdmLite>;
 }
 
 // ── Code sets (illustrative; validate against current code sets yearly) ──
@@ -78,7 +78,7 @@ const isLabTest = (h: string) => { const n = parseInt(h, 10); return /^\d{5}$/.t
  * billed-not-in-CDM check.
  */
 export function runChargeCapturePairRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   const byClaim = new Map<string, ClaimRow[]>();
   for (const r of claims) { const k = r.claim_id || "__none"; (byClaim.get(k) || byClaim.set(k, []).get(k)!).push(r); }
 
@@ -194,7 +194,12 @@ const BATCH2_CHECKS: Batch2Check[] = [
     find: (c) => { const e = [...c.codes].find((h) => CONTRAST_EXAM.has(h)); return e && ![...c.codes].some(isContrastAgent) ? e : null; } },
   { id: "img_agent_no_contrast_exam", title: "Contrast agent without a with-contrast exam", sev: "low", category: "Charge Capture — Missing Companion",
     rec: "Confirm the exam was coded as with-contrast (or with and without), or remove the agent charge if no contrast exam was performed.",
-    find: (c) => { const a = [...c.codes].find(isContrastAgent); return a && ![...c.codes].some((h) => CONTRAST_EXAM.has(h)) && (c.revs.has("035") || c.revs.has("061") || c.revs.has("032")) ? a : null; } },
+    // On an imaging claim, or on a claim with no procedure at all (only the agent and other drugs/supplies).
+    // Agents used in a cath lab or other procedure without imaging codes are left alone.
+    find: (c) => { const a = [...c.codes].find(isContrastAgent); if (!a || [...c.codes].some((h) => CONTRAST_EXAM.has(h))) return null;
+      const imaging = c.revs.has("035") || c.revs.has("061") || c.revs.has("032");
+      const noProcedure = [...c.codes].every((h) => isContrastAgent(h) || /^[AJQ]\d{4}$/.test(h));
+      return imaging || noProcedure ? a : null; } },
   // CC-3: blood product with no transfusion administration, and the reverse.
   { id: "blood_product_no_admin", title: "Blood product without a transfusion administration charge", sev: "medium", category: "Charge Capture — Missing Companion",
     rec: "Add the transfusion administration charge (36430) for the date the product was transfused. Exclude products issued but returned, wasted or held on OR standby.",
@@ -219,7 +224,7 @@ const BATCH2_CHECKS: Batch2Check[] = [
  * finding surfaces only when its anchor code exists in the CDM.
  */
 export function runChargeCaptureBatch2Rules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   const byClaim = new Map<string, ClaimRow[]>();
   for (const r of claims) { const k = r.claim_id || "__none"; (byClaim.get(k) || byClaim.set(k, []).get(k)!).push(r); }
 
@@ -332,7 +337,7 @@ export interface FollowOnCount { fam: string; n: number; hit: number; rate: numb
  * CC-10 finding is a rate gap to review, never a case-level error.
  */
 export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], opts: { all?: boolean } = {}): (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] {
-  const idx = cdmIndex(cdm); const groups = groupClaims(claims); const out: (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] = [];
+  const idx = cdmIndex(cdm, claims); const groups = groupClaims(claims); const out: (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] = [];
   for (const fam of CC10_FAMILIES) {
     let n = 0, hit = 0; const freq = new Map<string, number>();
     for (const g of groups) {
@@ -387,7 +392,7 @@ const isInfusionOnlyAdmin = (h: string) => ["96365", "96366", "96367", "96368"].
 const isInjectionAdmin = (h: string) => ["96372", "96373", "96374", "96375", "96376", "96377"].includes(h);
 
 export function runAdminFamilyRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   const agg = new Map<string, { type: string; anchor: string; count: number }>();
   const bump = (type: string, anchor: string) => { const k = `${type}|${anchor}`; const e = agg.get(k) || { type, anchor, count: 0 }; e.count++; agg.set(k, e); };
   for (const g of groupClaims(claims)) {
@@ -428,7 +433,7 @@ const PNEUMO_VAX = (h: string) => ["90670", "90671", "90677", "90684", "90732"].
 const HEPB_VAX = (h: string) => ["90739", "90740", "90743", "90744", "90746", "90747", "90759"].includes(h);
 
 export function runPayerSpecificRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   const agg = new Map<string, { type: string; anchor: string; count: number }>();
   const bump = (type: string, anchor: string) => { const k = `${type}|${anchor}`; const e = agg.get(k) || { type, anchor, count: 0 }; e.count++; agg.set(k, e); };
   for (const g of groupClaims(claims)) {
@@ -436,6 +441,9 @@ export function runPayerSpecificRules(cdm: CdmLite[], claims: ClaimRow[]): Conve
     const trauma = g.revs.has("068"), cc = g.codes.has("99291"), g0390 = g.codes.has("G0390");
     // Trauma activation (068x) with critical care and no G0390 — Medicare, or payer not supplied.
     if (trauma && cc && !g0390 && (medicare || !payerKnown)) bump("trauma_no_g0390", "99291");
+    // Critical care for an injury in the ED with no trauma activation charge at all: a possible missed activation.
+    const injury = [...g.dxs].some((d) => /^(S\d|T[0-2]\d|T3[0-4]|T6[6-9]|T7\d)/.test(d));
+    if (!trauma && cc && !g0390 && g.revs.has("045") && injury) bump("trauma_dx_no_activation", "99291");
     // G0390 without both of its requirements on the claim.
     if (g0390 && (!trauma || !cc)) bump("g0390_unsupported", "G0390");
     // G0168 (adhesive-only closure) is a Medicare code; other payers generally expect the simple repair codes.
@@ -450,6 +458,8 @@ export function runPayerSpecificRules(cdm: CdmLite[], claims: ClaimRow[]): Conve
   const META: Record<string, { t: string; d: string; sev: ConvergeRuleResult["severity"]; rec: string }> = {
     trauma_no_g0390: { t: "Trauma activation with critical care and no G0390", d: "with trauma activation (revenue code 068x) and critical care (99291) but no G0390", sev: "high",
       rec: "For Medicare, report G0390 with 99291 when trauma team activation criteria are met and at least 30 minutes of critical care are provided. Confirm the activation level and pre-notification in the trauma log." },
+    trauma_dx_no_activation: { t: "Critical care for an injury with no trauma activation charge", d: "in the ED with critical care (99291) for an injury diagnosis but no trauma activation (revenue code 068x) and no G0390", sev: "medium",
+      rec: "Check the trauma log: when the trauma team was activated, add the activation charge (068x, level per the pre-notification) and, for Medicare, G0390 with 99291." },
     g0390_unsupported: { t: "G0390 without trauma activation and critical care on the claim", d: "with G0390 but without both revenue code 068x and 99291", sev: "medium",
       rec: "G0390 is payable only with a trauma activation revenue code (068x) and critical care (99291) on the same claim. Add the missing element if supported, or remove G0390." },
     g0168_nonmedicare: { t: "G0168 billed to a non-Medicare payer", d: "billed to a non-Medicare payer with G0168 (wound closure by tissue adhesive only)", sev: "low",
@@ -482,7 +492,7 @@ export const CC13_GROUPS: EdDxGroup[] = [
 ];
 
 export function runEdDxCompanionRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm); const groups = groupClaims(claims); const out: ConvergeRuleResult[] = [];
+  const idx = cdmIndex(cdm, claims); const groups = groupClaims(claims); const out: ConvergeRuleResult[] = [];
   for (const dg of CC13_GROUPS) {
     let n = 0, hit = 0; const freq = new Map<string, number>();
     for (const g of groups) {
@@ -522,7 +532,7 @@ export const denialRuleCarc = (code: string | null | undefined) => carcNumber(co
  * line for the code.
  */
 export function runDenialRules(cdm: CdmLite[], claims: ClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   type Agg = { count: number; denied: number; payers: Set<string> };
   const agg = new Map<string, Agg>(); // key: hcpcs|carc
   for (const r of claims) {

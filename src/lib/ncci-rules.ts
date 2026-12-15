@@ -3,6 +3,7 @@
 // per-HCPCS MUE on cms_reference (getReference().mue). Runs on the de-identified
 // claims extract. Findings attach to the CDM line matching the governing code.
 
+import { anchorIndex } from "./claim-anchor";
 import { getReference, normalizeHcpcs } from "./cms-reference";
 import { ptpEdit, type PtpMap } from "./ncci";
 import type { ConvergeRuleResult } from "./converge-rules";
@@ -18,16 +19,15 @@ const norm = (s: any) => normalizeHcpcs(String(s ?? ""));
 // Modifiers that can override a PTP edit whose indicator = "1".
 const OVERRIDE = new Set(["59", "XE", "XS", "XP", "XU", "91", "25", "27", "57", "24", "78", "79"]);
 
-function cdmIndex(cdm: CdmLite[]): Map<string, CdmLite> {
-  const m = new Map<string, CdmLite>();
-  for (const it of cdm) { const k = norm(it.hcpcs_cpt_code); if (k && !m.has(k)) m.set(k, it); }
-  return m;
+/** The CDM line each code's claims findings attach to (claim-anchor.ts). */
+function cdmIndex(cdm: CdmLite[], claims?: any[] | null): Map<string, CdmLite> {
+  return anchorIndex(cdm as any[], claims) as Map<string, CdmLite>;
 }
 
 /** NCCI PTP unbundling: a Column-1/Column-2 pair billed together on a claim with
  *  no allowed modifier override. Indicator 0 never unbundles; 1 needs a modifier. */
 export function runPtpUnbundlingRules(cdm: CdmLite[], claims: NcciClaimRow[], ptp: PtpMap): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   const byClaim = new Map<string, NcciClaimRow[]>();
   for (const r of claims) { const k = r.claim_id || "__none"; (byClaim.get(k) || byClaim.set(k, []).get(k)!).push(r); }
 
@@ -65,7 +65,7 @@ export function runPtpUnbundlingRules(cdm: CdmLite[], claims: NcciClaimRow[], pt
 
 /** MUE: a claim line billed above the per-HCPCS Medically Unlikely Edit cap. */
 export function runMueRules(cdm: CdmLite[], claims: NcciClaimRow[]): ConvergeRuleResult[] {
-  const idx = cdmIndex(cdm);
+  const idx = cdmIndex(cdm, claims);
   // aggregate by hcpcs
   const agg = new Map<string, { hcpcs: string; mue: number; count: number; maxUnits: number }>();
   for (const r of claims) {

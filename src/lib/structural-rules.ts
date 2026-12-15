@@ -591,11 +591,24 @@ export function runRules(items: any[]): RuleResult[] {
     if (code && rev) {
       const dupeKey = `${code}|${rev}|${price.toFixed(2)}|${modKey(item)}`;
       const group = codeGroups.get(`${code}|${rev}`);
-      if (group && group.length > 1 && !flaggedDupes.has(dupeKey)) {
+      if (group && group.length > 1) {
         const samePrice = group.filter(
           (g) => (parseFloat(g.gross_charge) || 0).toFixed(2) === price.toFixed(2) && modKey(g) === modKey(item)
         );
-        if (samePrice.length > 1) {
+        // Inside one department the lines are true duplicates: every copy is flagged (each is a line to fix).
+        const dept = String(item.department ?? "").trim().toLowerCase();
+        const multOf = (g: any) => Number(g.units_billed) || 1;   // a different billing multiplier is a different package, not a copy
+        const sameDept = samePrice.filter((g) => String(g.department ?? "").trim().toLowerCase() === dept && multOf(g) === multOf(item));
+        if (dept && sameDept.length > 1) {
+          results.push({
+            rule_id: "1.11", charge_item_id: item.id,
+            title: `Duplicate line in ${item.department} - ${code} / Rev ${rev} / $${price.toFixed(2)} - ${item.procedure_number || item.id}`,
+            description: `${sameDept.length} lines in ${item.department} carry HCPCS ${code}, revenue code ${rev} and price $${price.toFixed(2)}: ${sameDept.map((g) => g.procedure_number || g.id).join(", ")}.`,
+            severity: "medium", category: "Duplicate",
+            recommendation: "Keep one line for the service and inactivate the duplicates.",
+          });
+          flaggedDupes.add(dupeKey);
+        } else if (samePrice.length > 1 && !flaggedDupes.has(dupeKey)) {
           flaggedDupes.add(dupeKey);
           results.push({
             rule_id: "1.11", charge_item_id: item.id,

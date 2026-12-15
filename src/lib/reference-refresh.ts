@@ -23,6 +23,7 @@ export interface ParsedRow {
   short_desc?: string | null;
   si?: string | null;
   apc_payment?: string | null;
+  apc?: string | null;
   mc_fee?: string | null;
   mc_rvu?: string | null;
   pf_fee?: string | null;
@@ -60,7 +61,7 @@ const MIN_ROWS: Record<string, number> = {
 // Which reference column(s) a source owns. On refresh we only overwrite these,
 // leaving columns populated by other sources intact.
 const OWNED_COLUMNS: Record<string, (keyof ParsedRow)[]> = {
-  addendum_b: ["si", "short_desc", "apc_payment"],   // the Addendum B file carries the APC payment rate too (feeds Addendum A)
+  addendum_b: ["si", "short_desc", "apc_payment", "apc"],   // the Addendum B file carries the APC payment rate too (feeds Addendum A)
   addendum_a: ["apc_payment"],
   mpfs: ["mc_fee", "mc_rvu", "pf_fee", "pf_rvu"],   // loaded by rvu-loader.ts (also the RVU components + cms_gpci)
   clfs: ["clfs"],
@@ -507,7 +508,7 @@ const REFRESHERS: Record<string, Refresher> = {
   addendum_b: async () => {
     const slugs = quarterCandidates().flatMap((c) => [`${c.m}-${c.y}-opps-addendum-b.zip`, `${c.m}-${c.y}-addendum-b.zip`]);
     const { buf, url } = await resolveZip({ slugs, pages: ["https://www.cms.gov/medicare/payment/prospective-payment-systems/hospital-outpatient-pps/quarterly-addenda-updates"], include: [/addendum.?b/i] });
-    const rows = rowsFromTables(await zipTables(buf)).map((r) => ({ hcpcs: normalizeHcpcs(String(pick(r, "hcpcs") ?? "")), si: strOrNull(pick(r, "status indicator", "si")), short_desc: strOrNull(pick(r, "short desc", "descriptor")), apc_payment: strOrNull(pick(r, "payment rate", "payment")) })).filter((r) => r.hcpcs);
+    const rows = rowsFromTables(await zipTables(buf)).map((r) => ({ hcpcs: normalizeHcpcs(String(pick(r, "hcpcs") ?? "")), si: strOrNull(pick(r, "status indicator", "si")), short_desc: strOrNull(pick(r, "short desc", "descriptor")), apc_payment: strOrNull(pick(r, "payment rate", "payment")), apc: strOrNull(pick(r, "apc")) })).filter((r) => r.hcpcs);
     return { rows, vintage: labelFromUrl(url) || String(new Date().getUTCFullYear()), url };
   },
   clfs: async () => {

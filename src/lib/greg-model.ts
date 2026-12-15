@@ -158,6 +158,9 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("IM-1", "FLAG – Items Missing from CDM", "cdm", "Charge capture", "F", false),
   R("IM-2", "FLAG – Item Cost vs Price", "cdm", "Pricing", "F"),
   R("CR-3", "FLAG – Drug Price Below Cost", "pharmacy", "Pricing", "F"),
+  // Build guide Part 3E (capture-rules.ts): routed to revenue integrity (the CDM owner).
+  R("NT-1", "FLAG – New Tech Capture", "cdm", "Charge capture", "F"),
+  R("TH-1", "FLAG – Remote Monitoring Codes", "cdm", "Charge capture", "F", false),
 ].map((r) => [r.ref, r]));
 
 // ── Engine rule id → Greg ref ───────────────────────────────
@@ -165,14 +168,14 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
 const ENGINE_EXACT: Record<string, string> = {
   "S.2": "#43", "S.3": "HY-4", "S.4": "HY-2", "12": "#20", "CODE.invalid": "HY-2", "CODE.unknown": "HY-2",
   "SI.E1": "#41", "SI.E2": "#41", "8.B": "#11", "8.Q": "#5", "15": "#6", "15.ASP": "#6", "3.3": "#43",
-  "2b": "#21", "NC": "#8", "U": "#17", "MK.high": "#17", "SIA": "#7", "6.5": "#22", "3.2": "#4", "3.2b": "#4",
-  "1.11": "#13", "1.3": "#3", "1.7": "#3", "1.8": "#3", "1.9": "#3", "M": "#3", "2c.F": "#31", "2c.R": "#31",
+  "2b": "#21", "NC": "#8", "U": "#17", "MK.high": "#17", "SIA": "#17", "6.5": "#22", "3.2": "#4", "3.2b": "#4",
+  "1.11": "#13", "1.3": "#3", "1.7": "#3", "1.8": "#3", "1.9": "#3", "M": "#3", "M.dept": "#3", "2c.F": "#31", "2c.R": "#31",
   "MOD.invalid": "#1", "2.4": "#2", "10.B": "#10", "10": "#10", "R1": "#1", "R4": "#1", "7": "#12",
   "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "PBU": "#12", "L1": "#38", "L2": "#38",
-  "L3.low": "CLFS", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
+  "L3.low": "CLFS", "L3.below": "#17", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
   "IM.device": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
   "C59": "#2", "CUNIT": "#27",
-  "13": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
+  "13": "#1", "13.claims": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
   // Register rules (register-rules.ts) and the legacy 837 claim-line rules.
   "SIA.above": "#9", "637.paid": "#15", "637.exception": "#16", "BNC": "#29", "CNIC": "#29", "C25": "#34",
   "GOV.log": "#28", "BLOOD.none": "#46",
@@ -468,7 +471,7 @@ export type GrossByPayer = Partial<Record<PayerClass | "payment", number>>;
 /** Is a finding's dollar figure in charges (payer-class realization applies) or already in payment dollars? */
 export function grossBasisFor(ruleId?: string | null, category?: string | null): "charges" | "payment" {
   const id = String(ruleId || "");
-  if (id === "15.ASP" || id === "L3.low" || id === "PVP.low" || id === "SIA" || id === "U") return "payment";
+  if (id === "15.ASP" || id === "L3.low" || id === "L3.below" || id === "PVP.low" || id === "SIA" || id === "U") return "payment";
   const rule = gregRuleFor(ruleId, category);
   // #7 / #9 / #17 / CLFS: priced below a fee schedule or below what payers allowed.
   // X1 to X4: level shifts valued at what the named payers paid per level (q19).
@@ -587,6 +590,7 @@ export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
   "HY-1": RD(H, ONE, 1), "HY-3": RD(M, ONE, 1), "HY-5": RD(L, ONE, 1), "HY-6": RD(M, ONE, 1), "HY-7": RD(M, ONE, 1), "HY-8": RD(M, REC, 1),
   "HY-9": RD(L, ONE, 2), "HY-10": RD(L, REC, 2), "HY-12": RD(M, REC, 3), "HY-13": RD(L, REC, 3), "HY-14": RD(M, ONE, 3), "HY-15": RD(H, ONE, 1),
   "HY-16": RD(M, ONE, 4), "HY-17": RD(M, ONE, 4), "IM-1": RD(M, REC, 2), "IM-2": RD(H, REC, 3), "CR-3": RD(H, REC, 3),
+  "NT-1": RD(M, REC, 2), "TH-1": RD(L, ONE, 2),
 };
 /** Single engine ids that differ from their register ref's defaults. */
 const ENGINE_DEFAULTS: Record<string, Partial<RuleDefaults>> = {
@@ -842,7 +846,7 @@ export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
     items: ["cc_followon", "med_necessity", "cobilling", "b340", "qw", "billed_not_in_cdm", "skin_subs"] },
   { key: "ed_levels", name: "ED level distribution (X1)", tier: "R", needs: "Claims extract", items: ["ed_levels"] },
   { key: "modifiers", name: "Modifiers and coding edits", tier: "F", needs: "CDM",
-    items: ["modifier_valid", "hardcoded_mod", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },
+    items: ["modifier_valid", "hardcoded_mod", "claim_mod_missing", "bilateral_missing", "rad_missing_lat", "rad_bad_lat", "retired", "invalid_code", "unlisted", "addon", "vaccine", "recommended", "panel_comp", "panel_missing"] },
   { key: "status", name: "Status indicators and packaging", tier: "F", needs: "CDM",
     items: ["si_e", "si_b", "si_q", "passthrough", "ipo_cdm"] },
   { key: "pricing", name: "Pricing and fee schedules", tier: "F", needs: "CDM, R&U",
