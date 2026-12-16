@@ -108,9 +108,16 @@ export const SOURCES: { table: InputTable; cols: string; required?: boolean; opt
   { table: "claim_lines", cols: "id, claim_id, rev_code, hcpcs, mod1, mod2, mod3, mod4, units, line_charge, service_date, dx_primary" },
   // service_date and place_of_service feed the date- and setting-based rules (CC-9 room and board,
   // #39 administration order by date, #23 same-day mammography, #25 inpatient-only).
-  { table: "claims_extract", cols: "id, claim_id, line_control, service_date, place_of_service, hcpcs, rev_code, units, mod1, mod2, mod3, mod4, dx_code, billed_amount, allowed_amount, paid_amount, denial_code, payer" },
+  { table: "claims_extract", cols: "id, claim_id, line_control, service_date, place_of_service, hcpcs, rev_code, units, mod1, mod2, mod3, mod4, dx_code, billed_amount, allowed_amount, paid_amount, denial_code, payer", opt: "rarc_code, patient_key, clinic_department" },
   { table: "item_master", cols: "id, item_number, description, hcpcs, rev_code, c_code, is_device, charge_code, is_active", opt: "unit_cost" },
   { table: "peer_prices", cols: "id, hcpcs, gross_charge, competitor" },
+  // Build guide inputs (supabase-greg-inputs-migration.sql); a table that is not there yet counts as not loaded.
+  { table: "claims_professional", cols: "id, claim_id, service_date, hcpcs, mod1, mod2, mod3, mod4, units, dx_code, place_of_service, billed_amount, allowed_amount, paid_amount, denial_code, rarc_code, payer, patient_key, rendering_npi, specialty, charge_entry_date" },
+  { table: "claims_inpatient", cols: "id, claim_id, service_date, hcpcs, mod1, mod2, rev_code, units, dx_code, place_of_service, billed_amount, allowed_amount, paid_amount, denial_code, rarc_code, payer, patient_key, admit_date, discharge_date, bill_type, bill_date, drg, secondary_dx, discharge_status" },
+  { table: "encounter_log", cols: "id, encounter_id, patient_key, record_type, encounter_date, service_line, provider_npi, service_documented, charge_posted, charge_code, charge_entry_date, bill_drop_date, claim_id, doc_source" },
+  { table: "pbd_sites", cols: "id, site_id, site_name, location_type, pbd_status, scope" },
+  { table: "payer_contracts", cols: "id, payer, product, effective_date, term_date, applies_to, methodology, rate, lesser_of, stop_loss, carve_outs" },
+  { table: "cost_report_ccr", cols: "id, cost_center, report_line, cdm_department, total_charges, total_cost, ccr" },
 ];
 /** Every tier reads every file it has (Rapid needs the CDM too); the tier decides which rules run. */
 const sourcesFor = (_tier: Tier) => SOURCES;
@@ -442,6 +449,12 @@ async function stagedInputs(ctx: StepCtx, tables: InputTable[]): Promise<EngineI
     itemMaster: await get("item_master"),
     peerRows: await get("peer_prices"),
     ptpMap: new Map(),
+    proClaims: await get("claims_professional"),
+    ipClaims: await get("claims_inpatient"),
+    encounters: await get("encounter_log"),
+    pbdSites: await get("pbd_sites"),
+    contracts: await get("payer_contracts"),
+    ccr: await get("cost_report_ccr"),
   };
 }
 
@@ -475,7 +488,7 @@ async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
     await loadReferenceFromDb(db);
     const inputs = await stagedInputs(ctx, st === "cdm"
       ? ["charge_items", "charge_usage", "charge_formulary", "item_master", "peer_prices"]
-      : ["charge_items", "charge_usage", "claims_extract", "claim_lines"]);  // R&U for NT-1 Part B
+      : ["charge_items", "charge_usage", "claims_extract", "claim_lines", "claims_professional", "claims_inpatient", "encounter_log", "pbd_sites", "payer_contracts", "cost_report_ccr"]);  // R&U for NT-1 Part B
     if (st === "claims" && inputs.claimsExtract.length) {
       const codes = new Set<string>();
       for (const r of inputs.claimsExtract) if (r.hcpcs) codes.add(String(r.hcpcs));

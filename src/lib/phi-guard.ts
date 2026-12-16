@@ -89,4 +89,29 @@ export function makeScrubber(prefix = "REF") {
   };
 }
 
-export interface PhiReport { removedColumns: string[]; transformedValues: number }
+export interface PhiReport { removedColumns: string[]; transformedValues: number; hashedColumns?: string[] }
+
+// ── Patient linkage key ─────────────────────────────────────
+// Some rules link one patient's claims (3-day payment window, therapy units per
+// day, KX threshold, readmissions). The patient identifier column itself is still
+// never stored: it is replaced, in the browser, by a one-way hash salted with the
+// engagement id, so the same patient links within one engagement and the value
+// cannot be looked up or joined to anything outside it.
+const PATIENT_KEY_HEADER = /^(patientid|ptid|patientnumber|patientno|patientnum|patientidentifier|mrn|medicalrecordnumber|medicalrecordno|memberid|subscriberid|patientaccount(number|no)?|accountnumber|encounterpatientid|surrogatepatientid|patientkey)$/;
+export function patientKeyIndex(headers: string[]): number {
+  return headers.findIndex((h) => PATIENT_KEY_HEADER.test(normHeader(h)));
+}
+/** One-way 64-bit FNV-1a hash of salt + value, as 16 hex characters (sync, browser and Node). */
+export function hashPatientKey(salt: string, value: string | null | undefined): string | null {
+  const v = String(value ?? "").trim().toUpperCase();
+  if (!v || !salt) return null;
+  const s = `${salt}|${v}`;
+  let h1 = 0x811c9dc5, h2 = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ c, 0x5bd1e995) >>> 0;
+    h2 = (h2 ^ (h2 >>> 13)) >>> 0;
+  }
+  return "PK" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
+}

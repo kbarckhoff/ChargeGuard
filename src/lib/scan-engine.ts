@@ -32,6 +32,7 @@
 
 import { runHygieneRules } from "./hygiene-rules";
 import { runNewTechRules, runRemoteMonitoringRules } from "./capture-rules";
+import { runInpatientRules, runFacilityClaimRules, runEncounterRules, runPbdRules, runCcrRules, runProRules, runDrugTestPricing } from "./greg-input-rules";
 import { thresholdsFrom, type RuleThresholds } from "./rule-thresholds";
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
@@ -80,6 +81,14 @@ export interface EngineInputs {
   itemMaster: any[];
   peerRows: any[];
   ptpMap: PtpMap;                                // NCCI PTP edits for the billed codes
+  // Build guide inputs (all optional): professional and inpatient / BH claims, encounter log,
+  // provider-based sites, payer contract terms, cost report cost-to-charge ratios.
+  proClaims?: any[];
+  ipClaims?: any[];
+  encounters?: any[];
+  pbdSites?: any[];
+  contracts?: any[];
+  ccr?: any[];
 }
 
 export interface PriorExclusion { reason: string | null; note: string | null }
@@ -265,6 +274,15 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "telehealth", stage: "cdm", evidence: ["ru"], run: (i) => runRemoteMonitoringRules({ items: i.items, usageByCode: i.usageByCode }) },
   { id: "new_tech", stage: "claims", evidence: ["ru", "claims"], run: (i, _c, o) => runNewTechRules(
     { items: i.items, usageByCode: i.usageByCode, claimsExtract: i.claimsExtract }, { thresholds: o.thresholds, extractDate: o.extractDate }) },
+  // Build guide inputs (greg-input-rules.ts): inpatient / BH claims, facility claims with a patient key,
+  // encounter log, provider-based sites, cost report ratios, professional claims.
+  { id: "inpatient", stage: "claims", evidence: [], run: (i, _c, o) => runInpatientRules({ items: i.items, ipClaims: i.ipClaims, claimsExtract: i.claimsExtract }, { thresholds: o.thresholds, extractDate: o.extractDate }) },
+  { id: "facility_claims", stage: "claims", evidence: ["claims"], run: (i, _c, o) => runFacilityClaimRules({ items: i.items, claimsExtract: i.claimsExtract, contracts: i.contracts }, { thresholds: o.thresholds }) },
+  { id: "encounters", stage: "claims", evidence: [], run: (i, _c, o) => runEncounterRules({ items: i.items, encounters: i.encounters }, { thresholds: o.thresholds }) },
+  { id: "pbd_sites", stage: "claims", evidence: [], run: (i) => runPbdRules({ items: i.items, pbdSites: i.pbdSites }) },
+  { id: "cost_report", stage: "claims", evidence: [], run: (i, _c, o) => runCcrRules({ items: i.items, ccr: i.ccr }, { thresholds: o.thresholds }) },
+  { id: "pro_claims", stage: "claims", evidence: [], run: (i, _c, o) => runProRules({ items: i.items, proClaims: i.proClaims }, { thresholds: o.thresholds }) },
+  { id: "drug_test_price", stage: "cdm", evidence: [], run: (i) => runDrugTestPricing(i.items) },
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },

@@ -39,8 +39,9 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
   }
 
   const cnt = async (t: string) => (await admin.from(t).select("id", { count: "exact", head: true }).eq("audit_id", audit.id)).count || 0;
-  const [cdm, ru, formulary, claims_extract, item_master, gl, findings] = await Promise.all([
+  const [cdm, ru, formulary, claims_extract, item_master, gl, findings, claims_pro, claims_ip, encounters, pbd_sites, contracts, ccr] = await Promise.all([
     cnt("charge_items"), cnt("charge_usage"), cnt("charge_formulary"), cnt("claims_extract"), cnt("item_master"), cnt("gl_departments"), cnt("findings"),
+    cnt("claims_professional"), cnt("claims_inpatient"), cnt("encounter_log"), cnt("pbd_sites"), cnt("payer_contracts"), cnt("cost_report_ccr"),
   ]);
 
   // Per-competitor peer price counts (loaded status in Peer Setup).
@@ -78,7 +79,7 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
     disabledRules: Array.isArray(audit.disabled_rules) ? audit.disabled_rules.map(String) : [],
     facts: (md.setup_facts || {}) as Record<string, string>,
     chartSamples: Array.isArray(md.chart_samples) ? md.chart_samples : [],
-    counts: { cdm, ru, formulary, claims_extract, item_master, gl },
+    counts: { cdm, ru, formulary, claims_extract, item_master, gl, claims_pro, claims_ip, encounters, pbd_sites, contracts, ccr },
     findings,
     lastRun: md.last_run || null,
     blockedAtLastRun: Array.isArray(md.blocked_rules) ? md.blocked_rules : null,

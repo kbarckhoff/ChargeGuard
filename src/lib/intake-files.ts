@@ -7,7 +7,9 @@ import type { FacilityType } from "./rule-catalog";
 // spec: the column contract for the file, surfaced in the UI as a downloadable
 // template / spec so clients send the right shape the first time.
 
-export type IntakeHandler = "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl" | null;
+export type IntakeHandler = "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl"
+  | "claims_pro" | "claims_ip" | "encounters" | "pbd_sites" | "contracts" | "ccr" | null;
+export type IntakeCountKey = "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl" | "claims_pro" | "claims_ip" | "encounters" | "pbd_sites" | "contracts" | "ccr";
 
 export interface IntakeColumn {
   name: string;      // canonical column name shown in the spec
@@ -22,7 +24,7 @@ export interface IntakeFile {
   accepts: string;
   required: boolean;
   handler: IntakeHandler;
-  countKey?: "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl";
+  countKey?: IntakeCountKey;
   spec: IntakeColumn[];
 }
 
@@ -156,7 +158,80 @@ const GL_DEPARTMENTS: IntakeFile = {
   ],
 };
 
-const CORE_FILES: IntakeFile[] = [CDM, RU, FORMULARY, CLAIMS_EXTRACT, ITEM_MASTER, GL_DEPARTMENTS];
+// ── Build guide inputs for the Full Diagnostic (all optional; each unlocks its rules). ──
+const PATIENT_KEY_NOTE = "A Patient ID column is replaced in your browser by a one-way key that only links one patient's claims inside this engagement; the ID itself is never uploaded.";
+const CLAIM_COLS: IntakeColumn[] = [
+  { name: "Claim Number", required: true, desc: "De-identified claim control number." },
+  { name: "Service Date", required: true, desc: "Date of service." },
+  { name: "HCPCS/CPT", required: false, desc: "Procedure code on the line." },
+  { name: "Modifier 1/2", required: false, desc: "Line modifiers." },
+  { name: "Revenue Code", required: false, desc: "UB-04 revenue code." },
+  { name: "Units", required: false, desc: "Units of service." },
+  { name: "Diagnosis", required: false, desc: "Principal diagnosis." },
+  { name: "Place of Service", required: false, desc: "POS code." },
+  { name: "Billed / Allowed / Paid Amount", required: false, desc: "From the 837 and 835." },
+  { name: "Denial Code (CARC) / RARC / CAS Group", required: false, desc: "Adjustment reason detail." },
+  { name: "Payer", required: false, desc: "Payer / plan name." },
+  { name: "Patient ID", required: false, desc: PATIENT_KEY_NOTE },
+];
+const CLAIMS_PRO: IntakeFile = {
+  key: "claims_pro", title: "Professional Claims (de-identified)",
+  desc: "Physician and practitioner claim lines (837P / 835). Unlocks the professional fee rules (PF-1 to PF-6, PC-1 to PC-10).",
+  accepts: "CSV or text (.txt: tab, pipe, comma or fixed-width)", required: false, handler: "claims_pro", countKey: "claims_pro",
+  spec: [...CLAIM_COLS, { name: "Rendering NPI", required: false, desc: "Surrogate or real rendering provider NPI (provider-level results stay internal)." }, { name: "Specialty", required: false, desc: "Provider specialty." }, { name: "Charge Entry Date", required: false, desc: "Date the charge was entered (charge lag)." }],
+};
+const CLAIMS_IP: IntakeFile = {
+  key: "claims_ip", title: "Inpatient and Behavioral Health Claims",
+  desc: "Inpatient, psychiatric and PHP/IOP claim lines (837I / 835). Unlocks room-and-board units (CC-9), the 3-day window (IP-1), DRG severity (IP-2), bill lag (BL-2) and the behavioral health rules (BH-1 to BH-5).",
+  accepts: "CSV or text (.txt: tab, pipe, comma or fixed-width)", required: false, handler: "claims_ip", countKey: "claims_ip",
+  spec: [...CLAIM_COLS, { name: "Admit Date / Discharge Date", required: true, desc: "Stay dates (midnights, readmissions, 3-day window)." }, { name: "Bill Type", required: false, desc: "UB-04 type of bill (11x inpatient, 13x outpatient)." }, { name: "Bill Date", required: false, desc: "Date the claim was billed (discharge-to-bill lag)." }, { name: "DRG", required: false, desc: "MS-DRG billed." }, { name: "Secondary Diagnoses", required: false, desc: "Secondary diagnosis codes, separated by ; or |." }, { name: "Discharge Status", required: false, desc: "UB-04 patient status (20, 40, 41, 42 = expired) for the alive-only CC/MCC codes." }],
+};
+const ENCOUNTERS: IntakeFile = {
+  key: "encounters", title: "Encounter Charge Log",
+  desc: "Services documented in the EHR, OR log, MAR or orders, with whether and when a charge was posted and the bill dropped. Unlocks late and lost charges (#27), charge posting lag (BL-1), service-to-bill lag (BL-2) and professional missed charges (PF-4).",
+  accepts: "CSV or text (.txt: tab, pipe, comma or fixed-width)", required: false, handler: "encounters", countKey: "encounters",
+  spec: [
+    { name: "Encounter ID", required: true, desc: "De-identified encounter reference." }, { name: "Record Type", required: false, desc: "Facility or Professional." },
+    { name: "Encounter Date", required: true, desc: "Date of service." }, { name: "Service Line", required: false, desc: "Department / service line." },
+    { name: "Service Documented", required: false, desc: "Y/N." }, { name: "Charge Posted", required: true, desc: "Y/N." },
+    { name: "Charge Code / CPT", required: false, desc: "Charge posted or expected." }, { name: "Charge Entry Date", required: false, desc: "Date the charge was entered." },
+    { name: "Bill Drop Date", required: false, desc: "Date the claim dropped." }, { name: "Claim Number", required: false, desc: "Claim the charge went to." },
+    { name: "Patient ID", required: false, desc: PATIENT_KEY_NOTE },
+  ],
+};
+const PBD_SITES: IntakeFile = {
+  key: "pbd_sites", title: "Provider-Based Site Inventory",
+  desc: "Every site that bills under the hospital: on or off campus, excepted or non-excepted, and the charge codes or departments billed there. Unlocks the PO/PN/ER location modifier checks (#41, #44).",
+  accepts: "CSV or text", required: false, handler: "pbd_sites", countKey: "pbd_sites",
+  spec: [
+    { name: "Site ID", required: true, desc: "Site reference." }, { name: "Site Name", required: false, desc: "Site name." },
+    { name: "Location Type", required: true, desc: "On-campus or Off-campus." }, { name: "PBD Status", required: false, desc: "Excepted (pre-2015 / dedicated ED) or Non-excepted (post-2015)." },
+    { name: "Charge codes / departments billed from this site", required: true, desc: "Charge codes or CDM department names, separated by commas or 'and'." },
+  ],
+};
+const CONTRACTS: IntakeFile = {
+  key: "contracts", title: "Payer Contract Terms",
+  desc: "Reimbursement terms by payer. Percent-of-billed-charges terms unlock contract underpayment (CR-1).",
+  accepts: "CSV or text", required: false, handler: "contracts", countKey: "contracts",
+  spec: [
+    { name: "Payer", required: true, desc: "Payer name as it appears on the claims." }, { name: "Product", required: false, desc: "Product / network." },
+    { name: "Contract Effective Date / Term Date", required: false, desc: "Contract period." }, { name: "Applies To", required: false, desc: "Setting (e.g. Hospital outpatient)." },
+    { name: "Methodology", required: true, desc: "e.g. Percent of billed charges, fee schedule, per diem, DRG." }, { name: "Rate", required: true, desc: "e.g. 0.35 for 35% of charges." },
+    { name: "Lesser Of Billed Charges", required: false, desc: "Y/N." }, { name: "Stop-Loss Threshold", required: false, desc: "Claim charges above which stop-loss terms apply." },
+  ],
+};
+const CCR: IntakeFile = {
+  key: "ccr", title: "Cost Report Cost-to-Charge Ratios",
+  desc: "Department costs and charges from the Medicare cost report (Worksheet C). Unlocks the department cost-to-charge outlier check (CR-2).",
+  accepts: "CSV or text", required: false, handler: "ccr", countKey: "ccr",
+  spec: [
+    { name: "Cost Center", required: false, desc: "Cost report cost center." }, { name: "CDM Department", required: true, desc: "The matching CDM department." },
+    { name: "Total Charges", required: true, desc: "Department charges." }, { name: "Total Cost", required: true, desc: "Department cost." },
+    { name: "Cost-to-Charge Ratio", required: false, desc: "Cost / charges (computed when left blank)." },
+  ],
+};
+
+const CORE_FILES: IntakeFile[] = [CDM, RU, FORMULARY, CLAIMS_EXTRACT, ITEM_MASTER, GL_DEPARTMENTS, CLAIMS_PRO, CLAIMS_IP, ENCOUNTERS, PBD_SITES, CONTRACTS, CCR];
 
 // Facility type is fixed to short-term acute care; the argument is kept for
 // call-site compatibility but no longer changes the file list.

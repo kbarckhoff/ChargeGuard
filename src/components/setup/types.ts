@@ -17,7 +17,8 @@ export const STEPS: [SetupStepKey, string, string][] = [
   ["run", "Run Analysis", "Scan and build findings"],
 ];
 
-export type FileCounts = { cdm: number; ru: number; formulary: number; claims_extract: number; item_master: number; gl: number };
+export type FileCounts = { cdm: number; ru: number; formulary: number; claims_extract: number; item_master: number; gl: number;
+  claims_pro?: number; claims_ip?: number; encounters?: number; pbd_sites?: number; contracts?: number; ccr?: number };
 
 export interface SetupData {
   auditId: string;

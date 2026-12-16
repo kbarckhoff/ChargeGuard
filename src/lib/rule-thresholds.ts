@@ -50,6 +50,11 @@ export interface RuleThresholds {
   /** Markup band vs the Medicare fee schedule (U / MK.high): below the floor is underpriced, above the ceiling is far above. */
   markupFloor: number;
   markupCeiling: number;
+  /** PF-2 / PC-7: minimum office visits for a provider, and the level-5 share gap over peers (0.25 = 25 points). */
+  proLevelMinVisits: number;
+  proLevelGapPts: number;
+  /** PF-1: a professional charge above this multiple of the Medicare amount is reported (below 1x always is). */
+  proFeeCeiling: number;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -78,6 +83,9 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   ntPaidFloor: 0.5,
   markupFloor: 2.75,
   markupCeiling: 4.5,
+  proLevelMinVisits: 20,
+  proLevelGapPts: 0.25,
+  proFeeCeiling: 10,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -102,6 +110,9 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "frontEndDenialClaims", rule: "DN-2", label: "Front-end denials per payer and CARC", unit: "number" },
   { key: "markupFloor", rule: "Markup band", label: "Underpriced below this multiple of the Medicare fee schedule", unit: "number" },
   { key: "markupCeiling", rule: "Markup band", label: "Far above at this multiple of the Medicare fee schedule", unit: "number" },
+  { key: "proLevelMinVisits", rule: "PF-2, PC-7", label: "Minimum office visits per provider", unit: "number" },
+  { key: "proLevelGapPts", rule: "PF-2", label: "Level 5 share above peers (points)", unit: "share" },
+  { key: "proFeeCeiling", rule: "PF-1", label: "Professional charge above this multiple of Medicare", unit: "number" },
   { key: "ntPaidFloor", rule: "NT-1", label: "New technology paid below this share of the CMS rate", unit: "share" },
 ];
 

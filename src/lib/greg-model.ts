@@ -161,6 +161,39 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   // Build guide Part 3E (capture-rules.ts): routed to revenue integrity (the CDM owner).
   R("NT-1", "FLAG – New Tech Capture", "cdm", "Charge capture", "F"),
   R("TH-1", "FLAG – Remote Monitoring Codes", "cdm", "Charge capture", "F", false),
+  // Build guide inputs (greg-input-rules.ts).
+  R("LLC", "FLAG – Late and Lost Charges", "pfs_him", "Charge capture", "F", false),
+  R("IP-1", "FLAG – 3-Day Payment Window", "pfs_him", "Compliance", "F"),
+  R("IP-2", "FLAG – DRG Severity Mismatch", "pfs_him", "Charge capture", "F", false),
+  R("BL-1", "FLAG – Charge Posting Lag", "pfs_him", "Charge capture", "F", false),
+  R("BL-2", "FLAG – Bill Lag", "pfs_him", "Charge capture", "F", false),
+  R("CR-1", "FLAG – Contract Underpayment", "pfs_him", "Pricing", "F"),
+  R("CR-2", "FLAG – Dept Cost-to-Charge", "cdm", "Pricing", "F", false),
+  R("TP-1", "FLAG – Therapy Timed Units", "pfs_him", "Compliance", "F", false),
+  R("TP-2", "FLAG – Therapy KX Threshold", "pfs_him", "Denials", "F"),
+  R("DN-1", "FLAG – Denials by Root Cause", "pfs_him", "Denials", "F"),
+  R("DN-2", "FLAG – Front-End Denials", "pfs_him", "Denials", "F"),
+  R("BH-1", "FLAG – BH PHP IOP Billing", "pfs_him", "Compliance", "F", false),
+  R("BH-2", "FLAG – BH Rev Code and LOC", "pfs_him", "Compliance", "F", false),
+  R("BH-3", "FLAG – BH Auth and Denials", "pfs_him", "Denials", "F"),
+  R("BH-4", "FLAG – BH Drug Testing", "lab", "Compliance", "F", false),
+  R("BH-5", "FLAG – BH LOS and Readmission", "pfs_him", "Compliance", "F", false),
+  R("PF-1", "FLAG – Pro Pricing vs Paid", "pfs_him", "Pricing", "F", false),
+  R("PF-2", "FLAG – Pro E/M Level Mix", "pfs_him", "Leveling", "F", false),
+  R("PF-3", "FLAG – Pro Modifier and NCCI", "pfs_him", "Denials", "F", false),
+  R("PF-4", "FLAG – Pro Missed Charges Lag", "pfs_him", "Charge capture", "F", false),
+  R("PF-5", "FLAG – Pro Denials", "pfs_him", "Denials", "F"),
+  R("PF-6", "FLAG – Pro POS and Telehealth", "pfs_him", "Compliance", "F", false),
+  R("PC-1", "FLAG – Pro E/M Modifier 25", "pfs_him", "Denials", "F", false),
+  R("PC-2", "FLAG – Pro Injection Infusion", "pfs_him", "Charge capture", "F", false),
+  R("PC-3", "FLAG – Pro Specimen Collection", "pfs_him", "Charge capture", "F", false),
+  R("PC-4", "FLAG – Pro Vaccine Capture", "pfs_him", "Charge capture", "F", false),
+  R("PC-5", "FLAG – Pro Orphan Add-Ons", "pfs_him", "Denials", "F", false),
+  R("PC-6", "FLAG – Pro PC-TC Consistency", "pfs_him", "Denials", "F", false),
+  R("PC-7", "FLAG – Pro Add-On Capture Use", "pfs_him", "Charge capture", "F", false),
+  R("PC-8", "FLAG – Pro Duplicate Lines", "pfs_him", "Denials", "F", false),
+  R("PC-9", "FLAG – Pro Device Insertion", "pfs_him", "Charge capture", "F", false),
+  R("PC-10", "FLAG – Pro ECG Pairing", "pfs_him", "Charge capture", "F", false),
 ].map((r) => [r.ref, r]));
 
 // ── Engine rule id → Greg ref ───────────────────────────────
@@ -192,6 +225,10 @@ const ENGINE_PREFIX: [string, string][] = [
   ["NCCI.ptp", "#35"], ["DEN.", "#37"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
   ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "#24"], ["B340.", "#26"], ["QW.", "#1 QW"],
   ["MN.", "#30"], ["COB.", "#23"], ["DAH.", "#39"], ["SHC.", "#42"], ["SKIN.", "#45"], ["PBD.", "#47"], ["CC9.", "CC-9"],
+  ["LLC.", "LLC"], ["IP2.", "IP-2"], ["BL2.", "BL-2"], ["CR2.", "CR-2"],
+  ["BH1.", "BH-1"], ["BH2.", "BH-2"], ["BH3.", "BH-3"], ["BH4.", "BH-4"], ["BH5.", "BH-5"],
+  ["PF1.", "PF-1"], ["PF2.", "PF-2"], ["PF3.", "PF-3"], ["PF4.", "PF-4"], ["PF5.", "PF-5"], ["PF6.", "PF-6"],
+  ["PC10.", "PC-10"], ["PC1.", "PC-1"], ["PC2.", "PC-2"], ["PC3.", "PC-3"], ["PC4.", "PC-4"], ["PC5.", "PC-5"], ["PC6.", "PC-6"], ["PC7.", "PC-7"], ["PC8.", "PC-8"], ["PC9.", "PC-9"],
 ];
 
 // ── Category string → Greg ref (for findings stored without a rule id) ──
@@ -591,6 +628,12 @@ export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
   "HY-9": RD(L, ONE, 2), "HY-10": RD(L, REC, 2), "HY-12": RD(M, REC, 3), "HY-13": RD(L, REC, 3), "HY-14": RD(M, ONE, 3), "HY-15": RD(H, ONE, 1),
   "HY-16": RD(M, ONE, 4), "HY-17": RD(M, ONE, 4), "IM-1": RD(M, REC, 2), "IM-2": RD(H, REC, 3), "CR-3": RD(H, REC, 3),
   "NT-1": RD(M, REC, 2), "TH-1": RD(L, ONE, 2),
+  "LLC": RD(M, REC, 2), "IP-1": RD(H, REC, 2), "IP-2": RD(M, REC, 3), "BL-1": RD(M, REC, 2), "BL-2": RD(M, REC, 2), "CR-1": RD(H, REC, 2), "CR-2": RD(M, ONE, 3),
+  "TP-1": RD(H, REC, 2), "TP-2": RD(H, REC, 2), "DN-1": RD(H, REC, 2), "DN-2": RD(H, REC, 2),
+  "BH-1": RD(H, REC, 2), "BH-2": RD(M, REC, 2), "BH-3": RD(H, REC, 2), "BH-4": RD(M, REC, 2), "BH-5": RD(L, REC, 4),
+  "PF-1": RD(M, ONE, 3), "PF-2": RD(L, REC, 4), "PF-3": RD(M, REC, 2), "PF-4": RD(M, REC, 2), "PF-5": RD(H, REC, 2), "PF-6": RD(M, REC, 2),
+  "PC-1": RD(H, REC, 2), "PC-2": RD(H, REC, 2), "PC-3": RD(M, REC, 2), "PC-4": RD(M, REC, 2), "PC-5": RD(H, REC, 2), "PC-6": RD(H, REC, 2),
+  "PC-7": RD(M, REC, 2), "PC-8": RD(H, REC, 2), "PC-9": RD(M, REC, 2), "PC-10": RD(M, REC, 2),
 };
 /** Single engine ids that differ from their register ref's defaults. */
 const ENGINE_DEFAULTS: Record<string, Partial<RuleDefaults>> = {
@@ -858,6 +901,12 @@ export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
   { key: "dormancy", name: "Dormancy, charge capture completeness", tier: "F", needs: "CDM, R&U, claims",
     items: ["low_volume", "pricing_vs_paid"] },
   { key: "levels", name: "Level distribution (X2 to X4)", tier: "F", needs: "Claims extract, CDM, R&U", items: ["clinic_levels", "surgery_levels", "endo_levels"] },
+  { key: "inpatient", name: "Inpatient and behavioral health (CC-9, IP-1, IP-2, BL-2, BH-1 to BH-5)", tier: "F", needs: "Inpatient / BH claims",
+    items: ["ip_room_board", "ip_window", "ip_drg", "ip_bill_lag", "bh_php", "bh_per_diem", "bh_denials", "bh_drug_tests", "bh_los"] },
+  { key: "facility_plus", name: "Therapy, denial root cause, contracts, cost report, encounters, sites, new technology", tier: "F", needs: "Claims extract, encounter log, contracts, cost report, site inventory",
+    items: ["therapy_units", "therapy_kx", "denial_root", "front_end_denials", "contract_under", "ccr_outlier", "late_lost", "charge_lag", "op_bill_lag", "pbd_offcampus", "new_tech", "telehealth_codes"] },
+  { key: "pro_fee", name: "Professional fee (PF-1 to PF-6, PC-1 to PC-10)", tier: "F", needs: "Professional claims, encounter log",
+    items: ["pro_pricing", "pro_em_mix", "pro_mod59", "pro_lag", "pro_denials", "pro_pos", "pro_mod25", "pro_inj", "pro_collect", "pro_vax", "pro_addon", "pro_pctc", "pro_addon_use", "pro_dupes", "pro_device", "pro_ecg"] },
   { key: "chart", name: "Chart-review protocol", tier: "M", needs: "Chart samples", items: [] },
 ];
 

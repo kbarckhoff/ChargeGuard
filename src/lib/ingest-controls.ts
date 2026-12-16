@@ -12,17 +12,21 @@
 // (import_batches, import_batch_rows, ingest_commit_batch) and
 // src/app/api/import-batches/**.
 
-export type IngestKind = "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl" | "peer";
-export const INGEST_KINDS: IngestKind[] = ["cdm", "ru", "formulary", "claims_extract", "item_master", "gl", "peer"];
+export type IngestKind = "cdm" | "ru" | "formulary" | "claims_extract" | "item_master" | "gl" | "peer"
+  | "claims_pro" | "claims_ip" | "encounters" | "pbd_sites" | "contracts" | "ccr";
+export const INGEST_KINDS: IngestKind[] = ["cdm", "ru", "formulary", "claims_extract", "item_master", "gl", "peer", "claims_pro", "claims_ip", "encounters", "pbd_sites", "contracts", "ccr"];
 
 /** Live table each kind loads into (real table names). */
 export const KIND_TABLE: Record<IngestKind, string> = {
   cdm: "charge_items", ru: "charge_usage", formulary: "charge_formulary", claims_extract: "claims_extract",
   item_master: "item_master", gl: "gl_departments", peer: "peer_prices",
+  claims_pro: "claims_professional", claims_ip: "claims_inpatient", encounters: "encounter_log", pbd_sites: "pbd_sites", contracts: "payer_contracts", ccr: "cost_report_ccr",
 };
 export const KIND_LABEL: Record<IngestKind, string> = {
   cdm: "Charge master", ru: "Revenue and usage", formulary: "Formulary", claims_extract: "Claims extract",
   item_master: "Item master", gl: "GL / departments", peer: "Peer prices",
+  claims_pro: "Professional claims", claims_ip: "Inpatient and behavioral health claims", encounters: "Encounter charge log",
+  pbd_sites: "Provider-based site inventory", contracts: "Payer contract terms", ccr: "Cost report cost-to-charge ratios",
 };
 
 /** Numeric columns summed as control totals, per kind (names as stored in the live table). */
@@ -34,6 +38,9 @@ export const TOTAL_FIELDS: Record<IngestKind, string[]> = {
   item_master: [],
   gl: [],
   peer: ["gross_charge"],
+  claims_pro: ["units", "billed_amount", "allowed_amount", "paid_amount"],
+  claims_ip: ["units", "billed_amount", "allowed_amount", "paid_amount"],
+  encounters: [], pbd_sites: [], contracts: [], ccr: ["total_charges", "total_cost"],
 };
 /** Columns whose live type rounds each row to cents (numeric(12,2)): round per row before summing. */
 const ROW_ROUND_CENTS: Record<string, true> = { "cdm.gross_charge": true };
@@ -45,6 +52,8 @@ export const FIELD_LABEL: Record<string, { label: string; money: boolean }> = {
   allowed_amount: { label: "allowed", money: true },
   paid_amount: { label: "paid", money: true },
   units: { label: "units", money: false },
+  total_charges: { label: "total charges", money: true },
+  total_cost: { label: "total cost", money: true },
 };
 
 /** Code fields validated per kind (mapped record keys). */
@@ -56,6 +65,7 @@ export const CODE_FIELDS: Record<IngestKind, string[]> = {
   item_master: ["item_number", "hcpcs", "rev_code", "c_code", "charge_code"],
   gl: ["gl_number", "charge_prefix"],
   peer: ["hcpcs"],
+  claims_pro: ["hcpcs"], claims_ip: ["hcpcs", "rev_code"], encounters: [], pbd_sites: [], contracts: [], ccr: [],
 };
 const REV_FIELDS = new Set(["revenue_code", "rev_code"]);
 
@@ -160,6 +170,12 @@ const REQUIRED: Record<Exclude<IngestKind, "cdm">, { label: string; hints: strin
   item_master: [{ label: "Item number or description", hints: ["item", "description", "sku"] }],
   gl: [{ label: "GL number or department", hints: ["gl", "account", "department", "dept"] }],
   peer: [{ label: "HCPCS code", hints: ["hcpcs", "code"] }, { label: "Gross charge", hints: ["gross", "charge"] }],
+  claims_pro: [{ label: "Claim number", hints: ["claim"] }, { label: "CPT/HCPCS", hints: ["hcpcs", "cpt", "procedure"] }],
+  claims_ip: [{ label: "Claim number", hints: ["claim"] }, { label: "Revenue code", hints: ["revcode", "revenuecode", "rev"] }, { label: "Admit or discharge date", hints: ["admit", "discharge"] }],
+  encounters: [{ label: "Encounter ID or date", hints: ["encounter", "visit"] }, { label: "Charge posted flag or charge entry date", hints: ["posted", "entry"] }],
+  pbd_sites: [{ label: "Site name or ID", hints: ["site"] }, { label: "On- or off-campus", hints: ["location", "campus"] }],
+  contracts: [{ label: "Payer", hints: ["payer", "payor"] }, { label: "Rate", hints: ["rate", "percent"] }],
+  ccr: [{ label: "Department", hints: ["department", "dept", "costcenter"] }, { label: "Cost-to-charge ratio or cost and charges", hints: ["ratio", "ccr", "cost"] }],
 };
 /** CDM required targets (mapping keys) and labels; mirrors CDM_TARGETS req flags. */
 const CDM_REQUIRED: [string, string][] = [
@@ -189,6 +205,12 @@ export function keyHeaders(kind: IngestKind, headers: string[], cdmMapping?: Rec
     case "item_master": keys = [pick("itemnumber", "itemid", "itemno", "item", "sku"), pick("hcpcs", "cpt")]; break;
     case "gl": keys = [pick("glnumber", "glcode", "glaccount", "gl", "accountnumber", "account")]; break;
     case "peer": keys = [pick("hcpcs", "code")]; break;
+    case "claims_pro": case "claims_ip": keys = [pick("claimid", "claimnumber", "claim")]; break;
+    case "encounters": keys = [pick("encounterid", "encounter", "visit")]; break;
+    case "pbd_sites": keys = [pick("siteid", "sitename", "site")]; break;
+    case "contracts": keys = [pick("payer", "payor")]; break;
+    case "ccr": keys = [pick("cdmdepartment", "department", "costcenter")]; break;
+    default: keys = [];
   }
   return keys.filter((k): k is string => !!k);
 }

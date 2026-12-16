@@ -22,7 +22,8 @@ import { gregRefFor, GREG_RULES, reportTabFor } from "@/lib/greg-model";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
 import { loadReferenceFromDb, resetReferenceCache } from "@/lib/cms-reference";
 import { loadRelevantPtp } from "@/lib/ncci";
-import { loadCdm, loadRu, loadFormulary, loadClaims, loadItemMaster, loadGl, loadPeers, fakeDb } from "./golden-load";
+import { loadCdm, loadRu, loadFormulary, loadClaims, loadItemMaster, loadGl, loadPeers, loadInput, fakeDb } from "./golden-load";
+import { encounterLogMapper, pbdSitesMapper, contractTermsMapper, costReportCcrMapper } from "@/lib/converge-inputs-parser";
 
 const DIR = process.env.GOLDEN_DIR || "/sessions/hopeful-wonderful-mayer/mnt/Converge/greg-meditech-test";
 const KEY = path.join(DIR, "Converge_test_sample_-_Brazzel_expected_results.xlsx");
@@ -104,12 +105,17 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
 
   // ── Inputs (same loaders as the golden harness) ──
   // The level files (08 ED/OR/endoscopy, 08b clinic) are facility claims in the same layout: loaded as more claims.
-  const claimsExtract = [...loadClaims("04_claims_extract.csv"), ...loadClaims("08_claims_levels.csv"), ...loadClaims("08b_claims_levels_clinic.csv")];
+  const SALT = "greg-meditech-test";   // the engagement id in the app
+  const claimsExtract = [...loadClaims("04_claims_extract.csv", SALT), ...loadClaims("08_claims_levels.csv", SALT), ...loadClaims("08b_claims_levels_clinic.csv", SALT)];
   const ptpMap = await loadRelevantPtp(fakeDb({ ncci_ptp: [] }), new Set(claimsExtract.map((c: any) => String(c.hcpcs || ""))));
   const inputs: any = {
     items: await loadCdm("01_charge_master.csv"), usageByCode: loadRu("02_revenue_usage.csv"), formularyByCode: loadFormulary("03_formulary.csv"),
     claimLines: [], claimsExtract, itemMaster: loadItemMaster("05_item_master.csv"), peerRows: loadPeers(), ptpMap,
+    proClaims: loadClaims("04b_claims_professional.csv", SALT), ipClaims: loadClaims("04c_claims_inpatient_bh.csv", SALT),
+    encounters: loadInput("09_encounter_charge_log.csv", (h) => encounterLogMapper(h, { salt: SALT })), pbdSites: loadInput("10_pbd_site_inventory.csv", pbdSitesMapper),
+    contracts: loadInput("11_payer_contract_terms.csv", contractTermsMapper), ccr: loadInput("12_cost_report_ccr.csv", costReportCcrMapper),
   };
+  console.log(`inputs: pro ${inputs.proClaims.length}, ip ${inputs.ipClaims.length}, encounters ${inputs.encounters.length}, sites ${inputs.pbdSites.length}, contracts ${inputs.contracts.length}, ccr ${inputs.ccr.length}; facility claims with a patient key ${claimsExtract.filter((c: any) => c.patient_key).length}`);
   const t0 = Date.now();
   const res = runEngine(inputs, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, gpci: TEST_GPCI as any, glDepartments: loadGl("06_gl_departments.csv") });
   const findings: EngineFinding[] = res.findings;
@@ -129,7 +135,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     console.log(Object.entries(m).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k}:${v}`).join("  "));
   }
   if (process.env.DUMP) {
-    for (const f of findings.filter((f) => new RegExp(process.env.DUMP!).test(f.rule_id)).slice(0, 12))
+    for (const f of findings.filter((f) => new RegExp(process.env.DUMP!).test(f.rule_id)).slice(0, Number(process.env.DUMPN || 12)))
       console.log(f.rule_id, "|", f.charge_code, "|", f.result.charge_item_id, "|", (f.result.title || "").slice(0, 90), "|", f.report_tab);
   }
   // ── Index what Converge flagged ──

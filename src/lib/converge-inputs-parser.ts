@@ -5,7 +5,7 @@ import { detectLayout, parseTextTable } from "./text-table";
 // + Node). Columns are matched loosely by header keyword so they tolerate what-
 // ever the client's export calls them; tighten the hints when the spec firms up.
 
-import { classifyHeaders, makeScrubber, type PhiReport } from "./phi-guard";
+import { classifyHeaders, makeScrubber, patientKeyIndex, hashPatientKey, type PhiReport } from "./phi-guard";
 
 const numOrNull = (v: any): number | null => {
   if (v == null || v === "") return null;
@@ -71,15 +71,41 @@ export interface ClaimsExtractRow {
   billed_amount: number | null; allowed_amount: number | null; paid_amount: number | null;
   contractual_adj: number | null; patient_resp: number | null;
   denial_code: string | null; rarc_code: string | null; cas_group: string | null; payer: string | null;
+  /** Salted one-way hash of the patient identifier (phi-guard hashPatientKey); null when no salt or no column. */
+  patient_key?: string | null;
+  // Inpatient / behavioral health claims (04c): stay dates, bill type and date, DRG, secondary diagnoses, discharge status.
+  admit_date?: string | null; discharge_date?: string | null; bill_type?: string | null; bill_date?: string | null;
+  drg?: string | null; secondary_dx?: string | null; discharge_status?: string | null;
+  // Professional claims (04b): rendering provider (surrogate NPI), specialty, charge entry date.
+  rendering_npi?: string | null; specialty?: string | null; charge_entry_date?: string | null;
+  /** Clinic department on a clinic level file (X2 by department). */
+  clinic_department?: string | null;
 }
+export interface ClaimsMapperOpts { /** Salt for the patient key (the engagement id). Without it no patient key is kept. */ salt?: string }
 /** Row mapper for a claims extract with these headers (PHI columns never mapped, reference values scrubbed). */
-export function claimsExtractMapper(headerCells: string[]): CellMapper<ClaimsExtractRow> {
+export function claimsExtractMapper(headerCells: string[], opts: ClaimsMapperOpts = {}): CellMapper<ClaimsExtractRow> {
   // PHI guardrail: identifier columns are excluded from mapping before any field
   // is read, so e.g. a "Date of Birth" column can never be picked up as the
   // service date, and the user is told which columns were left out.
   const { phi: removedColumns, phiIndexes } = classifyHeaders(headerCells);
   const scrubber = makeScrubber("REF");
   const idx = headerIndexer(headerCells.map(csvQuote).join(","), phiIndexes);
+  // The patient identifier is hashed in the browser, never stored as is.
+  const pkIdx = opts.salt ? patientKeyIndex(headerCells) : -1;
+  const hashedColumns = pkIdx >= 0 ? [String(headerCells[pkIdx]).trim()] : [];
+  const ix2 = {
+    admit: idx("admitdate", "admissiondate", "admitdt", "admit"),
+    discharge: idx("dischargedate", "dischargedt", "dischdate"),
+    billType: idx("billtype", "typeofbill", "tob"),
+    billDate: idx("billdate", "billeddate", "claimdate", "submitdate", "submissiondate"),
+    drg: idx("msdrg", "drg"),
+    secDx: idx("secondarydiagnos", "secondarydx", "otherdiagnos", "otherdx", "additionaldiagnos"),
+    status: idx("dischargestatus", "patientstatus", "dischargedisposition", "disposition"),
+    npi: idx("renderingnpi", "renderingprovider", "providernpi", "npi", "provider"),
+    specialty: idx("specialty", "providerspecialty", "taxonomy"),
+    entry: idx("chargeentrydate", "entrydate", "postdate", "posteddate"),
+    clinic: idx("clinicdepartment", "clinic", "department", "dept"),
+  };
   const ix = {
     claim: idx("claimid", "claimnumber", "claimcontrol", "claim", "clm", "patientcontrol", "referencenumber", "refnumber"),
     line: idx("linecontrol", "linenumber", "lineid", "linenum", "svcline"),
@@ -114,16 +140,23 @@ export function claimsExtractMapper(headerCells: string[]): CellMapper<ClaimsExt
         billed_amount: n(ix.billed), allowed_amount: n(ix.allowed), paid_amount: n(ix.paid),
         contractual_adj: n(ix.contractual), patient_resp: n(ix.patresp),
         denial_code: g(ix.carc), rarc_code: g(ix.rarc), cas_group: g(ix.group), payer: g(ix.payer),
+        ...(pkIdx >= 0 ? { patient_key: hashPatientKey(opts.salt!, c[pkIdx]) } : {}),
+        ...(ix2.admit >= 0 ? { admit_date: g(ix2.admit) } : {}), ...(ix2.discharge >= 0 ? { discharge_date: g(ix2.discharge) } : {}),
+        ...(ix2.billType >= 0 ? { bill_type: g(ix2.billType) } : {}), ...(ix2.billDate >= 0 ? { bill_date: g(ix2.billDate) } : {}),
+        ...(ix2.drg >= 0 ? { drg: g(ix2.drg) } : {}), ...(ix2.secDx >= 0 ? { secondary_dx: g(ix2.secDx) } : {}),
+        ...(ix2.status >= 0 ? { discharge_status: g(ix2.status) } : {}),
+        ...(ix2.npi >= 0 ? { rendering_npi: g(ix2.npi) } : {}), ...(ix2.specialty >= 0 ? { specialty: g(ix2.specialty) } : {}),
+        ...(ix2.entry >= 0 ? { charge_entry_date: g(ix2.entry) } : {}), ...(ix2.clinic >= 0 ? { clinic_department: g(ix2.clinic) } : {}),
       };
     },
-    keep: (r) => !!(r.claim_id || r.hcpcs),
-    phi: () => ({ removedColumns, transformedValues: scrubber.count }),
+    keep: (r) => !!(r.claim_id || r.hcpcs || r.rev_code),
+    phi: () => ({ removedColumns: removedColumns.filter((h) => !hashedColumns.includes(h)), transformedValues: scrubber.count, hashedColumns }),
   };
 }
-export function parseClaimsExtract(text: string): { rows: ClaimsExtractRow[]; meta: ParseMeta } {
+export function parseClaimsExtract(text: string, opts: ClaimsMapperOpts = {}): { rows: ClaimsExtractRow[]; meta: ParseMeta } {
   const t = csvTable(text);
   if (!t.rows.length) return { rows: [], meta: { rows: 0, format: "csv", note: "empty" } };
-  const m = claimsExtractMapper(t.headers);
+  const m = claimsExtractMapper(t.headers, opts);
   const all = t.rows.map(m.map);
   const rows = all.filter(m.keep);
   return { rows, meta: { rows: rows.length, format: "csv", phi: m.phi!(), skipped: all.length - rows.length } };
@@ -201,4 +234,102 @@ export function parseGlDepartments(text: string): { rows: GlDeptRow[]; meta: Par
   const all = t.rows.map(m.map);
   const rows = all.filter(m.keep);
   return { rows, meta: { rows: rows.length, format: "csv", skipped: all.length - rows.length } };
+}
+
+// ── Encounter / charge log (09): services documented vs charges posted (#27, BL-1, BL-2, PF-4) ──
+export interface EncounterRow {
+  encounter_id: string | null; patient_key: string | null; record_type: string | null; encounter_date: string | null;
+  service_line: string | null; provider_npi: string | null; service_documented: boolean | null; charge_posted: boolean | null;
+  charge_code: string | null; charge_entry_date: string | null; bill_drop_date: string | null; claim_id: string | null; doc_source: string | null;
+}
+export function encounterLogMapper(headerCells: string[], opts: ClaimsMapperOpts = {}): CellMapper<EncounterRow> {
+  const { phi, phiIndexes } = classifyHeaders(headerCells);
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","), phiIndexes);
+  const pkIdx = opts.salt ? patientKeyIndex(headerCells) : -1;
+  const ix = {
+    enc: idx("encounterid", "encounternumber", "encounter", "visitid", "visit"),
+    type: idx("recordtype", "type", "billingtype"),
+    date: idx("encounterdate", "servicedate", "dateofservice", "dos"),
+    line: idx("serviceline", "department", "dept"),
+    npi: idx("providernpi", "renderingnpi", "npi", "provider"),
+    doc: idx("servicedocumented", "documented"),
+    posted: idx("chargeposted", "posted"),
+    code: idx("chargecodecpt", "chargecode", "cpt", "hcpcs", "code"),
+    entry: idx("chargeentrydate", "entrydate", "postdate"),
+    drop: idx("billdropdate", "billdate", "dropdate", "claimdate"),
+    claim: idx("claimnumber", "claimid", "claim"),
+    src: idx("documentationsource", "source"),
+  };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      return {
+        encounter_id: g(ix.enc), patient_key: pkIdx >= 0 ? hashPatientKey(opts.salt!, c[pkIdx]) : null, record_type: g(ix.type), encounter_date: g(ix.date),
+        service_line: g(ix.line), provider_npi: g(ix.npi), service_documented: ix.doc >= 0 ? boolOf(c[ix.doc]) : null, charge_posted: ix.posted >= 0 ? boolOf(c[ix.posted]) : null,
+        charge_code: g(ix.code), charge_entry_date: g(ix.entry), bill_drop_date: g(ix.drop), claim_id: g(ix.claim), doc_source: g(ix.src),
+      };
+    },
+    keep: (r) => !!(r.encounter_id || r.encounter_date),
+    phi: () => ({ removedColumns: phi.filter((_, i) => i !== pkIdx), transformedValues: 0, hashedColumns: pkIdx >= 0 ? [String(headerCells[pkIdx]).trim()] : [] }),
+  };
+}
+
+// ── Provider-based site inventory (10): off-campus departments (#41, #44) ──
+export interface PbdSiteRow { site_id: string | null; site_name: string | null; location_type: string | null; pbd_status: string | null; scope: string | null }
+export function pbdSitesMapper(headerCells: string[]): CellMapper<PbdSiteRow> {
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","));
+  const ix = { id: idx("siteid", "site#", "siteno", "id"), name: idx("sitename", "name", "location"), loc: idx("locationtype", "campus", "oncampus", "offcampus"), status: idx("pbdstatus", "status", "excepted"), scope: idx("chargecodes", "departmentsbilled", "billedfrom", "departments", "scope") };
+  return {
+    map(c) { const g = (j: number) => (j >= 0 ? clean(c[j]) : null); return { site_id: g(ix.id), site_name: g(ix.name === ix.loc ? -1 : ix.name), location_type: g(ix.loc), pbd_status: g(ix.status), scope: g(ix.scope) }; },
+    keep: (r) => !!(r.site_id || r.site_name),
+  };
+}
+
+// ── Payer contract terms (11): percent-of-charge terms (CR-1) ──
+export interface ContractRow {
+  payer: string | null; product: string | null; effective_date: string | null; term_date: string | null; applies_to: string | null;
+  methodology: string | null; rate: number | null; lesser_of: boolean | null; stop_loss: number | null; carve_outs: string | null; notes: string | null;
+}
+export function contractTermsMapper(headerCells: string[]): CellMapper<ContractRow> {
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","));
+  const ix = {
+    payer: idx("payer", "payor", "plan"), product: idx("product", "network"), eff: idx("effectivedate", "contracteffective", "effective"), term: idx("termdate", "contractterm", "enddate", "expiration"),
+    applies: idx("appliesto", "setting", "scope"), method: idx("methodology", "method", "reimbursementtype", "basis"), rate: idx("rate", "percent", "pct"),
+    lesser: idx("lesserof", "lesser"), stop: idx("stoploss", "outlier"), carve: idx("carveout", "carve"), notes: idx("notes", "comment"),
+  };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      let rate = numOrNull(ix.rate >= 0 ? String(c[ix.rate] ?? "").replace("%", "") : null);
+      if (rate != null && rate > 1 && /percent|%|charge/i.test(String(g(ix.method) || ""))) rate = rate / 100;
+      return {
+        payer: g(ix.payer), product: g(ix.product), effective_date: g(ix.eff), term_date: g(ix.term), applies_to: g(ix.applies), methodology: g(ix.method), rate,
+        lesser_of: ix.lesser >= 0 ? boolOf(c[ix.lesser]) : null, stop_loss: numOrNull(ix.stop >= 0 ? c[ix.stop] : null), carve_outs: g(ix.carve), notes: g(ix.notes),
+      };
+    },
+    keep: (r) => !!r.payer,
+  };
+}
+
+// ── Cost report cost-to-charge ratios (12): department ratios (CR-2) ──
+export interface CcrRow { cost_center: string | null; report_line: string | null; cdm_department: string | null; total_charges: number | null; total_cost: number | null; ccr: number | null; source: string | null }
+export function costReportCcrMapper(headerCells: string[]): CellMapper<CcrRow> {
+  const idx = headerIndexer(headerCells.map(csvQuote).join(","));
+  const ix = { cc: idx("costcenter", "cc"), line: idx("costreportline", "reportline", "line"), dept: idx("cdmdepartment", "department", "dept"), charges: idx("totalcharges", "charges"), cost: idx("totalcost", "cost"), ccr: idx("costtocharge", "ccr", "ratio"), src: idx("source") };
+  return {
+    map(c) {
+      const g = (j: number) => (j >= 0 ? clean(c[j]) : null);
+      const charges = numOrNull(ix.charges >= 0 ? c[ix.charges] : null), cost = numOrNull(ix.cost >= 0 && ix.cost !== ix.ccr ? c[ix.cost] : null);
+      const ccr = numOrNull(ix.ccr >= 0 ? c[ix.ccr] : null) ?? (charges && cost != null ? cost / charges : null);
+      return { cost_center: g(ix.cc), report_line: g(ix.line), cdm_department: g(ix.dept), total_charges: charges, total_cost: cost, ccr, source: g(ix.src) };
+    },
+    keep: (r) => !!(r.cdm_department || r.cost_center),
+  };
+}
+
+/** Parse any of the supplemental inputs with its mapper (tests and the harness). */
+export function parseWith<R>(text: string, mapper: (h: string[]) => CellMapper<R>): R[] {
+  const t = csvTable(text);
+  const m = mapper(t.headers);
+  return t.rows.map(m.map).filter(m.keep);
 }

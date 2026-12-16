@@ -5,7 +5,7 @@ import * as path from "path";
 import Papa from "papaparse";
 import { autoMapCdm, mapCdmRow, mapRuRow, mapFormularyRow } from "@/lib/import-mappers";
 import { readWorkbook, sheetToObjects } from "@/lib/sheet";
-import { parseClaimsExtract, parseItemMaster, parseGlDepartments } from "@/lib/converge-inputs-parser";
+import { parseClaimsExtract, parseItemMaster, parseGlDepartments, parseWith } from "@/lib/converge-inputs-parser";
 import { parseMrf } from "@/lib/mrf-parser";
 import { makeScrubber } from "@/lib/phi-guard";
 import { loadRelevantPtp, type PtpMap } from "@/lib/ncci";
@@ -67,8 +67,9 @@ export function loadFormulary(file = "03_formulary.csv"): Map<string, any> {
   return m;
 }
 /** Claims extract: browser parser, then the route's server-side mapping. */
-export function loadClaims(file = "04_claims_extract.csv"): any[] {
-  const { rows } = parseClaimsExtract(read(file));
+export function loadClaims(file = "04_claims_extract.csv", salt?: string): any[] {
+  if (!fs.existsSync(path.join(GOLDEN, file))) return [];
+  const { rows } = parseClaimsExtract(read(file), { salt });
   const str = (v: any) => { const s = String(v ?? "").trim(); return s === "" ? null : s; };
   const num = (v: any) => { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(/[$,]/g, "")); return isNaN(n) ? null : n; };
   const scrubber = makeScrubber("REF");
@@ -79,6 +80,9 @@ export function loadClaims(file = "04_claims_extract.csv"): any[] {
     billed_amount: num(r.billed_amount), allowed_amount: num(r.allowed_amount), paid_amount: num(r.paid_amount),
     contractual_adj: num(r.contractual_adj), patient_resp: num(r.patient_resp),
     denial_code: str(r.denial_code), rarc_code: str(r.rarc_code), cas_group: str(r.cas_group), payer: str(r.payer),
+    patient_key: r.patient_key ?? null, admit_date: r.admit_date ?? null, discharge_date: r.discharge_date ?? null, bill_type: r.bill_type ?? null,
+    bill_date: r.bill_date ?? null, drg: r.drg ?? null, secondary_dx: r.secondary_dx ?? null, discharge_status: r.discharge_status ?? null,
+    rendering_npi: r.rendering_npi ?? null, specialty: r.specialty ?? null, charge_entry_date: r.charge_entry_date ?? null, clinic_department: r.clinic_department ?? null,
   })).filter((r: any) => r.hcpcs || r.claim_id);
 }
 export function loadItemMaster(file = "05_item_master.csv"): any[] {
@@ -129,4 +133,10 @@ export async function loadInputs(o: { cdm?: string | null; claims?: string; with
     peerRows: o.cdm === null || !withOpt ? [] : loadPeers(),
     ptpMap,
   };
+}
+
+/** Build guide inputs (09 to 12) through the app's mappers. */
+export function loadInput(file: string, mapper: (h: string[]) => any): any[] {
+  if (!fs.existsSync(path.join(GOLDEN, file))) return [];
+  return parseWith(read(file), mapper);
 }

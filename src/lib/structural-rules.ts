@@ -598,7 +598,10 @@ export function runRules(items: any[]): RuleResult[] {
         // Inside one department the lines are true duplicates: every copy is flagged (each is a line to fix).
         const dept = String(item.department ?? "").trim().toLowerCase();
         const multOf = (g: any) => Number(g.units_billed) || 1;   // a different billing multiplier is a different package, not a copy
-        const sameDept = samePrice.filter((g) => String(g.department ?? "").trim().toLowerCase() === dept && multOf(g) === multOf(item));
+        // Same department, same description and same multiplier: the same service built twice (device lines that
+        // share a C-code and price but describe different products are not copies).
+        const descOf = (g: any) => String(g.charge_description ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+        const sameDept = samePrice.filter((g) => String(g.department ?? "").trim().toLowerCase() === dept && multOf(g) === multOf(item) && descOf(g) === descOf(item));
         if (dept && sameDept.length > 1) {
           results.push({
             rule_id: "1.11", charge_item_id: item.id,

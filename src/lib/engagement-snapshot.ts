@@ -24,7 +24,8 @@ export type SnapshotKind = "run" | "workbook_sent" | "completed";
 export const SNAPSHOT_KINDS: SnapshotKind[] = ["run", "workbook_sent", "completed"];
 
 /** Input tables a run reads, in the order the scan loads them. */
-export const INPUT_TABLES = ["charge_items", "charge_usage", "charge_formulary", "claim_lines", "claims_extract", "item_master", "peer_prices"] as const;
+export const INPUT_TABLES = ["charge_items", "charge_usage", "charge_formulary", "claim_lines", "claims_extract", "item_master", "peer_prices",
+  "claims_professional", "claims_inpatient", "encounter_log", "pbd_sites", "payer_contracts", "cost_report_ccr"] as const;
 export type InputTable = (typeof INPUT_TABLES)[number];
 
 export interface RefVintage {

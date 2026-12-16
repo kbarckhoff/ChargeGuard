@@ -22,9 +22,15 @@ const UNLOCKS: Record<string, string> = {
   item_master: "Device and supply setup",
   gl: "Nomenclature and GL map (#43). Routing to departments uses rule families, not GL.",
   chart: "Remediation evidence for flagged items",
+  claims_pro: "Professional fee rules: pricing vs paid, E/M mix, modifiers, missed and paired charges",
+  claims_ip: "Room and board units, 3-day window, DRG severity, bill lag, behavioral health",
+  encounters: "Late and lost charges, charge posting lag, service-to-bill lag",
+  pbd_sites: "Off-campus PO/PN/ER location modifiers",
+  contracts: "Contract underpayment on percent-of-charge payers",
+  ccr: "Department cost-to-charge outliers",
 };
 const EXPORTABLE = new Set(["cdm", "ru", "formulary"]); // /api/export-import types
-const ORDER = ["cdm", "ru", "claims_extract", "formulary", "item_master", "gl"];
+const ORDER = ["cdm", "ru", "claims_extract", "formulary", "item_master", "gl", "claims_ip", "claims_pro", "encounters", "pbd_sites", "contracts", "ccr"];
 
 export function countFor(counts: FileCounts, key: string): number {
   return (counts as any)[key] || 0;
@@ -47,6 +53,12 @@ function Importer({ f, auditId, loaded }: { f: IntakeFile; auditId: string; load
     case "claims_extract": return <ConvergeInputImport auditId={auditId} kind="claims-extract" label={label} />;
     case "item_master": return <ConvergeInputImport auditId={auditId} kind="item-master" label={label} />;
     case "gl": return <ConvergeInputImport auditId={auditId} kind="gl" label={label} />;
+    case "claims_pro": return <ConvergeInputImport auditId={auditId} kind="claims-pro" label={label} />;
+    case "claims_ip": return <ConvergeInputImport auditId={auditId} kind="claims-ip" label={label} />;
+    case "encounters": return <ConvergeInputImport auditId={auditId} kind="encounters" label={label} />;
+    case "pbd_sites": return <ConvergeInputImport auditId={auditId} kind="pbd-sites" label={label} />;
+    case "contracts": return <ConvergeInputImport auditId={auditId} kind="contracts" label={label} />;
+    case "ccr": return <ConvergeInputImport auditId={auditId} kind="ccr" label={label} />;
     default: return null;
   }
 }

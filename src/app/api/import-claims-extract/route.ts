@@ -9,6 +9,7 @@ import { makeScrubber } from "@/lib/phi-guard";
 export const maxDuration = 60;
 const num = (v: any) => { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(/[$,]/g, "")); return isNaN(n) ? null : n; };
 const str = (v: any) => { const s = String(v ?? "").trim(); return s === "" ? null : s; };
+const patientKey = (v: any) => (/^PK[0-9a-f]{16}$/.test(String(v ?? "")) ? String(v) : null);
 
 export async function POST(request: Request) {
   try {
@@ -34,6 +35,9 @@ export async function POST(request: Request) {
       billed_amount: num(r.billed_amount), allowed_amount: num(r.allowed_amount), paid_amount: num(r.paid_amount),
       contractual_adj: num(r.contractual_adj), patient_resp: num(r.patient_resp),
       denial_code: str(r.denial_code), rarc_code: str(r.rarc_code), cas_group: str(r.cas_group), payer: str(r.payer),
+      // Only a browser-made hash is accepted as the patient key (phi-guard hashPatientKey), never a raw identifier.
+      ...(patientKey(r.patient_key) ? { patient_key: patientKey(r.patient_key) } : {}),
+      ...(str(r.clinic_department) ? { clinic_department: str(r.clinic_department) } : {}),
     })).filter((r: any) => r.hcpcs || r.claim_id);
 
     if (records.length === 0) return NextResponse.json({ error: "No usable claim rows (need a HCPCS or claim id)" }, { status: 400 });

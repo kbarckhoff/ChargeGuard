@@ -210,6 +210,7 @@ export function fullServiceProfile(answer: unknown): boolean {
 export function factKeep(ruleId: string, facts: SetupFacts | null | undefined): boolean {
   const f = facts || {};
   if (ruleId.startsWith("B340.")) return is340B(f) === true;
+  if (ruleId === "PBD.no_modifier") return true;   // from the site inventory itself: the file lists the off-campus sites
   if (ruleId.startsWith("PBD.")) return hasOffCampusPbd(f.q19);
   if (ruleId.startsWith("QW.")) return !isAnswered(f.q8) || qwApplies(f.q8);
   if (ruleId.startsWith("JWZ.")) return !isAnswered(f.q5) || singleDoseApplies(f.q5);

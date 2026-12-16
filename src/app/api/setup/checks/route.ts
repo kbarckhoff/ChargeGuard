@@ -118,6 +118,8 @@ export async function GET(request: Request) {
 
     const count = async (t: string) => (await db.from(t).select("id", { count: "exact", head: true }).eq("audit_id", auditId)).count || 0;
     const [formRows, imRows, glRows] = await Promise.all([count("charge_formulary"), count("item_master"), count("gl_departments")]);
+    // Build guide inputs (supabase-greg-inputs-migration.sql); a missing table counts as 0.
+    const [proRows, ipRows, encRows, siteRows, conRows, ccrRows] = await Promise.all(["claims_professional", "claims_inpatient", "encounter_log", "pbd_sites", "payer_contracts", "cost_report_ccr"].map((t) => count(t).catch(() => 0)));
 
     // ── Import controls (import_batches): the committed batch behind each loaded file ──
     let controlsOn = true;
@@ -213,7 +215,7 @@ export async function GET(request: Request) {
     return NextResponse.json({
       checks,
       notes,
-      counts: { cdm: cdmRows, ru: ruRows, claims_extract: clRows, formulary: formRows, item_master: imRows, gl: glRows },
+      counts: { cdm: cdmRows, ru: ruRows, claims_extract: clRows, formulary: formRows, item_master: imRows, gl: glRows, claims_pro: proRows, claims_ip: ipRows, encounters: encRows, pbd_sites: siteRows, contracts: conRows, ccr: ccrRows },
       sample: sample.map((r) => ({ code: r.procedure_number, desc: r.charge_description, hcpcs: r.hcpcs_cpt_code, rev: r.revenue_code, price: r.gross_charge, dept: r.department })),
     });
   } catch (e: any) {
