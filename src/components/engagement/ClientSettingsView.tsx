@@ -8,6 +8,10 @@ import { BTN_P, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { Toast, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, REALIZATION_LABELS, REALIZATION_NOTE, DEFAULT_REALIZATION_RATES, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
 import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
+import { DEFAULT_THRESHOLDS, THRESHOLD_LABELS, type RuleThresholds } from "@/lib/rule-thresholds";
+
+/** Shown value for a threshold: shares as percents, everything else as entered. */
+const shownTh = (unit: string, v: number | null) => (v == null ? "" : unit === "share" ? String(Math.round(v * 1000) / 10) : String(v));
 
 const CONF_NOTE: Record<string, string> = {
   High: "The file data alone proves it",
@@ -18,12 +22,17 @@ const CELL = "w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] 
 
 export function ClientSettingsView(p: {
   clientName: string; canEdit: boolean; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>; logo?: string | null;
+  thresholds?: RuleThresholds;
 }) {
   const router = useRouter();
   const [routing, setRouting] = useState<Record<string, string>>(() => Object.fromEntries(ROUTING_FAMILIES.map((f) => [f.key, p.routing[f.key] || f.dept])));
   const [rates, setRates] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(p.rates).map(([k, v]) => [k, String(Math.round(v * 1000) / 10)])));
   const [weights, setWeights] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(p.weights).map(([k, v]) => [k, String(v)])));
   const [logo, setLogo] = useState<string | null>(p.logo || null);
+  const th0 = p.thresholds || DEFAULT_THRESHOLDS;
+  const [th, setTh] = useState<Record<string, string>>(() => Object.fromEntries(THRESHOLD_LABELS.map((t) => [t.key, shownTh(t.unit, th0[t.key] as number)])));
+  const [kx, setKx] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(th0.kxThresholdByYear).map(([y, n]) => [y, String(n)])));
+  const [aspBand, setAspBand] = useState<string>(th0.aspUpperBand == null ? "" : String(th0.aspUpperBand));
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -44,8 +53,17 @@ export function ClientSettingsView(p: {
       if (!Number.isFinite(n) || n < 0 || n > 1) { setErr("Confidence weights must be between 0 and 1."); return; }
       w[k] = n;
     }
+    const t: Record<string, any> = {};
+    for (const d of THRESHOLD_LABELS) {
+      const n = Number(String(th[d.key] ?? "").replace("%", ""));
+      if (!Number.isFinite(n) || n < 0) { setErr(`${d.label}: enter a number of 0 or more.`); return; }
+      t[d.key] = d.unit === "share" ? n / 100 : n;
+    }
+    t.kxThresholdByYear = {};
+    for (const [y, v] of Object.entries(kx)) { const n = Number(v); if (!(n > 0)) { setErr(`KX threshold for ${y}: enter an amount.`); return; } t.kxThresholdByYear[y] = n; }
+    if (aspBand.trim()) { const n = Number(aspBand); if (!(n > 0)) { setErr("Drug price upper band: enter a multiple, or leave it blank for none."); return; } t.aspUpperBand = n; } else t.aspUpperBand = null;
     setBusy(true);
-    const res = await postJson("/api/client-settings", { routing, realization_rates: r, confidence_weights: w });
+    const res = await postJson("/api/client-settings", { routing, realization_rates: r, confidence_weights: w, rule_thresholds: t });
     setBusy(false);
     if (!res.ok) { setErr(res.error || "Not saved"); return; }
     setToast("Settings saved"); setTimeout(() => setToast(null), 4000);
@@ -68,7 +86,7 @@ export function ClientSettingsView(p: {
       <div className="px-6 pb-8 flex flex-col gap-4 max-w-[980px]">
         {ro && <Callout icon="lock">{SETTINGS_READ_ONLY_NOTE}</Callout>}
         {err && <Callout tone="err">{err}</Callout>}
-        <Callout>Routing and realization rates apply the next time the analysis runs. Confidence weights change the action list ranking right away.</Callout>
+        <Callout>Routing, realization rates and rule thresholds apply the next time the analysis runs. Confidence weights change the action list ranking right away.</Callout>
         <Card title="Logo" cap="Saves right away. Used on the Summary page and the Excel files.">
           <div className="px-4 py-3"><LogoPicker value={logo} onChange={saveLogo} disabled={ro} /></div>
         </Card>
@@ -112,6 +130,37 @@ export function ClientSettingsView(p: {
             <div className="px-4 py-2.5 text-[12px] text-[#64748b]">Weights used to rank the action list on Summary.</div>
           </Card>
         </div>
+        <Card title="Rule thresholds" cap="The limits the rules use. Each starts at the build guide default; change one only when this client's policy or data calls for it. Applies on the next run.">
+          <table className="w-full">
+            <thead><tr><th className={`${TH} w-[90px]`}>Rule</th><th className={TH}>Setting</th><th className={`${TH} w-[150px]`}>Value</th></tr></thead>
+            <tbody>
+              {THRESHOLD_LABELS.map((d) => {
+                const def = shownTh(d.unit, DEFAULT_THRESHOLDS[d.key] as number);
+                const changed = String(th[d.key] ?? "") !== def;
+                return (
+                  <tr key={d.key}>
+                    <td className={`${TD} text-[12px] text-[#64748b] whitespace-nowrap`}>{d.rule}</td>
+                    <td className={TD}>{d.label}{changed && <div className="text-[11px] text-[#b45309] mt-0.5">Changed from the default ({def}{d.unit === "share" ? "%" : d.unit === "number" ? "" : ` ${d.unit}`})</div>}</td>
+                    <td className={TD}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} value={th[d.key] ?? ""} onChange={(e) => setTh((s) => ({ ...s, [d.key]: e.target.value }))} /><span className="text-[#64748b] text-[12px] w-[44px]">{d.unit === "share" ? "%" : d.unit === "number" ? "" : d.unit}</span></div></td>
+                  </tr>
+                );
+              })}
+              <tr>
+                <td className={`${TD} text-[12px] text-[#64748b]`}>HY-12</td>
+                <td className={TD}>Drug price upper review band (multiple of the ASP payment limit)<div className="text-[11px] text-[#64748b] mt-0.5">Blank = no upper band (the default)</div></td>
+                <td className={TD}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} placeholder="none" value={aspBand} onChange={(e) => setAspBand(e.target.value)} /><span className="text-[#64748b] text-[12px] w-[44px]">x</span></div></td>
+              </tr>
+              {Object.keys(kx).sort().map((y) => (
+                <tr key={y}>
+                  <td className={`${TD} text-[12px] text-[#64748b]`}>TP-2</td>
+                  <td className={TD}>Therapy KX threshold, {y}{Number(kx[y]) !== DEFAULT_THRESHOLDS.kxThresholdByYear[y] && DEFAULT_THRESHOLDS.kxThresholdByYear[y] ? <div className="text-[11px] text-[#b45309] mt-0.5">Changed from the default (${DEFAULT_THRESHOLDS.kxThresholdByYear[y].toLocaleString("en-US")})</div> : null}</td>
+                  <td className={TD}><div className="flex items-center gap-1"><span className="text-[#64748b]">$</span><input disabled={ro} className={CELL} value={kx[y]} onChange={(e) => setKx((s) => ({ ...s, [y]: e.target.value }))} /><span className="w-[44px]" /></div></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!ro && <div className="px-4 py-2.5"><button className="text-[12px] text-[#197ff9] hover:underline" onClick={() => { const y = String(Math.max(...Object.keys(kx).map(Number), new Date().getFullYear()) + 1); setKx((s) => ({ ...s, [y]: "" })); }}>Add a KX year</button></div>}
+        </Card>
       </div>
       <Toast msg={toast} onClose={() => setToast(null)} />
     </div>

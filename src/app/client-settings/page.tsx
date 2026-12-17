@@ -1,3 +1,4 @@
+import { thresholdsFrom } from "@/lib/rule-thresholds";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveActiveOrg } from "@/lib/active-org";
@@ -32,6 +33,7 @@ export default async function ClientSettingsPage() {
       rates={realizationRatesFrom(s.realization_rates)}
       logo={typeof s.logo === "string" ? s.logo : null}
       weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(s.confidence_weights) || {}) }}
+      thresholds={thresholdsFrom(s.rule_thresholds)}
     />
   );
 }

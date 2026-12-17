@@ -628,3 +628,90 @@ export function runDrugTestPricing(items: any[]): RuleResult[] {
   }
   return out;
 }
+
+// ═══ Line-level level checks (X3, X4) ════════════════════════
+const COLON_DX = new Set(["45378"]);
+const isColonTx = (h: string) => /^453(79|8\d|9[0-8])$/.test(h);
+
+/**
+ * X3: one CPT built on several surgery level lines (OR level 2, level 3 ...) at different prices, with the
+ * claims billing more than one of them: the level is not set by a documented rule. Every such line is flagged.
+ * X4: colonoscopy therapeutic-to-diagnostic ratio far below the national ratio, on the diagnostic line.
+ */
+export function runLevelLineRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] {
+  const th = opts.thresholds || DEFAULT_THRESHOLDS;
+  const items = (inp.items || []).filter(isActive);
+  const claims = inp.claimsExtract || [];
+  const out: RuleResult[] = [];
+  if (!claims.length) return out;
+  const billedPrices = new Map<string, Set<string>>();
+  for (const c of claims) { const h = up(c.hcpcs); if (!h) continue; const p = (num(c.billed_amount) / (num(c.units) || 1)).toFixed(2); (billedPrices.get(h) || billedPrices.set(h, new Set()).get(h)!).add(p); }
+  const isSurgical = (h: string) => /^\d{5}$/.test(h) && +h >= 10004 && +h <= 69990;
+  for (const [, ls] of groupBy(items.filter((it) => /\blevel\s*\d|\blvl\s*\d|\btier\s*\d/i.test(str(it.charge_description)) && isSurgical(normalizeHcpcs(it.hcpcs_cpt_code))), (it) => `${str(it.department).toLowerCase()}|${normalizeHcpcs(it.hcpcs_cpt_code)}`)) {
+    const prices = new Set(ls.map((it) => num(it.gross_charge).toFixed(2)));
+    if (ls.length < 2 || prices.size < 2) continue;
+    const h = normalizeHcpcs(ls[0].hcpcs_cpt_code);
+    const billed = billedPrices.get(h) || new Set();
+    const used = ls.filter((it) => billed.has(num(it.gross_charge).toFixed(2)));
+    if (used.length < 2) continue;
+    for (const it of ls) out.push({
+      rule_id: "X3.cpt_two_levels", charge_item_id: it.id,
+      title: `${h} is billed at ${used.length} surgery levels - ${it.procedure_number}`,
+      description: `${h} is built on ${ls.length} level lines in ${str(it.department)} (${ls.map((x) => `${x.procedure_number} ${money(num(x.gross_charge))}`).join(", ")}) and the claims bill ${used.length} of them. One procedure billed at different levels needs a documented level rule (time, resources), or the level drifts by who enters the charge.`,
+      severity: "medium", category: "Surgery Level Mix",
+      recommendation: "Document the level criteria for this procedure (OR minutes or resource tier) and audit a sample of each level against them.",
+    } as RuleResult);
+  }
+  const dx = claims.filter((c) => COLON_DX.has(up(c.hcpcs))), tx = claims.filter((c) => isColonTx(up(c.hcpcs)));
+  const nDx = new Set(dx.map((c) => str(c.claim_id))).size, nTx = new Set(tx.map((c) => str(c.claim_id))).size;
+  if (nDx >= 20) {
+    const ratio = nTx / nDx;
+    if (ratio < th.colonTxDxNational * th.levelRatioFloor) {
+      const it = anchorIndex(items, claims).get("45378");
+      const r = { rule_id: "X4.colon_ratio", title: `Colonoscopy therapeutic-to-diagnostic ratio ${ratio.toFixed(2)} against ${th.colonTxDxNational} nationally`, description: `${nTx} therapeutic colonoscopy claims (45379 to 45398) against ${nDx} diagnostic (45378): ${ratio.toFixed(2)} therapeutic per diagnostic, against about ${th.colonTxDxNational} in national Medicare data. A low ratio can mean biopsies and polyp removals are charged as diagnostic studies. Review prompt.`, severity: "medium" as const, category: "Endoscopy Level Mix", recommendation: "Sample diagnostic colonoscopies for biopsy or polypectomy documented but not coded; check the charge entry and HIM coding of the GI lab." };
+      out.push(it ? { ...r, charge_item_id: it.id } as RuleResult : notTied(r, "From the facility claims."));
+    }
+  }
+  return out;
+}
+
+// ═══ #35 (Greg) lab panel components billed instead of the panel ═══
+const PANELS: { code: string; name: string; parts: string[] }[] = [
+  { code: "80048", name: "basic metabolic panel", parts: ["82310", "82374", "82435", "82565", "82947", "84132", "84295", "84520"] },
+  { code: "80053", name: "comprehensive metabolic panel", parts: ["82040", "82247", "82310", "82374", "82435", "82565", "82947", "84075", "84132", "84155", "84295", "84450", "84460", "84520"] },
+  { code: "80061", name: "lipid panel", parts: ["82465", "83718", "84478"] },
+  { code: "80076", name: "hepatic function panel", parts: ["82040", "82247", "82248", "84075", "84155", "84450", "84460"] },
+  { code: "80069", name: "renal function panel", parts: ["82040", "82310", "82374", "82435", "82565", "82947", "84100", "84132", "84295", "84520"] },
+];
+export function runPanelClaimRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] {
+  const th = opts.thresholds || DEFAULT_THRESHOLDS;
+  const claims = inp.claimsExtract || [];
+  if (!claims.length) return [];
+  const idx = anchorIndex(inp.items || [], claims);
+  const agg = new Map<string, { panel: typeof PANELS[number]; claims: string[]; parts: Map<string, number>; first: Map<string, number> }>();
+  for (const [cid, ls] of groupBy(claims, (c) => str(c.claim_id))) {
+    const codes = new Set(ls.map((l) => up(l.hcpcs)));
+    for (const p of PANELS) {
+      if (codes.has(p.code)) continue;
+      const have = p.parts.filter((x) => codes.has(x));
+      // The larger panel wins: a claim that carries most of a CMP is not also counted as a BMP.
+      if (have.length < Math.max(2, Math.ceil(p.parts.length * th.panelComponentShare))) continue;
+      if (PANELS.some((q) => q !== p && q.parts.length > p.parts.length && q.parts.filter((x) => codes.has(x)).length >= Math.ceil(q.parts.length * th.panelComponentShare))) continue;
+      const e = agg.get(p.code) || { panel: p, claims: [] as string[], parts: new Map<string, number>(), first: new Map<string, number>() };
+      e.claims.push(cid); for (const x of have) e.parts.set(x, (e.parts.get(x) || 0) + 1);
+      const firstPart = ls.map((l) => up(l.hcpcs)).find((h) => have.includes(h));
+      if (firstPart) e.first.set(firstPart, (e.first.get(firstPart) || 0) + 1);
+      agg.set(p.code, e);
+    }
+  }
+  const out: RuleResult[] = [];
+  for (const e of agg.values()) {
+    const top = [...e.parts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    // Reported on the component the claims list first (usually the test the panel order starts with).
+    const lead = [...e.first.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const it = [lead, ...top.map(([h]) => h)].filter(Boolean).map((h) => idx.get(normalizeHcpcs(h!))).find(Boolean);
+    const r = { rule_id: "L1.claims", title: `${e.panel.name} components billed instead of ${e.panel.code} (${claimsWord(e.claims.length)})`, description: `${claimsWord(e.claims.length)} (e.g. ${e.claims.slice(0, 6).join(", ")}) bill ${top.length} of the ${e.panel.parts.length} components of the ${e.panel.name} (${top.map(([h]) => h).join(", ")}) as separate tests and no ${e.panel.code}. When the components are performed together the panel code is reported; billing the parts unbundles it.`, severity: "medium" as const, category: "Lab Panel Rebundling", recommendation: `Map the order to ${e.panel.code} in the lab system when the panel's components are run together, and check the charge build for the individual tests.` };
+    out.push(it ? { ...r, charge_item_id: it.id } as RuleResult : notTied(r, "From the facility claims."));
+  }
+  return out;
+}

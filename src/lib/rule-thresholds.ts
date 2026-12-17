@@ -55,6 +55,11 @@ export interface RuleThresholds {
   proLevelGapPts: number;
   /** PF-1: a professional charge above this multiple of the Medicare amount is reported (below 1x always is). */
   proFeeCeiling: number;
+  /** X4: national colonoscopy therapeutic-to-diagnostic ratio, and the share of it below which a facility is flagged. */
+  colonTxDxNational: number;
+  levelRatioFloor: number;
+  /** #35: share of a panel's components billed separately (with no panel code) that is reported. */
+  panelComponentShare: number;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -86,6 +91,9 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   proLevelMinVisits: 20,
   proLevelGapPts: 0.25,
   proFeeCeiling: 10,
+  colonTxDxNational: 6.4,
+  levelRatioFloor: 0.5,
+  panelComponentShare: 0.6,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -113,6 +121,9 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "proLevelMinVisits", rule: "PF-2, PC-7", label: "Minimum office visits per provider", unit: "number" },
   { key: "proLevelGapPts", rule: "PF-2", label: "Level 5 share above peers (points)", unit: "share" },
   { key: "proFeeCeiling", rule: "PF-1", label: "Professional charge above this multiple of Medicare", unit: "number" },
+  { key: "colonTxDxNational", rule: "X4", label: "National colonoscopy therapeutic-to-diagnostic ratio", unit: "number" },
+  { key: "levelRatioFloor", rule: "X4", label: "Flag below this share of the national ratio", unit: "share" },
+  { key: "panelComponentShare", rule: "#35", label: "Share of a lab panel's components billed separately", unit: "share" },
   { key: "ntPaidFloor", rule: "NT-1", label: "New technology paid below this share of the CMS rate", unit: "share" },
 ];
 

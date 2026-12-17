@@ -107,11 +107,14 @@ export function measureClaimsLevels(claims: any[]): LevelDist[] {
     if (idxB.has(h)) { addClaim(edB.levels[idxB.get(h)!], c, isNew); continue; }
     if (h === "G0463" || idxN.has(h) || idxE.has(h)) {
       const rev = norm4(c.rev_code);
-      const dept = rev && CLINIC_REV.test(rev) ? rev : rev && ED_REVS.test(rev) ? "" : rev || "unknown";
-      if (!dept) continue;              // E/M billed under an ED revenue code is not a clinic visit
+      const revKey = rev && CLINIC_REV.test(rev) ? rev : rev && ED_REVS.test(rev) ? "" : rev || "unknown";
+      if (!revKey) continue;              // E/M billed under an ED revenue code is not a clinic visit
+      // A clinic department on the file (a clinic level file) splits the mix by clinic, not only by revenue code.
+      const clinicName = String(c.clinic_department ?? "").trim();
+      const dept = clinicName ? `${revKey}|${clinicName}` : revKey;
       let g = clinics.get(dept);
       if (!g) {
-        const lbl = dept === "unknown" ? "clinic (no revenue code)" : `clinic revenue code ${dept}`;
+        const lbl = clinicName ? `${clinicName} (revenue code ${revKey})` : revKey === "unknown" ? "clinic (no revenue code)" : `clinic revenue code ${revKey}`;
         g = {
           nw: distFrom("X2", `CLINIC_NEW|${dept}`, "CLINIC_NEW", `New-patient visits, ${lbl}`, "claims", EM_NEW, ["99204", "99205"], ["99202"]),
           est: distFrom("X2", `CLINIC_EST|${dept}`, "CLINIC_EST", `Established-patient visits, ${lbl}`, "claims", EM_EST, ["99214", "99215"], ["99211", "99212"]),

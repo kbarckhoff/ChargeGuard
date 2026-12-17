@@ -124,14 +124,14 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "self_admin", name: "Self-administered drug (Rev 637)", desc: "A drug billed under revenue code 637.", ids: ["637"], facilities: OPPS },
       { key: "inactive_form", name: "Inactive drug still billed", desc: "A drug marked inactive in the formulary is still billed.", ids: ["INF"] },
       { key: "ndc", name: "NDC differs from formulary", desc: "The CDM's NDC doesn't match the formulary NDC.", ids: ["NDC"] },
-      { key: "uom", name: "Unit-of-measure mismatch", desc: "The pharmacy unit doesn't match the formulary unit.", ids: ["UOM"] },
+      { key: "uom", name: "Unit-of-measure mismatch", desc: "The pharmacy unit doesn't match the formulary unit, or the billing multiplier doesn't match the package over the HCPCS unit.", ids: ["UOM", "UOM.pkg"] },
       { key: "pbu", name: "Drug price far above ASP", desc: "The billing-unit price is many times the Medicare ASP.", ids: ["PBU"] },
     ],
   },
   {
     group: "Labs",
     items: [
-      { key: "panel_comp", name: "Panel + components both present", desc: "A panel and its component tests are both in the CDM (bundling risk).", ids: ["L1"] },
+      { key: "panel_comp", name: "Panel + components both present", desc: "A panel and its component tests are both in the CDM (bundling risk); from the claims, most of a panel's components billed separately with no panel code.", ids: ["L1", "L1.claims"] },
       { key: "panel_missing", name: "Panel missing, components present", desc: "All components are present but the panel isn't built.", ids: ["L2"] },
       { key: "lab_clfs", name: "Lab price vs CLFS", desc: "A lab priced below the 2.5x band or above 5x the CLFS rate.", ids: ["L3.low", "L3.below", "L3.high"] },
     ],
@@ -174,7 +174,7 @@ export const RULE_CATALOG: RuleGroup[] = [
       { key: "cc_ed_dx", name: "ED diagnosis companions (CC-13)", desc: "Expected-rate test: level 3 to 5 ED visits with a chest pain, respiratory or urinary diagnosis and no ECG, breathing treatment or urinalysis.", ids: ["CC13.chestpain", "CC13.resp", "CC13.urinary"], facilities: OPPS },
       { key: "denials", name: "Denial analysis", desc: "Recurring denial reasons by code, CARC and payer from the claims extract, with denied dollars.", ids: ["DEN"] },
       { key: "pricing_vs_paid", name: "Pricing vs paid", desc: "CDM charge priced below the average payer-allowed amount from the claims extract (reimbursement capped by the charge).", ids: ["PVP.low"] },
-      { key: "item_master", name: "Item-master reconciliation", desc: "Device / C-code items not set up as devices in the CDM, and revenue-code mismatches between the item master and the chargemaster.", ids: ["IM.device", "IM.rev"] },
+      { key: "item_master", name: "Item-master reconciliation", desc: "Device / C-code items not set up as devices in the CDM, and revenue-code mismatches between the item master and the chargemaster.", ids: ["IM.device", "IM.rev", "IM.device_missing"] },
     ],
   },
   {
@@ -182,8 +182,8 @@ export const RULE_CATALOG: RuleGroup[] = [
     items: [
       { key: "ed_levels", name: "ED level distribution (X1)", desc: "Share of ED visits at each level 1 to 5 and critical care, against the peer benchmark and the facility's last engagement, in both directions. A review prompt, never an error.", ids: ["X1.over", "X1.under", "X1.dist"], facilities: OPPS },
       { key: "clinic_levels", name: "Clinic E/M level distribution (X2)", desc: "Level mix of clinic E/M visits by clinic revenue code. Valued only for payers that pay by level.", ids: ["X2.over", "X2.under", "X2.dist"], facilities: OPPS },
-      { key: "surgery_levels", name: "Surgery level distribution (X3)", desc: "Mix of OR time or case tiers built in the CDM, from R&U volume.", ids: ["X3.over", "X3.under", "X3.dist"], facilities: OPPS },
-      { key: "endo_levels", name: "Endoscopy level distribution (X4)", desc: "Diagnostic vs therapeutic endoscopy mix by family, and CDM procedure tiers, from R&U volume.", ids: ["X4.over", "X4.under", "X4.dist"], facilities: OPPS },
+      { key: "surgery_levels", name: "Surgery level distribution (X3)", desc: "Mix of OR time or case tiers built in the CDM, from R&U volume.", ids: ["X3.over", "X3.under", "X3.dist", "X3.cpt_two_levels"], facilities: OPPS },
+      { key: "endo_levels", name: "Endoscopy level distribution (X4)", desc: "Diagnostic vs therapeutic endoscopy mix by family, and CDM procedure tiers, from R&U volume.", ids: ["X4.over", "X4.under", "X4.dist", "X4.colon_ratio"], facilities: OPPS },
     ],
   },
   {

@@ -204,9 +204,9 @@ const ENGINE_EXACT: Record<string, string> = {
   "2b": "#21", "NC": "#8", "U": "#17", "MK.high": "#17", "SIA": "#17", "6.5": "#22", "3.2": "#4", "3.2b": "#4",
   "1.11": "#13", "1.3": "#3", "1.7": "#3", "1.8": "#3", "1.9": "#3", "M": "#3", "M.dept": "#3", "2c.F": "#31", "2c.R": "#31",
   "MOD.invalid": "#1", "2.4": "#2", "10.B": "#10", "10": "#10", "R1": "#1", "R4": "#1", "7": "#12",
-  "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "PBU": "#12", "L1": "#38", "L2": "#38",
+  "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "UOM.pkg": "#12", "PBU": "#12", "L1": "#38", "L1.claims": "#38", "L2": "#38",
   "L3.low": "CLFS", "L3.below": "#17", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
-  "IM.device": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
+  "IM.device": "CC-4", "IM.device_missing": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
   "C59": "#2", "CUNIT": "#27",
   "13": "#1", "13.claims": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
   // Register rules (register-rules.ts) and the legacy 837 claim-line rules.

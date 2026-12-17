@@ -4,10 +4,11 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { DEPARTMENTS, ROUTING_FAMILIES, DEFAULT_REALIZATION_RATES, DEFAULT_CONFIDENCE_WEIGHTS } from "@/lib/greg-model";
 import { fail, sessionUser } from "@/lib/route-helpers";
 import { clientSettingsGate } from "@/components/findings2/multi-analyst";
+import { DEFAULT_THRESHOLDS, thresholdsFrom } from "@/lib/rule-thresholds";
 
 export const runtime = "nodejs";
 
-// POST /api/client-settings { routing, realization_rates, confidence_weights }
+// POST /api/client-settings { routing, realization_rates, confidence_weights, rule_thresholds? }
 // Per-client settings for the active client, in organizations.settings:
 //   routing             { [RuleFamily]: Department }  (only overrides are kept)
 //   realization_rates   { medicare, medicare_advantage, commercial, medicaid, self_pay: 0..1 } (share of charges collected)
@@ -44,8 +45,19 @@ export async function POST(request: Request) {
     weights[k] = n;
   }
 
+  // Rule thresholds (build guide 3.2): only values that differ from the default are kept, so a later
+  // change to a default reaches every client that has not set its own value.
+  const th = thresholdsFrom(body?.rule_thresholds);
+  const thOverrides: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(th)) {
+    const d = (DEFAULT_THRESHOLDS as any)[k];
+    if (k === "kxThresholdByYear") { const diff = Object.fromEntries(Object.entries(v as Record<string, number>).filter(([y, n]) => d[y] !== n)); if (Object.keys(diff).length) thOverrides[k] = diff; }
+    else if (v !== d) thOverrides[k] = v;
+  }
+
   const { data: org } = await admin.from("organizations").select("settings").eq("id", orgId).single();
-  const settings = { ...((org?.settings || {}) as Record<string, unknown>), routing, realization_rates: rates, confidence_weights: weights };
+  const settings = { ...((org?.settings || {}) as Record<string, unknown>), routing, realization_rates: rates, confidence_weights: weights,
+    ...(body && "rule_thresholds" in body ? { rule_thresholds: thOverrides } : {}) };
   const { error } = await admin.from("organizations").update({ settings }).eq("id", orgId);
   if (error) return fail(error.message, 500);
 
@@ -54,7 +66,7 @@ export async function POST(request: Request) {
   if (a?.id) {
     try {
       await admin.from("engagement_events").insert({ audit_id: a.id, org_id: orgId, actor: user.id, action: "Changed client settings",
-        detail: `${Object.keys(routing).length} routing override${Object.keys(routing).length === 1 ? "" : "s"}; realization rates and confidence weights saved` });
+        detail: `${Object.keys(routing).length} routing override${Object.keys(routing).length === 1 ? "" : "s"}; realization rates, confidence weights${Object.keys(thOverrides).length ? ` and ${Object.keys(thOverrides).length} threshold change${Object.keys(thOverrides).length === 1 ? "" : "s"}` : ""} saved` });
     } catch { /* best effort */ }
   }
   return NextResponse.json({ ok: true });

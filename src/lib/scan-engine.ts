@@ -32,7 +32,7 @@
 
 import { runHygieneRules } from "./hygiene-rules";
 import { runNewTechRules, runRemoteMonitoringRules } from "./capture-rules";
-import { runInpatientRules, runFacilityClaimRules, runEncounterRules, runPbdRules, runCcrRules, runProRules, runDrugTestPricing } from "./greg-input-rules";
+import { runInpatientRules, runFacilityClaimRules, runEncounterRules, runPbdRules, runCcrRules, runProRules, runDrugTestPricing, runLevelLineRules, runPanelClaimRules } from "./greg-input-rules";
 import { thresholdsFrom, type RuleThresholds } from "./rule-thresholds";
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
@@ -282,6 +282,8 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "pbd_sites", stage: "claims", evidence: [], run: (i) => runPbdRules({ items: i.items, pbdSites: i.pbdSites }) },
   { id: "cost_report", stage: "claims", evidence: [], run: (i, _c, o) => runCcrRules({ items: i.items, ccr: i.ccr }, { thresholds: o.thresholds }) },
   { id: "pro_claims", stage: "claims", evidence: [], run: (i, _c, o) => runProRules({ items: i.items, proClaims: i.proClaims }, { thresholds: o.thresholds }) },
+  { id: "level_lines", stage: "claims", evidence: ["claims"], run: (i, _c, o) => runLevelLineRules({ items: i.items, claimsExtract: i.claimsExtract }, { thresholds: o.thresholds }) },
+  { id: "panel_claims", stage: "claims", evidence: ["claims"], run: (i, _c, o) => runPanelClaimRules({ items: i.items, claimsExtract: i.claimsExtract }, { thresholds: o.thresholds }) },
   { id: "drug_test_price", stage: "cdm", evidence: [], run: (i) => runDrugTestPricing(i.items) },
   // Converge batch 2: NCCI PTP unbundling + MUE unit caps.
   { id: "ncci_ptp", stage: "claims", evidence: ["claims"], run: (i, c) => runPtpUnbundlingRules(c, i.claimsExtract, i.ptpMap) },

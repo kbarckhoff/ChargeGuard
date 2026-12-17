@@ -107,7 +107,11 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   // The level files (08 ED/OR/endoscopy, 08b clinic) are facility claims in the same layout: loaded as more claims.
   const SALT = "greg-meditech-test";   // the engagement id in the app
   const claimsExtract = [...loadClaims("04_claims_extract.csv", SALT), ...loadClaims("08_claims_levels.csv", SALT), ...loadClaims("08b_claims_levels_clinic.csv", SALT)];
-  const ptpMap = await loadRelevantPtp(fakeDb({ ncci_ptp: [] }), new Set(claimsExtract.map((c: any) => String(c.hcpcs || ""))));
+  // NCCI PTP: the edits Greg verified in the claims (Reference Check section C, Q1 2027 files); the app loads the full CMS tables.
+  const ptpRows: any[] = [];
+  { let inC = false; for (const r of refCheck) { const a = norm(r[0]); if (/^C\./.test(a)) { inC = true; continue; } if (/^[D-Z]\./.test(a)) { inC = false; continue; }
+    if (inC && /^\d{5}|^[A-Z]\d{4}/.test(norm(r[2])) && /^[A-Z0-9]{5}$/.test(norm(r[3]))) ptpRows.push({ col1: norm(r[2]), col2: norm(r[3]), modifier_indicator: norm(r[4]), deletion: null }); } }
+  const ptpMap = await loadRelevantPtp(fakeDb({ ncci_ptp: ptpRows }), new Set(claimsExtract.map((c: any) => String(c.hcpcs || ""))));
   const inputs: any = {
     items: await loadCdm("01_charge_master.csv"), usageByCode: loadRu("02_revenue_usage.csv"), formularyByCode: loadFormulary("03_formulary.csv"),
     claimLines: [], claimsExtract, itemMaster: loadItemMaster("05_item_master.csv"), peerRows: loadPeers(), ptpMap,
@@ -144,7 +148,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   // claims-built plants, the HCPCS: Converge ties a claims finding to the CDM line it resolves for the code.
   const itemById = new Map<string, any>(inputs.items.map((i: any) => [String(i.id), i]));
   const tabOfF = (f: EngineFinding) => tabWords((GREG_RULES[gregRefFor(f.rule_id, f.result.category) || ""]?.tab) || f.report_tab || "");
-  const codeOf = (f: EngineFinding) => norm(f.charge_code || itemById.get(String(f.result.charge_item_id))?.procedure_number || "");
+  const codeOf = (f: EngineFinding) => norm(f.charge_code || itemById.get(String(f.result.charge_item_id))?.procedure_number || (f.result as any).payload?.charge_code || "");
   const hcpcsOf = (f: EngineFinding) => norm(itemById.get(String(f.result.charge_item_id))?.hcpcs_cpt_code || (f.result as any).hcpcs || "").toUpperCase();
   const byCode = new Map<string, EngineFinding[]>();
   const byTab = new Map<string, EngineFinding[]>();

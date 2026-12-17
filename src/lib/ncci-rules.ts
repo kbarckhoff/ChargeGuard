@@ -49,7 +49,8 @@ export function runPtpUnbundlingRules(cdm: CdmLite[], claims: NcciClaimRow[], pt
   }
   const out: ConvergeRuleResult[] = [];
   for (const e of agg.values()) {
-    const cdmLine = idx.get(e.col2) || idx.get(e.col1);
+    // Reported on the Column 1 line: CMS keys the edit on Column 1, and that is the procedure that includes the component.
+    const cdmLine = idx.get(e.col1) || idx.get(e.col2);
     if (!cdmLine) continue;
     out.push({
       rule_id: `NCCI.ptp.${e.ind}`, charge_item_id: cdmLine.id,

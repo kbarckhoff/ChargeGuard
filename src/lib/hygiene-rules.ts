@@ -408,9 +408,28 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
     const byCode = new Map(items.map((i) => [codeOf(i), i]));
     for (const r of im) {
       const cc = str(r.charge_code), h = normalizeHcpcs(r.hcpcs);
-      const line = (cc && byCode.get(cc)) || (h && byHcpcs.get(h)?.[0]) || null;
+      // The item's own charge code must exist in the CDM; a CDM line elsewhere with the same HCPCS does not charge this item.
+      const ccMissing = !!cc && !byCode.get(cc);
+      const sameCode = h ? byHcpcs.get(h)?.[0] : null;
+      const line = (cc && byCode.get(cc)) || (!cc && sameCode) || null;
       const chargeable = !!h || r.is_device === true;
-      if (!line && chargeable) push({
+      if (ccMissing && chargeable) push({
+        rule_id: "IM-1", charge_item_id: "",
+        title: `Item master charge code ${cc} is not in the CDM: ${str(r.description) || str(r.item_number)}${h ? ` (${h})` : ""}`,
+        description: `Item master ${str(r.item_number)} ("${str(r.description)}"${h ? `, ${h}` : ""}) links to charge code ${cc}, which is not on the CDM.${sameCode ? ` The CDM carries ${h} on another line (${codeOf(sameCode)}), so the item's usage posts nowhere or to the wrong line.` : " Each use goes uncharged."}`,
+        severity: "high", category: "Items Missing from CDM",
+        recommendation: `Build CDM line ${cc} (or repoint the item to the correct existing charge code).`,
+        payload: { charge_code: cc, hcpcs: h || null },
+      });
+      if (ccMissing && chargeable && r.is_device === true) push({
+        rule_id: "IM.device_missing", charge_item_id: "",
+        title: `Device in the item master with no CDM line: ${str(r.description) || str(r.item_number)}${h ? ` (${h})` : ""}`,
+        description: `Device ${str(r.item_number)} ("${str(r.description)}") is stocked and links to charge code ${cc}, which is not on the CDM, so the device is never charged with the procedure that uses it.`,
+        severity: "high", category: "Device Companions",
+        recommendation: `Build CDM line ${cc} for the device with its HCPCS and revenue code.`,
+        payload: { charge_code: cc, hcpcs: h || null },
+      });
+      if (!cc && !line && chargeable) push({
         rule_id: "IM-1", charge_item_id: "",
         title: `Stocked item with no CDM line: ${str(r.description) || str(r.item_number)}${h ? ` (${h})` : ""}`,
         description: `Item master ${str(r.item_number)} ("${str(r.description)}"${h ? `, ${h}` : ""}${cc ? `, charge code ${cc}` : ""}) is stocked and separately reportable, but no active CDM line matches it by charge code, HCPCS or item number. Each use goes uncharged.`,
@@ -446,6 +465,29 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
       severity: "high", category: "Drug Price Below Cost",
       financial_impact: price < cost ? Math.round((cost - price) * Math.max(1, unitsOf(line)) * 100) / 100 : undefined,
       recommendation: "Reprice the drug above its acquisition cost under the pharmacy pricing policy.",
+    });
+  }
+
+  // #11 (Greg) pharmacy unit of measure: the billing multiplier should be the package amount over the HCPCS unit.
+  for (const [cc, f] of inp.formularyByCode || new Map()) {
+    const line = items.find((i) => codeOf(i) === str(cc));
+    if (!line) continue;
+    const h = normalizeHcpcs(line.hcpcs_cpt_code || f.hcpcs);
+    if (!/^[JQ]\d{4}$/.test(h)) continue;
+    const ref = getReference(h);
+    const unit = HCPCS_UNIT[h] || doseOf(str(ref?.dosage)) || doseOf(str(ref?.short_desc));
+    const pkgAmt = num(f.pkg_amt);
+    const pkgUnit = doseOf(`${pkgAmt} ${str(f.pkg_unit)}`);
+    if (!unit || !(pkgAmt > 0) || !pkgUnit || pkgUnit.unit !== unit.unit || !(unit.amt > 0)) continue;
+    const expected = Math.round((pkgUnit.amt / unit.amt) * 1000) / 1000;
+    const mult = num(line.units_billed) || 1;
+    if (Math.abs(mult - expected) <= expected * 0.05) continue;
+    push({
+      rule_id: "UOM.pkg", charge_item_id: line.id,
+      title: `Billing multiplier ${mult} does not match the package (${expected} HCPCS units) - ${codeOf(line)}`,
+      description: `${label(line)}: the formulary package is ${pkgAmt} ${str(f.pkg_unit).toLowerCase()} (${str(f.drug_name) || "formulary item"}) and the HCPCS ${h} unit is ${unit.amt} ${unit.unit}, so one package is ${expected} billing unit${expected === 1 ? "" : "s"}. The CDM multiplier is ${mult}.`,
+      severity: "high", category: "Pharmacy UOM",
+      recommendation: `Set the multiplier to ${expected} (or charge per HCPCS unit with the dose entered at administration), so the units on the claim match the dose given.`,
     });
   }
 

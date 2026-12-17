@@ -305,7 +305,7 @@ const CLAIM_META: Record<string, Meta> = {
   },
   "COB.colon_pair": {
     title: () => "Screening colonoscopy billed with a diagnostic colonoscopy",
-    desc: (a, e) => `${a} is billed on ${claimsWord(e)} together with a screening colonoscopy code (G0121 or G0105). One colonoscopy is reported per session: a screening that turns into a biopsy or removal is reported with the diagnostic or therapeutic code and modifier PT.`,
+    desc: (a, e) => `Screening colonoscopy ${a} is billed on ${claimsWord(e)} together with a diagnostic or therapeutic colonoscopy. One colonoscopy is reported per session: a screening that turns into a biopsy or removal is reported with the diagnostic or therapeutic code and modifier PT.`,
     rec: "Report one colonoscopy per session: the therapeutic code with modifier PT (Medicare) or 33 (most other payers) when a screening became therapeutic, or the screening code alone when no intervention was done.",
     category: "Co-Billing Patterns (Claims)", severity: "medium",
   },
@@ -317,7 +317,7 @@ const CLAIM_META: Record<string, Meta> = {
   },
   "COB.mammo_no_gg": {
     title: () => "Screening and diagnostic mammogram on the same day without GG",
-    desc: (a, e) => `${a} (diagnostic mammogram) is billed on ${claimsWord(e)} with a same-day screening mammogram and no modifier GG. Without GG the diagnostic study is denied as a duplicate of the screening.`,
+    desc: (a, e) => `Screening mammogram ${a} is billed on ${claimsWord(e)} with a same-day diagnostic mammogram that carries no modifier GG. Without GG the diagnostic study is denied as a duplicate of the screening.`,
     rec: "Add modifier GG to the diagnostic mammogram when a screening study converts to a diagnostic study on the same day.",
     category: "Co-Billing Patterns (Claims)", severity: "medium",
   },
@@ -412,11 +412,14 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
     const claimDx = lines.flatMap((x) => dxList(x.dx_code));
     for (const l of lines) {
       const h = norm(l.hcpcs);
-      if (hasScreenColon && isColonDxOrTx(h)) hits.bump("COB.colon_pair", h, cid);
+      // Reported on the screening line: the screening code is the one billed wrongly when a diagnostic or
+      // therapeutic colonoscopy is done the same session (bill the diagnostic code with PT instead).
+      if (hasScreenColon && isColonDxOrTx(h)) { const scr = [...codeSet].find((x) => SCREEN_COLON.has(x))!; hits.bump("COB.colon_pair", idx.has(scr) ? scr : h, cid); }
       if (!hasScreenColon && isColonTherapeutic(h) && medicareOrUnknown(payer) && claimDx.some((d) => SCREEN_COLON_DX.some((p) => d.startsWith(p))) && !modsOf(l).includes("PT")) hits.bump("COB.colon_no_pt", h, cid);
       if (DIAG_MAMMO.has(h) && !modsOf(l).includes("GG")) {
-        const sameDay = lines.some((x) => SCREEN_MAMMO.has(norm(x.hcpcs)) && (!x.service_date || !l.service_date || String(x.service_date) === String(l.service_date)));
-        if (sameDay) hits.bump("COB.mammo_no_gg", h, cid);
+        const scr = lines.find((x) => SCREEN_MAMMO.has(norm(x.hcpcs)) && (!x.service_date || !l.service_date || String(x.service_date) === String(l.service_date)));
+        // Reported on the screening line the diagnostic study converted from (the pair needs GG on the diagnostic).
+        if (scr) hits.bump("COB.mammo_no_gg", idx.has(norm(scr.hcpcs)) ? norm(scr.hcpcs) : h, cid);
       }
     }
 

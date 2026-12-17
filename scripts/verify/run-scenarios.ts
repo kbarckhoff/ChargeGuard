@@ -501,10 +501,10 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("MN.review fires: TSH on a routine exam diagnosis", has(fired([cl("A", "84443", { dx: "Z00.00" })]), "MN.review", "84443"));
     check("MN clean: TSH on hypothyroidism", none(fired([cl("A", "84443", { dx: "E03.9" })]), "MN."));
     // #23 co-billing
-    check("COB.colon_pair fires: G0121 + 45380", has(fired([cl("A", "G0121"), cl("A", "45380")]), "COB.colon_pair", "45380"));
+    check("COB.colon_pair fires on the screening line: G0121 + 45380", has(fired([cl("A", "G0121"), cl("A", "45380")]), "COB.colon_pair", "G0121"));
     check("COB.colon_no_pt fires: 45385 on a screening diagnosis without PT", has(fired([cl("A", "45385", { dx: "Z12.11" })]), "COB.colon_no_pt", "45385"));
     check("COB clean: 45385-PT on a screening diagnosis; 45385 on a diagnostic diagnosis", none(fired([cl("A", "45385", { dx: "Z12.11", m1: "PT" }), cl("B", "45385", { dx: "K63.5" })]), "COB."));
-    check("COB.mammo_no_gg fires: same-day 77067 + 77066 without GG", has(fired([cl("A", "77067"), cl("A", "77066")]), "COB.mammo_no_gg", "77066"));
+    check("COB.mammo_no_gg fires on the screening line: same-day 77067 + 77066 without GG", has(fired([cl("A", "77067"), cl("A", "77066")]), "COB.mammo_no_gg", "77067"));
     check("COB clean: with GG, or diagnostic mammogram alone", none(fired([cl("A", "77067"), cl("A", "77066", { m1: "GG" }), cl("B", "77066")]), "COB."));
     // #39 drug administration hierarchy
     check("DAH.multi_initial fires on the lower-ranked initial (96374)", has(fired([cl("A", "96365"), cl("A", "96374")]), "DAH.multi_initial", "96374"));
