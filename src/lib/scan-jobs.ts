@@ -488,7 +488,7 @@ async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
     await loadReferenceFromDb(db);
     const inputs = await stagedInputs(ctx, st === "cdm"
       ? ["charge_items", "charge_usage", "charge_formulary", "item_master", "peer_prices"]
-      : ["charge_items", "charge_usage", "claims_extract", "claim_lines", "claims_professional", "claims_inpatient", "encounter_log", "pbd_sites", "payer_contracts", "cost_report_ccr"]);  // R&U for NT-1 Part B
+      : ["charge_items", "charge_usage", "charge_formulary", "claims_extract", "claim_lines", "claims_professional", "claims_inpatient", "encounter_log", "pbd_sites", "payer_contracts", "cost_report_ccr"]);  // R&U for NT-1 Part B
     if (st === "claims" && inputs.claimsExtract.length) {
       const codes = new Set<string>();
       for (const r of inputs.claimsExtract) if (r.hcpcs) codes.add(String(r.hcpcs));

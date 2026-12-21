@@ -75,7 +75,9 @@ export async function selectFindingsPart2Safe(db: any, cols: string, where: (q: 
   if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols + ", source_lines"));
   if (r.error && isMissingColumnError(r.error)) r = await where(db.from("findings").select(cols));
   if (r.error) return { data: [], error: r.error };
-  const rows = part2SafeAll((r.data || []) as any[]).map((f: any) => { const { source_lines: _sl, ...rest } = f; return rest; });
+  // part2SafeAll already removes claim references on 42 CFR Part 2 findings; the evidence (counts,
+  // CDM and side-file references, the failed claim lines) stays so the drawer can show it.
+  const rows = part2SafeAll((r.data || []) as any[]);
   return { data: rows, error: null };
 }
 
