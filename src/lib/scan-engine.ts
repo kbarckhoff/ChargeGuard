@@ -33,7 +33,7 @@
 import { runHygieneRules } from "./hygiene-rules";
 import { runNewTechRules, runRemoteMonitoringRules } from "./capture-rules";
 import { runInpatientRules, runFacilityClaimRules, runEncounterRules, runPbdRules, runCcrRules, runProRules, runDrugTestPricing, runLevelLineRules, runPanelClaimRules } from "./greg-input-rules";
-import { thresholdsFrom, type RuleThresholds } from "./rule-thresholds";
+import { thresholdsFrom, thresholdNoteFor, type RuleThresholds } from "./rule-thresholds";
 import { runReferenceRules, runDeviceCrosswalkRules, runCodingUpdateRules, runPriceTransparencyRules, runMultiplierRules, runFormularyRules, runBenchmarkRules, runModifierRules, runInternalPricingRules, runRvuRules, mpfsResultFor, drugPaymentBasis, MPFS_CANDIDATE, type MpfsCandidate, type RuleResult } from "./cdm-reference-rules";
 import { measureClaimsLevels, measureCdmLevels, measureApcLevels, isApcLevelDist, levelCarriers, levelFindings, priorLevelsFrom, payerByLevelMatcher, LEVEL_CARRIER, type LevelDist, type LevelBenchmark, type PriorLevels } from "./level-distribution";
 import { resolveLocality, localityFee, LOCALITY_BLOCK_TEXT, type GpciRow, type LocalityStatus } from "./locality";
@@ -52,7 +52,7 @@ import { runRules } from "./structural-rules";
 import { disabledRuleIdsForFacility, normalizeFacility } from "./rule-catalog";
 import {
   engineRuleRunsInTier, routeFinding, reportTabFor, levelFor, condense, grossBasisFor, splitGross, netOfSplit, clientSafeText,
-  isActionableRule, ruleMetaFor, notValuedReason, codingMethodFor, secondaryOwnerFor,
+  isActionableRule, ruleMetaFor, notValuedReason, codingMethodFor, secondaryOwnerFor, registerIdFor,
   type Tier, type RuleFamily, type RealizationKey, type RuleMetaOverride, type PayerMix, type GrossByPayer,
 } from "./greg-model";
 import { blockedRulesFor, blockedEngineIds, isAnswered, is340B, part2Applies, isSudProgram, apcLevelOnly, factKeep, REFERENCE_DATA_OWNER, type BlockedRule, type SetupFacts } from "./setup-questions";
@@ -156,6 +156,9 @@ export interface GregFields {
   client_change: string | null;
   value_note: string | null;          // why a count-only finding is not valued (client-safe)
   secondary_dept: string | null;      // also notified (HIM on soft-coded retired-code lines)
+  register_id: string | null;         // the rule's ID in the 116-rule register
+  threshold_used: string | null;      // the threshold the rule applied, in words (null = no adjustable threshold)
+  dollar_basis: "proven" | "estimated" | "count only";
 }
 
 export interface EngineFinding extends GregFields {
@@ -241,7 +244,7 @@ export interface RuleRunOpts {
 
 export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "structural", stage: "cdm", evidence: [], run: (i) => runRules(i.items) },
-  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i) => runReferenceRules(i.items, i.usageByCode, { mpfsCandidates: true }) },
+  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i) => runReferenceRules(i.items, i.usageByCode, { mpfsCandidates: true, formularyByCode: i.formularyByCode }) },
   { id: "device_crosswalk", stage: "cdm", evidence: [], run: (i) => runDeviceCrosswalkRules(i.items) },
   { id: "coding_update", stage: "cdm", evidence: ["ru"], run: (i) => runCodingUpdateRules(i.items, i.usageByCode) },
   { id: "price_transparency", stage: "cdm", evidence: [], run: (i) => runPriceTransparencyRules(i.items) },
@@ -258,7 +261,7 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "cc_batch2", stage: "claims", evidence: ["claims"], run: (i, c) => runChargeCaptureBatch2Rules(c, i.claimsExtract) },
   // Charge-capture batch 3: Greg CC-10..CC-13.
   // CC-10 reports every family's counts (payload.cc10); finishEngine compares them with the baseline.
-  { id: "cc_follow_on", stage: "claims", evidence: ["claims"], run: (i, c) => runProcedureFollowOnRules(c, i.claimsExtract, { all: true }) },
+  { id: "cc_follow_on", stage: "claims", evidence: ["claims"], run: (i, c, o) => runProcedureFollowOnRules(c, i.claimsExtract, { all: true, minProcedures: o.thresholds?.cc10MinProcedures, normalProcedures: o.thresholds?.cc10NormalProcedures }) },
   { id: "cc_admin_family", stage: "claims", evidence: ["claims"], run: (i, c) => runAdminFamilyRules(c, i.claimsExtract) },
   { id: "cc_payer", stage: "claims", evidence: ["claims"], run: (i, c) => runPayerSpecificRules(c, i.claimsExtract) },
   { id: "cc_ed_dx", stage: "claims", evidence: ["claims"], run: (i, c) => runEdDxCompanionRules(c, i.claimsExtract) },
@@ -290,7 +293,7 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
   // Remaining register rules (register-rules.ts): CDM-side and claims-side.
   { id: "register_cdm", stage: "cdm", evidence: ["ru"], run: (i) => runRegisterCdmRules(i.items, i.usageByCode) },
-  { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c) => runRegisterClaimsRules(i.items, c, i.claimsExtract) },
+  { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c, o) => runRegisterClaimsRules(i.items, c, i.claimsExtract, { jwPayers: o.thresholds?.jw1Payers, ipClaims: i.ipClaims, ptpMap: i.ptpMap }) },
   // Level distribution (X1 to X4): counts only here; the findings are built in finishEngine.
   // X3 also by surgical APC level family when the CMS HCPCS to APC map is loaded (reference-wave4-lookup.ts).
   { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers([...measureCdmLevels(i.items, i.usageByCode), ...measureApcLevels(i.items, i.usageByCode, apcMapRows())]) },
@@ -301,6 +304,8 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
 
 /** Rule id of the reference snapshot carrier. */
 export const SNAPSHOT_ID = "REF.snapshot";
+/** Carrier a rule emits when its input file cannot support it: payload.block becomes a blocked rule with the reason. */
+export const BLOCK_CARRIER = "BLOCK.";
 function referenceSnapshot(): RuleResult {
   return { rule_id: SNAPSHOT_ID, charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "", payload: { snapshot: { gpci: gpciRows(), levelBenchmarks: levelBenchmarkRows(), apcMapRows: apcMapRows().length } } };
 }
@@ -525,15 +530,19 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   // ── Carriers: reference snapshot and level counts ──
   let snapshot: { gpci?: GpciRow[]; levelBenchmarks?: LevelBenchmark[]; apcMapRows?: number } | null = null;
   const levelDists: LevelDist[] = [];
+  const carriedBlocks: BlockedRule[] = [];
   const rest: ScanResult[] = [];
   for (const r of ruleOutputs) {
     if (r.rule_id === SNAPSHOT_ID) { snapshot = r.payload?.snapshot || snapshot; continue; }
     if (r.rule_id.startsWith(LEVEL_CARRIER)) { if (r.payload?.level) levelDists.push(r.payload.level as LevelDist); continue; }
+    if (r.rule_id.startsWith(BLOCK_CARRIER)) { if (r.payload?.block) carriedBlocks.push(r.payload.block as BlockedRule); continue; }
     rest.push(r);
   }
   const gpci = opts.gpci !== undefined ? opts.gpci : snapshot?.gpci ?? null;
   const benchmarks = opts.levelBenchmarks !== undefined ? opts.levelBenchmarks : snapshot?.levelBenchmarks ?? null;
   const refBlocks: BlockedRule[] = [];
+  // Blocks the rules reported themselves (file cannot support the rule), limited to the active checks.
+  for (const b of carriedBlocks) { const ids = b.engine_ids.filter(isActiveRule); if (ids.length) refBlocks.push({ ...b, engine_ids: ids }); }
 
   // ── Locality (q1) and drug payment basis (q4) ──
   const locality = resolveLocality(facts.q1, gpci, year);
@@ -593,6 +602,8 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
   const cc10Active = CC10_FAMILIES.map((f) => `CC10.${f.id}`).filter(isActiveRule);
   const base = opts.followOnBaseline && Object.keys(opts.followOnBaseline.rates || {}).length ? opts.followOnBaseline : null;
   if (cc10Active.length) {
+    const th = opts.thresholds || thresholdsFrom(null);
+    const money = (n: number) => `$${Math.round(n).toLocaleString("en-US")}`;
     for (const r of cc10) {
       const c = r.payload!.cc10 as FollowOnCount;
       const b = base?.rates[c.fam];
@@ -600,10 +611,18 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       const bRate = b.hit / b.n;
       if (!(c.rate < bRate)) continue;
       const fam = CC10_FAMILIES.find((f) => f.id === c.fam)!;
+      // Missing count = the gap to the expected (baseline) rate, valued at the facility's average paid amount
+      // per follow-on line. Always estimated; a low-volume family (fewer than the normal count) is a review item.
+      const missing = Math.max(1, Math.round((bRate - c.rate) * c.n));
+      const value = c.avgPaid ? Math.round(missing * c.avgPaid * 100) / 100 : null;
+      const low = c.volume === "low";
       ruleResultsAll.push({
         ...r,
-        description: `${c.hit} of ${c.n} claims (${Math.round(c.rate * 100)}%) with a ${fam.label} also carried ${fam.expectedLabel}. The baseline rate is ${Math.round(bRate * 100)}% (${b.hit} of ${b.n} claims, ${base!.source}, ${base!.periods} periods), leaving about ${Math.max(1, Math.round((bRate - c.rate) * c.n))} claim(s) of gap to sample. This is a rate gap to review, not a per-claim error.`,
-        payload: { cc10: c, baseline: { rate: bRate, n: b.n, hit: b.hit, source: base!.source, periods: base!.periods } },
+        title: `${r.title}${low ? " (low volume, review)" : ""}`,
+        severity: low ? "low" : r.severity,
+        description: `Expected rate ${Math.round(bRate * 100)}% (${b.hit} of ${b.n} claims, ${base!.source}, ${base!.periods} periods); actual rate ${Math.round(c.rate * 100)}% (${c.hit} of ${c.n} claims with a ${fam.label} also carried ${fam.expectedLabel}). Missing: about ${missing} claim(s)${value ? `, valued at ${money(value)} at the facility's average paid amount of ${money(c.avgPaid!)} per follow-on line (estimated)` : ""}.${low ? ` Low volume (${c.n} procedures, under ${th.cc10NormalProcedures}): review, dollars estimated.` : ""} This is a rate gap to review, not a per-claim error.`,
+        ...(value ? { financial_impact: value } : {}),
+        payload: { cc10: c, baseline: { rate: bRate, n: b.n, hit: b.hit, source: base!.source, periods: base!.periods }, missing, dollar_basis: "estimated", value_note: "Estimated: missing count times the facility's average paid amount per follow-on line." },
       });
     }
     if (!base) {
@@ -706,6 +725,10 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       client_change: clientSafeText(r.recommendation) || null,
       value_note: valued || level === "compliance" ? null : (clientSafeText(r.payload?.value_note) || notValuedReason(r.rule_id, r.category, level)),
       secondary_dept: secondary,
+      register_id: registerIdFor(r.rule_id, r.category),
+      threshold_used: thresholdNoteFor(registerIdFor(r.rule_id, r.category), r.rule_id, opts.thresholds || thresholdsFrom(null)),
+      // Proven when the files alone prove the amount (High confidence), estimated when it rests on an assumption.
+      dollar_basis: !valued ? "count only" : r.payload?.dollar_basis === "estimated" || meta.confidence !== "High" ? "estimated" : "proven",
     };
   };
 

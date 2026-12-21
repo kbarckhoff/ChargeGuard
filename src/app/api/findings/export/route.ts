@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { engagementRequest } from "@/lib/route-helpers";
 import { bucketForCategory, BUCKET_LABELS, BUCKET_ORDER, type FindingBucket } from "@/lib/finding-buckets";
 import { TAB_REASONING } from "@/lib/tab-reasoning";
+import { toRegisterRefs } from "@/lib/greg-model";
 import { classForCategory, CLASS_LABELS } from "@/lib/finding-class";
 import { writeWorkbook, type SimpleSheet } from "@/lib/sheet";
 
@@ -86,7 +87,7 @@ export async function GET(request: Request) {
     // Rules and reasoning: every exported tab with its rules and why (full export only).
     if (isAll) {
       const rr: any[][] = [["Tab", "Rule", "Name", "What it tests", "Why it is in the report", "Tier", "Source validation"]];
-      for (const b of BUCKET_ORDER) for (const x of TAB_REASONING[b].rules) rr.push([BUCKET_LABELS[b], x.ref, x.name, x.tests, x.why, x.tier, x.validated === false ? "Pending" : ""]);
+      for (const b of BUCKET_ORDER) for (const x of TAB_REASONING[b].rules) rr.push([BUCKET_LABELS[b], toRegisterRefs(x.ref), x.name, x.tests, x.why, x.tier, x.validated === false ? "Pending" : ""]);
       sheets.push({ name: "Rules and Reasoning", header: true, rows: rr, cols: [22, 12, 38, 80, 80, 8, 16] });
     }
     if (sheetsAdded === 0) {

@@ -55,10 +55,11 @@ export interface GregRule {
   cat: GregCategory;    // primary category
   tier: TierCode;
   dollars: boolean;     // can carry a real dollar figure (false = count and reason only)
+  reg: string;          // the rule's ID in the 116-rule register ("#15", "XF-1"); see REGISTER_KEY
 }
 
 const R = (ref: string, tab: string, family: RuleFamily, cat: GregCategory, tier: TierCode, dollars = true): GregRule =>
-  ({ ref, tab, family, cat, tier, dollars });
+  ({ ref, tab, family, cat, tier, dollars, reg: ref });
 
 // Part D routing notes:
 //   #20 has one primary owner, Chargemaster / Finance (revenue integrity). On soft-coded lines HIM is a
@@ -194,7 +195,56 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("PC-8", "FLAG – Pro Duplicate Lines", "pfs_him", "Denials", "F", false),
   R("PC-9", "FLAG – Pro Device Insertion", "pfs_him", "Charge capture", "F", false),
   R("PC-10", "FLAG – Pro ECG Pairing", "pfs_him", "Charge capture", "F", false),
+  // Register rules added December 2026 (build guide Part 3H).
+  R("XF-1", "FLAG - Billed Not in CDM", "cdm", "Compliance", "F", false),
+  R("JW-1", "FLAG - JW JZ Modifier", "pharmacy", "Compliance", "R/F", false),
+  R("HY-11", "FLAG - Stale Pricing", "cdm", "Pricing", "F", false),
 ].map((r) => [r.ref, r]));
+
+// ── Register keying (Dec 2026 crosswalk, "Her rules to ours" / "Our 116 to hers") ──
+// The engine keeps its own refs (stored on findings and in the Rule library); every
+// output shows the register ID and the register's FLAG tab name below. Several
+// engine refs can share one register rule (#7, #17 and CLFS are all register #15).
+export const REGISTER_KEY: Record<string, [string, string]> = {
+  "#1": ["#1", "FLAG - Modifier Issues"], "#1 QW": ["#1", "FLAG - Modifier Issues"], "#2": ["#2", "FLAG - Modifier Issues"],
+  "#3": ["#3", "FLAG - Multi Rev Code"], "#4": ["#4", "FLAG - Price Variance"], "#5": ["#5", "FLAG - SI Q1-Q4 Packaging"],
+  "#6": ["#6", "FLAG - Pass-Through SI=J,K"], "#7": ["#15", "FLAG - Underpriced"], "#8": ["#7", "FLAG - SI=A Non-OPPS"],
+  "#9": ["#8", "FLAG - SI=A Non-OPPS"], "#10": ["#9", "FLAG - Bilateral Pricing"], "#11": ["#10", "FLAG - Bundled SI=B"],
+  "#12": ["#11", "FLAG - Pharmacy UOM Mismatch"], "#13": ["#12", "FLAG - Duplicate CDM Lines"], "#14": ["#13", "FLAG - Self-Admin Drugs Rev637"],
+  "#15": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#16": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#17": ["#15", "FLAG - Underpriced"],
+  "#18": ["#16", "FLAG - Inactive Formulary"], "#19": ["#17", "FLAG - Add-On Codes"], "#20": ["#18", "FLAG - Retired HCPCS"],
+  "#21": ["#19", "FLAG - Vaccine Admin Codes"], "#22": ["#20", "FLAG - Zero Price"], "#23": ["#21", "FLAG - Co-Billing Patterns"],
+  "#24": ["JW-1", "FLAG - JW JZ Modifier"], "#25": ["#23", "FLAG - Inpatient-Only IPO"], "#26": ["#24", "FLAG - 340B Modifiers JG-TB"],
+  "#27": ["#25", "FLAG - NCCI MUE Unit Caps"], "#28": ["#26", "FLAG - CDM Governance Review"], "#29": ["XF-1", "FLAG - Billed Not in CDM"],
+  "#30": ["#28", "FLAG - Medical Necessity"], "#31": ["#29", "FLAG - Device Credit Recall"], "#32": ["#30", "FLAG - NDC Reporting"],
+  "#33": ["#31", "FLAG - Observation SI=N"], "#34": ["#32", "FLAG - Modifier 25 Same-Day EM"], "#35": ["#33", "FLAG - NCCI PTP Unbundling"],
+  "#36": ["#26", "FLAG - CDM Governance Review"], "#37": ["#34", "FLAG - Denials & KPI"], "#38": ["#35", "FLAG - Lab Panel Rebundling"],
+  "#39": ["#36", "FLAG - Drug Admin Hierarchy"], "#40": ["#37", "FLAG - Routine Supplies"], "#41": ["#38", "FLAG - Non-Covered SI=E1-E2"],
+  "#42": ["#39", "FLAG - Soft vs Hard Code"], "#43": ["#40", "FLAG - Nomenclature & GL Map"], "#44": ["#41", "FLAG - Price Transparency"],
+  "#45": ["#42", "FLAG - Skin Substitutes (CTP)"], "#46": ["#43", "FLAG - Blood Products (P9xxx)"], "#47": ["#44", "FLAG - PBD Location Modifiers"],
+  CLFS: ["#15", "FLAG - Underpriced"], PEER: ["HY-13", "FLAG - Peer Price Compare"], RVU: ["HY-9", "FLAG - Dormant Low Volume"],
+  IM: ["IM-1", "FLAG - Items Missing from CDM"], LLC: ["#27", "FLAG - Late and Lost Charges"],
+  // No register rule yet (the register owner is deciding whether to add or retire it).
+  MRI: ["MRI", "FLAG - MRI Bundling Analysis"],
+  X1: ["X1", "FLAG - ED Level Mix"], X2: ["X2", "FLAG - OP E/M Level Mix"], X3: ["X3", "FLAG - Surgery Level Mix"], X4: ["X4", "FLAG - Endoscopy Level Mix"],
+  "CC-3": ["CC-3", "FLAG - Blood Companions"], "CC-4": ["CC-4", "FLAG - Device Companions"], "CC-5": ["CC-5", "FLAG - Vaccine Companions"],
+  "CC-6": ["CC-6", "FLAG - Collection Companions"], "CC-7": ["CC-7", "FLAG - Imaging Companions"], "CC-10": ["CC-10", "FLAG - Procedure Follow-On"],
+};
+for (const g of Object.values(GREG_RULES)) {
+  const k = REGISTER_KEY[g.ref];
+  if (k) { g.reg = k[0]; g.tab = k[1]; }
+  g.tab = g.tab.replace(/^FLAG\s*–\s*/, "FLAG - ");
+}
+
+/** Rewrite engine refs in a label ("#1 / #19", "CLFS") as register IDs ("#1 / #17", "#15"). */
+export function toRegisterRefs(label: string): string {
+  return String(label || "").replace(/#\d+( QW)?|\b(CLFS|PEER|RVU|IM|LLC|MRI)\b/g, (m) => REGISTER_KEY[m]?.[0] ?? GREG_RULES[m]?.reg ?? m);
+}
+
+/** Register ID ("#15", "XF-1", "CC-2") of a finding, or null when it maps to no register rule. */
+export function registerIdFor(ruleId?: string | null, category?: string | null): string | null {
+  return gregRuleFor(ruleId, category)?.reg ?? null;
+}
 
 // ── Engine rule id → Greg ref ───────────────────────────────
 // Exact ids first, then prefixes (longest match wins).
@@ -210,7 +260,7 @@ const ENGINE_EXACT: Record<string, string> = {
   "C59": "#2", "CUNIT": "#27",
   "13": "#1", "13.claims": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
   // Register rules (register-rules.ts) and the legacy 837 claim-line rules.
-  "SIA.above": "#9", "637.paid": "#15", "637.exception": "#16", "BNC": "#29", "CNIC": "#29", "C25": "#34",
+  "SIA.above": "#9", "637.paid": "#15", "637.exception": "#16", "BNC": "XF-1", "CNIC": "XF-1", "C25": "#34",
   "GOV.log": "#28", "BLOOD.none": "#46",
   "CC.drug_no_admin": "CC-1", "CC.admin_no_drug": "CC-1", "CC.addon_no_initial": "CC-1", "CC.coll_no_lab": "CC-6",
   "CC2.img_nucmed_no_radiopharm": "CC-7", "CC2.inf_inhale_no_treatment": "CC-8", "CC2.inf_hydration_plus_fluid": "CC-8",
@@ -223,9 +273,9 @@ const ENGINE_PREFIX: [string, string][] = [
   ["CC10.", "CC-10"], ["CC11.", "CC-11"], ["CC12.", "CC-12"], ["CC13.", "CC-13"],
   ["X1.", "X1"], ["X2.", "X2"], ["X3.", "X3"], ["X4.", "X4"],
   ["NCCI.ptp", "#35"], ["DEN.", "#37"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
-  ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "#24"], ["B340.", "#26"], ["QW.", "#1 QW"],
+  ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "JW-1"], ["B340.", "#26"], ["QW.", "#1 QW"],
   ["MN.", "#30"], ["COB.", "#23"], ["DAH.", "#39"], ["SHC.", "#42"], ["SKIN.", "#45"], ["PBD.", "#47"], ["CC9.", "CC-9"],
-  ["LLC.", "LLC"], ["IP2.", "IP-2"], ["BL2.", "BL-2"], ["CR2.", "CR-2"],
+  ["HY4.", "HY-4"], ["LLC.", "LLC"], ["IP2.", "IP-2"], ["BL2.", "BL-2"], ["CR2.", "CR-2"],
   ["BH1.", "BH-1"], ["BH2.", "BH-2"], ["BH3.", "BH-3"], ["BH4.", "BH-4"], ["BH5.", "BH-5"],
   ["PF1.", "PF-1"], ["PF2.", "PF-2"], ["PF3.", "PF-3"], ["PF4.", "PF-4"], ["PF5.", "PF-5"], ["PF6.", "PF-6"],
   ["PC10.", "PC-10"], ["PC1.", "PC-1"], ["PC2.", "PC-2"], ["PC3.", "PC-3"], ["PC4.", "PC-4"], ["PC5.", "PC-5"], ["PC6.", "PC-6"], ["PC7.", "PC-7"], ["PC8.", "PC-8"], ["PC9.", "PC-9"],
@@ -245,7 +295,8 @@ const CATEGORY_RULES: [RegExp, string][] = [
   [/ncci|unbundling/, "#35"],
   [/\bmue\b|claim unit outlier/, "#27"],
   [/pricing vs paid/, "#17"],
-  [/billed not in cdm/, "#29"],
+  [/billed not in cdm/, "XF-1"],
+  [/jw jz modifier|drug waste/, "JW-1"],
   [/radiology - (missing|incorrect) modifier|missing modifier|modifier validity/, "#1"],
   [/modifier/, "#2"],
   [/add-on/, "#19"],
@@ -327,8 +378,9 @@ export function routeFinding(
 /** Greg's internal report tab. Findings with no CDM line land on NOT_TIED. */
 export function reportTabFor(ruleId?: string | null, category?: string | null, lineTied = true): string {
   // Level distributions (X1 to X4) are never tied to one CDM line; they keep their own tab.
-  if (!lineTied) { const r = gregRuleFor(ruleId, category); return r?.cat === "Leveling" ? r.tab : NOT_TIED; }
-  return gregRuleFor(ruleId, category)?.tab ?? "49 Hospital CDM + All Flags";
+  // XF-1 (billed, not on the CDM) has no CDM line by definition and keeps its own tab too.
+  if (!lineTied) { const r = gregRuleFor(ruleId, category); return r?.cat === "Leveling" || r?.ref === "XF-1" ? r.tab : NOT_TIED; }
+  return gregRuleFor(ruleId, category)?.tab ?? "Hospital CDM + All Flags";
 }
 
 // ── Level and condensing ────────────────────────────────────
@@ -372,7 +424,7 @@ export type ClientStatus = "included" | "question_sent" | "answered" | "done" | 
 //   8.Q                  conditional packaging inventory (payment depends on the claim)
 //   RVU.*                RVU / low-volume, informational
 //   X1..X4 .dist         level distribution counts, reference only (the over / under prompts are the action)
-//   BNC, CNIC            codes billed but not in the CDM: expected for soft-coded services, a completeness record
+//   637.exception        payable exceptions on 0637 (J7620 and the like): excluded from the self-administered flag
 //   NC                   new or recommended codes absent from the CDM: a suggestion list, not a correction
 //   SIA.above            SI=A lines at or above the fee schedule: inventory, logged at $0
 //   PC.packaged          peer comparison on a packaged code: context only
@@ -383,7 +435,7 @@ export const INTERNAL_ONLY_RULES: { match: RegExp; why: string }[] = [
   { match: /^8\.Q$/, why: "Conditional packaging inventory" },
   { match: /^RVU\./, why: "Informational RVU and low-volume view" },
   { match: /^X[1-4]\.dist$/, why: "Level distribution counts, reference only" },
-  { match: /^(BNC|CNIC)$/, why: "Billed codes not in the CDM: completeness record" },
+  { match: /^637\.exception$/, why: "Payable exception on revenue code 0637 (for example J7620): informational, not a self-administered drug flag" },
   { match: /^NC$/, why: "New or recommended code suggestions" },
   { match: /^SIA\.above$/, why: "Fee-schedule inventory at or above the schedule" },
   { match: /^PC\.(packaged|multiline)$/, why: "Peer comparison context" },
@@ -628,6 +680,7 @@ export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
   "HY-9": RD(L, ONE, 2), "HY-10": RD(L, REC, 2), "HY-12": RD(M, REC, 3), "HY-13": RD(L, REC, 3), "HY-14": RD(M, ONE, 3), "HY-15": RD(H, ONE, 1),
   "HY-16": RD(M, ONE, 4), "HY-17": RD(M, ONE, 4), "IM-1": RD(M, REC, 2), "IM-2": RD(H, REC, 3), "CR-3": RD(H, REC, 3),
   "NT-1": RD(M, REC, 2), "TH-1": RD(L, ONE, 2),
+  "XF-1": RD(H, REC, 1), "JW-1": RD(H, REC, 2), "HY-11": RD(L, REC, 3),
   "LLC": RD(M, REC, 2), "IP-1": RD(H, REC, 2), "IP-2": RD(M, REC, 3), "BL-1": RD(M, REC, 2), "BL-2": RD(M, REC, 2), "CR-1": RD(H, REC, 2), "CR-2": RD(M, ONE, 3),
   "TP-1": RD(H, REC, 2), "TP-2": RD(H, REC, 2), "DN-1": RD(H, REC, 2), "DN-2": RD(H, REC, 2),
   "BH-1": RD(H, REC, 2), "BH-2": RD(M, REC, 2), "BH-3": RD(H, REC, 2), "BH-4": RD(M, REC, 2), "BH-5": RD(L, REC, 4),
@@ -736,8 +789,18 @@ export function weightedNet(net: number, confidence: Confidence, weights?: Parti
 }
 
 // ── Engagement tiers ────────────────────────────────────────
-export type Tier = "rapid" | "full" | "remediation";
-export const TIER_KEYS: Tier[] = ["rapid", "full", "remediation"];
+export type Tier = "cdm_review" | "rapid" | "full" | "remediation";
+export const TIER_KEYS: Tier[] = ["cdm_review", "rapid", "full", "remediation"];
+
+// ── CDM Review fit (register column K, "Proposed for CDM Review") ──
+// Yes: runs in a CDM Review. Partial: the chargemaster side runs; the claims side stays in the
+// Full Diagnostic. No: needs claims, an encounter log or other files, so it does not run.
+export const CDM_REVIEW_FIT: Record<string, "Yes" | "Partial" | "No"> = { "#3": "Yes", "#12": "Yes", "#20": "Yes", "HY-1": "Yes", "HY-2": "Yes", "HY-3": "Yes", "HY-4": "Yes", "HY-5": "Yes", "HY-9": "Yes", "#18": "Yes", "#40": "Yes", "#16": "Yes", "HY-6": "Yes", "IM-1": "Yes", "HY-15": "Yes", "HY-16": "Yes", "HY-17": "Yes", "#4": "Yes", "#8": "Yes", "#9": "Yes", "#15": "Partial", "HY-11": "Yes", "HY-12": "Yes", "HY-13": "Yes", "IM-2": "Yes", "PF-1": "No", "#41": "Yes", "HY-14": "Yes", "CR-1": "No", "CR-2": "Yes", "CR-3": "Yes", "#5": "Yes", "#6": "Yes", "#10": "Yes", "#23": "Partial", "#31": "Partial", "#38": "Yes", "NT-1": "Partial", "#1": "Partial", "#2": "Yes", "#21": "No", "#25": "No", "#32": "No", "#33": "No", "#17": "Yes", "HY-7": "Yes", "HY-10": "Yes", "#44": "Yes", "PF-3": "No", "PC-1": "No", "PC-5": "No", "PC-8": "No", "PC-6": "No", "#35": "Partial", "#11": "Yes", "#13": "Yes", "#14": "Partial", "#19": "Yes", "#22": "No", "#24": "No", "#30": "Partial", "#36": "No", "HY-8": "Yes", "JW-1": "No", "#7": "Yes", "#27": "No", "#28": "No", "#29": "Yes", "#37": "Yes", "#42": "Yes", "#43": "Yes", "TH-1": "Yes", "PF-4": "No", "PC-9": "No", "PC-10": "No", "BL-1": "No", "BL-2": "No", "XF-1": "No", "CC-1": "No", "CC-2": "No", "CC-3": "No", "CC-4": "Partial", "CC-5": "No", "CC-6": "No", "CC-7": "No", "CC-8": "No", "CC-9": "No", "CC-10": "No", "CC-11": "No", "CC-12": "No", "CC-13": "No", "PC-2": "No", "PC-3": "No", "PC-4": "No", "PC-7": "No", "X1": "No", "X2": "No", "X3": "No", "X4": "No", "PF-2": "No", "BH-1": "No", "BH-2": "No", "BH-3": "No", "BH-4": "No", "BH-5": "No", "#26": "Yes", "#34": "No", "#39": "Yes", "PF-5": "No", "PF-6": "No", "TP-1": "No", "TP-2": "No", "IP-1": "No", "IP-2": "No", "DN-1": "No", "DN-2": "No" };
+/** CDM Review fit of an engine ref (via its register ID). */
+export function cdmReviewFit(ref: string): "Yes" | "Partial" | "No" {
+  const reg = GREG_RULES[ref]?.reg ?? ref;
+  return CDM_REVIEW_FIT[reg] ?? "No";
+}
 
 export interface TierInfo {
   name: string;
@@ -754,6 +817,15 @@ export interface TierInfo {
 }
 
 export const TIERS: Record<Tier, TierInfo> = {
+  cdm_review: {
+    name: "CDM Review", short: "CDM Review",
+    files: "CDM and Revenue & Usage (pharmacy formulary, item master and GL list optional). No claims data",
+    setup: "Setup Questionnaire",
+    runs: "The rules marked CDM Review in the Rule library: chargemaster hygiene, pricing, status indicators, drug units and the chargemaster side of the partial rules. Claims rules do not run",
+    out: "CDM findings by department and the chargemaster change list",
+    time: "About 1 to 2 weeks",
+    ruleTiers: [], requiredFiles: ["cdm", "ru"], optionalFiles: ["formulary", "item_master", "gl"], questions: "all",
+  },
   rapid: {
     name: "Rapid Assessment", short: "Rapid",
     files: "CDM and claims extract (Revenue & Usage, formulary, item master and GL list optional)",
@@ -785,12 +857,14 @@ export const TIERS: Record<Tier, TierInfo> = {
 
 export function normalizeTier(t: string | null | undefined): Tier {
   if (t === "rem") return "remediation";
+  if (t === "cdm" || t === "cdm-review") return "cdm_review";
   return (TIER_KEYS as string[]).includes(t || "") ? (t as Tier) : "full";
 }
 
 /** Does a register rule run in this tier? */
 export function ruleRunsInTier(ruleRef: string, tier: Tier): boolean {
   const r = GREG_RULES[ruleRef];
+  if (tier === "cdm_review") return !!r && cdmReviewFit(r.ref) !== "No";
   return !!r && TIERS[tier].ruleTiers.includes(r.tier);
 }
 
@@ -847,6 +921,13 @@ export function isClaimsRule(ruleId: string): boolean {
 
 /** Does an engine rule id run in this tier? */
 export function engineRuleRunsInTier(ruleId: string, tier: Tier): boolean {
+  if (tier === "cdm_review") {
+    // No claims data: claims checks never run; a check mapped to a register rule runs when the
+    // register marks it Yes or Partial for CDM Review; other CDM checks run.
+    if (isClaimsRule(ruleId) || /\.claims?$|^(BNC|CNIC|COB\.|QW\.|MN\.|B340\.|SKIN\.claim|IPO\.claim|637\.paid|DEN|NCCI\.|X[1-4]\.)/.test(ruleId || "")) return false;
+    const ref = gregRefFor(ruleId, null);
+    return ref ? cdmReviewFit(ref) !== "No" : true;
+  }
   if (tier === "rapid") {
     // Every tier has the CDM. A check that maps to a register rule runs in Rapid when the
     // register says Rapid ("R") or Rapid and Full ("R/F"); checks with no register rule run
@@ -913,6 +994,7 @@ export const SETUP_RULE_GROUPS: SetupRuleGroup[] = [
 /** Does a setup rule group run in this tier? (prototype tierHas) */
 export function groupRunsInTier(groupTier: "R" | "F" | "M", tier: Tier): boolean {
   if (tier === "remediation") return true;
+  if (tier === "cdm_review") return false;   // decided per check (engineRuleRunsInTier)
   if (tier === "full") return groupTier !== "M";
   return groupTier === "R";
 }

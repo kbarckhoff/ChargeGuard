@@ -17,12 +17,14 @@ export default async function RulesPage({ searchParams }: { searchParams: Promis
   // Re-open only the validated rules whose definition or relied-on reference structure changed.
   await recheckRuleValidations(admin, { workspaceId: ws.workspaceId }).catch(() => null);
   const { data, error } = await readRuleSources(admin, ws.workspaceId);
-  const key = (id: string) => {
+  // Sorted by register ID (the engine ref breaks ties).
+  const key = (r: RuleSourceRow) => {
+    const id = r.register_id || r.rule_id;
     const m = /^#(\d+)/.exec(id);
-    return m ? `0${m[1].padStart(4, "0")}${id}` : `1${id.replace(/\d+/g, (d) => d.padStart(4, "0"))}`;
+    return (m ? `0${m[1].padStart(4, "0")}${id}` : `1${id.replace(/\d+/g, (d) => d.padStart(4, "0"))}`) + "|" + r.rule_id;
   };
   // Name, report tab, tier and owner come from the rule register when a stored row leaves them empty.
-  const rows = fillRuleMeta((data || []) as RuleSourceRow[]).sort((a, b) => key(a.rule_id).localeCompare(key(b.rule_id)));
+  const rows = fillRuleMeta((data || []) as RuleSourceRow[], true).sort((a, b) => key(a).localeCompare(key(b)));
   const wsName = ws.workspaces.find((w) => w.id === ws.workspaceId)?.name || null;
   return <RulesView rows={rows} migrationMissing={!!error} isOwner={ws.isWsAdmin} initialRule={rule || null} workspaceName={ws.isPlatformOwner ? wsName : null} />;
 }

@@ -105,6 +105,14 @@ export function WorkbooksView(p: {
         {p.migrationMissing && <MigrationNote />}
         {!p.migrationMissing && !p.hasFindings && <Callout>No findings yet, so there are no workbooks. <Link className="text-[#197ff9] hover:underline" href={`/setup?${q}&step=run`}>Run the analysis</Link></Callout>}
         {p.hasFindings && !p.depts.length && <Callout>No department has a finding it can act on yet.</Callout>}
+        {p.hasFindings && (
+          <Card title="Approved changes for IT" cap="After the departments mark findings Done in their workbooks and you import them, download one file of the approved changes for the client IT team to load.">
+            <div className="px-4 py-3 flex items-center gap-3">
+              <button className={BTN_SM} disabled={!!busy || clientBlocked} title={blockedTitle} onClick={async () => { setBusy("changes"); const err = await download(`/api/workbooks/approved-changes?${q}`); setBusy(null); say(err || "Approved changes downloaded."); }}>{busy === "changes" ? "Building…" : "Download approved changes"}</button>
+              <span className="text-[12px] text-[#64748b]">Lines marked Done only. Internal and excluded findings are never included.</span>
+            </div>
+          </Card>
+        )}
 
         {p.depts.length > 0 && (
           <Card>

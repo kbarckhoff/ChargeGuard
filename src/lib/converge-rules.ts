@@ -305,28 +305,29 @@ function rateAnchor(idx: Map<string, CdmLite>, freq: Map<string, number>): CdmLi
 const CYTOLOGY = (h: string) => inNum(h, 88104, 88112) || inNum(h, 88172, 88177);
 const SURG_PATH = (h: string) => inNum(h, 88300, 88309);
 const FLUID_STUDY = new Set(["89050", "89051", "89060", "82945", "84157", "83615", "82042", "87070", "87075", "87205"]);
-export interface FollowOnFamily { id: string; label: string; expectedLabel: string; floor: number; trigger: (h: string) => boolean; expected: (g: ClaimGroup) => boolean; rec: string }
+export interface FollowOnFamily { id: string; label: string; expectedLabel: string; floor: number; trigger: (h: string) => boolean; expected: (g: ClaimGroup) => boolean; expectedCode: (h: string) => boolean; rec: string }
 export const CC10_FAMILIES: FollowOnFamily[] = [
   { id: "fluid", label: "fluid procedure (thoracentesis, paracentesis, lumbar puncture, arthrocentesis)", expectedLabel: "a fluid study (cell count, chemistry, culture, crystals or cytology)", floor: 0.6,
     trigger: (h) => ["32554", "32555", "49082", "49083", "62270", "62328", "20600", "20604", "20605", "20606", "20610", "20611"].includes(h),
-    expected: (g) => some(g.codes, (h) => FLUID_STUDY.has(h) || CYTOLOGY(h)),
+    expected: (g) => some(g.codes, (h) => FLUID_STUDY.has(h) || CYTOLOGY(h)), expectedCode: (h) => FLUID_STUDY.has(h) || CYTOLOGY(h),
     rec: "Sample the cases with no fluid study: confirm in the chart whether a specimen was sent, and add the lab charges where it was. Therapeutic-only taps and joint injections send no specimen and are expected gaps." },
   { id: "path", label: "tissue-sampling procedure (biopsy, polypectomy, fine needle aspiration)", expectedLabel: "a pathology or cytology charge (88300–88309, 88104–88112, 88172–88177)", floor: 0.8,
     trigger: (h) => ["11102", "11104", "11106", "19081", "19083", "19085", "19100", "19101", "31625", "31628", "38221", "38222", "43239", "44389", "45380", "45384", "45385", "47000", "50200", "55700", "10005", "10007", "10009", "10011", "10021"].includes(h),
-    expected: (g) => some(g.codes, (h) => SURG_PATH(h) || CYTOLOGY(h)),
+    expected: (g) => some(g.codes, (h) => SURG_PATH(h) || CYTOLOGY(h)), expectedCode: (h) => SURG_PATH(h) || CYTOLOGY(h),
     rec: "Sample the cases with no pathology: confirm whether the specimen was read in-house and add the technical pathology charge. Exclude specimens sent to a reference lab that bills separately." },
   { id: "usguide", label: "central line placement", expectedLabel: "ultrasound guidance (76937)", floor: 0.4,
     trigger: (h) => ["36555", "36556", "36557", "36558", "36568", "36569"].includes(h),
-    expected: (g) => g.codes.has("76937"),
+    expected: (g) => g.codes.has("76937"), expectedCode: (h) => h === "76937",
     rec: "Sample the cases with no 76937: it is billable only with documented vessel patency, real-time needle visualization and a permanently recorded image. Add the charge where all three are in the chart." },
   { id: "cast", label: "closed fracture treatment", expectedLabel: "a cast or splint application or supply (29000–29590, Q4001–Q4051, A4570–A4590)", floor: 0.5,
     trigger: (h) => ["23500", "23505", "24500", "24505", "24650", "25500", "25530", "25600", "25605", "26600", "26605", "26720", "26725", "26750", "27750", "27752", "27786", "27788", "27808", "27810", "28470", "28475", "28490", "28510"].includes(h),
     expected: (g) => some(g.codes, (h) => inNum(h, 29000, 29590) || /^Q40([0-4]\d|5[01])$/.test(h) || ["A4570", "A4580", "A4590"].includes(h)),
+    expectedCode: (h) => inNum(h, 29000, 29590) || /^Q40([0-4]\d|5[01])$/.test(h) || ["A4570", "A4580", "A4590"].includes(h),
     rec: "Sample the cases with no cast or splint line: confirm what was applied and add the supply charge. The first cast application is included in the fracture-care code; the supplies are not." },
 ];
 
 /** Follow-on counts carried on a CC-10 result (payload.cc10), used to compare with a baseline rate. */
-export interface FollowOnCount { fam: string; n: number; hit: number; rate: number; floor: number }
+export interface FollowOnCount { fam: string; n: number; hit: number; rate: number; floor: number; volume?: "low" | "normal"; avgPaid?: number | null }
 
 /**
  * CC-10. Without `opts.all` it reports a family only when its follow-on rate is
@@ -336,7 +337,8 @@ export interface FollowOnCount { fam: string; n: number; hit: number; rate: numb
  * baseline and holds the rule as "baseline needed" when there is none. A
  * CC-10 finding is a rate gap to review, never a case-level error.
  */
-export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], opts: { all?: boolean } = {}): (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] {
+export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], opts: { all?: boolean; minProcedures?: number; normalProcedures?: number } = {}): (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] {
+  const minN = opts.minProcedures ?? RATE_MIN_CLAIMS, normalN = Math.max(minN, opts.normalProcedures ?? 10);
   const idx = cdmIndex(cdm, claims); const groups = groupClaims(claims); const out: (ConvergeRuleResult & { payload?: { cc10: FollowOnCount } })[] = [];
   for (const fam of CC10_FAMILIES) {
     let n = 0, hit = 0; const freq = new Map<string, number>();
@@ -344,8 +346,13 @@ export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], op
       const t = firstOf(g.codes, fam.trigger); if (!t) continue;
       n++; freq.set(t, (freq.get(t) || 0) + 1); if (fam.expected(g)) hit++;
     }
-    if (n < RATE_MIN_CLAIMS) continue;
+    if (n < minN) continue;
     const rate = hit / n; if (!opts.all && rate >= fam.floor) continue;
+    // The facility's average paid amount per follow-on line (values the missing count; estimated).
+    let paidSum = 0, paidN = 0;
+    for (const r of claims) if (fam.expectedCode(norm(r.hcpcs)) && Number(r.paid_amount) > 0) { paidSum += Number(r.paid_amount); paidN++; }
+    const avgPaid = paidN ? Math.round((paidSum / paidN) * 100) / 100 : null;
+    const volume: "low" | "normal" = n < normalN ? "low" : "normal";
     const line = rateAnchor(idx, freq); if (!line) continue;
     out.push({
       rule_id: `CC10.${fam.id}`, charge_item_id: line.id,
@@ -353,7 +360,7 @@ export function runProcedureFollowOnRules(cdm: CdmLite[], claims: ClaimRow[], op
       description: `${hit} of ${n} claims (${Math.round(rate * 100)}%) with a ${fam.label} also carried ${fam.expectedLabel}. That is below the provisional review threshold of ${Math.round(fam.floor * 100)}%, leaving ${n - hit} claim(s) to sample. Not every case sends a specimen or uses guidance, so this is a rate to review, not a per-claim error.`,
       severity: n >= 20 ? "medium" : "low", category: "Charge Capture — Procedure Follow-On (Rate)",
       recommendation: fam.rec,
-      ...(opts.all ? { payload: { cc10: { fam: fam.id, n, hit, rate, floor: fam.floor } } } : {}),
+      ...(opts.all ? { payload: { cc10: { fam: fam.id, n, hit, rate, floor: fam.floor, volume, avgPaid } } } : {}),
     });
   }
   return out;

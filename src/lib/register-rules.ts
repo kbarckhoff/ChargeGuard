@@ -33,6 +33,8 @@ import { anchorIndex } from "./claim-anchor";
 import type { RuleResult } from "./cdm-reference-rules";
 import { getReference, normalizeHcpcs } from "./cms-reference";
 import type { SetupFacts } from "./setup-questions";
+import { onJwjzList, jwjzVintage } from "./jwjz-reference";
+import { payerClassOf } from "./greg-model";
 import { cliaWaivedState, labNcdFor, labNcdLoaded, labNcdVintage, ncdFails } from "./reference-wave4-lookup";
 
 /** Prefix of the stand-in / not-tied anchor ids (same as scan-engine SYNTH). */
@@ -241,11 +243,25 @@ const CLAIM_META: Record<string, Meta> = {
     rec: "Review the paid lines: confirm the payer and the drug. Refund payments Medicare made in error, and make sure self-administered drugs go out as non-covered (with the right condition and occurrence codes) so the patient can be billed.",
     category: "Self-Admin Drugs (Rev 637)", severity: "high", exposure: true,
   },
+  // JW-1 (build guide Part 3H): drugs on the CMS JW and JZ policy list that are separately payable
+  // (OPPS status indicator other than N). Count only: compliance findings with no dollars.
   "JWZ.missing": {
-    title: () => "Single-dose drug billed to Medicare without JW or JZ",
-    desc: (a, e) => `${a} (a separately paid drug) was billed to Medicare on ${claimsWord(e)} with neither JW (amount discarded) nor JZ (no amount discarded). Medicare requires one of the two on separately payable drugs from single-dose containers. Paid on these lines: ${money(e.exposure)} (exposure).`,
+    title: () => "Single-dose drug billed with neither JW nor JZ",
+    desc: (a, e) => `${a} is on the CMS JW and JZ policy list (${jwjzVintage()}) and is separately payable under the OPPS (status indicator ${siOf(a) || "not N"}), and ${e.lines} line(s) on ${claimsWord(e)} for a payer the JW-1 setting covers carry neither JW (amount discarded) nor JZ (no amount discarded). One of the two is required on every line for a single-dose container drug.`,
     rec: "Report JZ when none of the single-dose container was discarded, or the administered amount plus a separate JW line for the discarded amount. Build the modifier into the pharmacy charge workflow for single-dose drugs.",
-    category: "Drug Waste JW/JZ", severity: "medium", exposure: true,
+    category: "JW JZ Modifier", severity: "medium",
+  },
+  "JWZ.jw_no_admin": {
+    title: () => "JW (discarded amount) line with no administered line",
+    desc: (a, e) => `${a} is billed with JW (the discarded amount) on ${claimsWord(e)} with no line for the same drug, claim and date that reports the administered amount. A JW line reports only what was discarded, so the administered dose is missing or the modifier is wrong. Review item.`,
+    rec: "Check the medication administration record: add the administered-amount line, or correct the modifier if the line is the administered dose (JZ when nothing was discarded).",
+    category: "JW JZ Modifier", severity: "medium",
+  },
+  "JWZ.jw_jz_both": {
+    title: () => "JW and JZ on the same drug, claim and date",
+    desc: (a, e) => `${a} is billed with both JW (an amount was discarded) and JZ (no amount was discarded) for the same drug, claim and date on ${claimsWord(e)}. The two modifiers contradict each other.`,
+    rec: "Keep JW on the discarded-amount line with the administered line unmodified, or keep JZ alone when nothing was discarded. Fix the pharmacy charge build so both cannot be applied to one dose.",
+    category: "JW JZ Modifier", severity: "medium",
   },
   "DAH.multi_initial": {
     title: () => "More than one initial drug administration on the same date",
@@ -330,8 +346,15 @@ const CLAIM_META: Record<string, Meta> = {
 };
 
 /** Every claims-extract rule. `items` is the real CDM (empty in Rapid); `ccItems` the lines claims rules attach to. */
-export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: any[]): RuleResult[] {
+export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: any[], opts?: { jwPayers?: string[]; ipClaims?: any[] | null; ptpMap?: Map<string, string | null> | null }): RuleResult[] {
   if (!claims?.length) return [];
+  // #32 modifier 25: flagged only when the most recent NCCI PTP table has the visit and procedure pair
+  // with a modifier indicator of 1 (a modifier can bypass the edit) and the visit lacks 25.
+  const ptp = opts?.ptpMap && opts.ptpMap.size ? opts.ptpMap : null;
+  const m25Edit = (visit: string, procs: string[]) => !!ptp && procs.some((p) => ptp.get(`${p}|${visit}`) === "1" || ptp.get(`${visit}|${p}`) === "1");
+  const jwSet = new Set((opts?.jwPayers?.length ? opts.jwPayers : ["medicare"]).map((x) => String(x).toLowerCase()));
+  // A blank payer counts as Medicare when Medicare is covered (the requirement may apply).
+  const jwPayerCovered = (p: any) => { const c = payerClassOf(p); return c ? jwSet.has(c) : !String(p ?? "").trim() && jwSet.has("medicare"); };
   const idx = cdmIndex(ccItems, claims);
   const hits = new Hits();
   const qwCodes = qwRequiredCodes().codes;
@@ -344,12 +367,13 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
     const inpatient = lines.some((l) => String(l.place_of_service ?? "").trim() === "21") || revs.some(isAccommodationRev);
 
     // #34 Modifier 25 same-day E/M
-    const hasProc = [...codeSet].some(isSameDayProcedure);
+    const procs = [...codeSet].filter(isSameDayProcedure);
+    const hasProc = procs.length > 0;
     for (const l of lines) {
       const h = norm(l.hcpcs);
       if (!isVisitCode(h)) continue;
       const has25 = modsOf(l).includes("25");
-      if (hasProc && !has25) hits.bump("M25.missing", h, cid);
+      if (hasProc && !has25 && m25Edit(h, procs)) hits.bump("M25.missing", h, cid);
       if (!hasProc && has25) hits.bump("M25.unsupported", h, cid);
     }
 
@@ -377,14 +401,35 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
       hits.bump("637.paid", h || "REV0637", cid, 1, num(l.paid_amount));
     }
 
-    // #24 drug waste and #26 340B: separately payable drugs on Medicare claims
+    // JW-1 discarded drug modifiers: drugs on the CMS JW and JZ list that are separately payable
+    // (status indicator other than N); payers per the JW-1 setting (Medicare Part B by default).
+    if (jwPayerCovered(payer)) {
+      const jwCodes = new Set(lines.map((l) => norm(l.hcpcs)).filter((h) => !!h && onJwjzList(h) && !!siOf(h) && siOf(h) !== "N"));
+      for (const h of jwCodes) {
+        const dl = lines.filter((l) => norm(l.hcpcs) === h);
+        const none = dl.filter((l) => !modsOf(l).some((m) => m === "JW" || m === "JZ"));
+        // Test 1: a line with neither modifier (a JW line on the same date covers its administered line).
+        const jwDates = new Set(dl.filter((l) => modsOf(l).includes("JW")).map((l) => String(l.service_date ?? "")));
+        const bare = none.filter((l) => !jwDates.has(String(l.service_date ?? "")));
+        if (bare.length) hits.bump("JWZ.missing", h, cid, bare.length);
+        const byDate = new Map<string, any[]>();
+        for (const l of dl) { const d = String(l.service_date ?? ""); (byDate.get(d) || byDate.set(d, []).get(d)!).push(l); }
+        for (const dlines of byDate.values()) {
+          const jw = dlines.filter((l) => modsOf(l).includes("JW"));
+          const jz = dlines.filter((l) => modsOf(l).includes("JZ"));
+          // Test 3: JW and JZ on the same drug, claim and date.
+          if (jw.length && jz.length) { hits.bump("JWZ.jw_jz_both", h, cid, jw.length + jz.length); continue; }
+          // Test 2: a JW line with no administered-amount line (a line without JW) for the same drug, claim and date.
+          if (jw.length && jw.length === dlines.length) hits.bump("JWZ.jw_no_admin", h, cid, jw.length);
+        }
+      }
+    }
+
+    // #26 340B: separately payable drugs on Medicare claims
     if (medicareOrUnknown(payer)) {
       const drugCodes = new Set(lines.map((l) => norm(l.hcpcs)).filter(isSeparatelyPayableDrug));
       for (const h of drugCodes) {
         const dl = lines.filter((l) => norm(l.hcpcs) === h);
-        const anyWaste = dl.some((l) => modsOf(l).some((m) => m === "JW" || m === "JZ"));
-        const paid = dl.reduce((s, l) => s + Math.max(0, num(l.paid_amount)), 0);
-        if (!anyWaste) hits.bump("JWZ.missing", h, cid, dl.length, paid);
         const no340 = dl.filter((l) => !modsOf(l).some((m) => m === "JG" || m === "TB"));
         if (no340.length) hits.bump("B340.missing", h, cid, no340.length, no340.reduce((s, l) => s + Math.max(0, num(l.paid_amount)), 0));
       }
@@ -461,7 +506,9 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
     }
   }
   const out = emit(idx, hits, CLAIM_META);
-  out.push(...billedNotInCdm(items, claims));
+  if (!ptp) out.push({ rule_id: "BLOCK.M25", charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "",
+    payload: { block: { rule: "#32", what: "Modifier 25 on a same-day visit: blocked. The NCCI procedure-to-procedure table is not loaded, and a missing modifier 25 is flagged only when the table has the visit and procedure pair with a modifier indicator.", question_id: "", owner: "Reference data (NCCI)", engine_ids: ["M25.missing"] } } } as RuleResult);
+  out.push(...billedNotInCdm(items, [...claims, ...(opts?.ipClaims || [])]));
   out.push(...claimModsMissingOnCdm(items, claims));
   return out;
 }
@@ -506,25 +553,43 @@ function claimModsMissingOnCdm(items: Item[], claims: any[]): RuleResult[] {
   return out;
 }
 
-/** #29 charge capture completeness: codes billed on claims that are not in the CDM (Full: needs the CDM). */
+/**
+ * XF-1 claims billed but not on the CDM (build guide Part 3H; her #29): every facility claim line is
+ * matched to the CDM on HCPCS plus revenue code (a line with no HCPCS on its revenue code alone).
+ * One finding per unmatched HCPCS and revenue code pair. Full tier (needs the CDM); count only.
+ */
 function billedNotInCdm(items: Item[], claims: any[]): RuleResult[] {
   if (!isRealCdm(items)) return [];
-  const inCdm = new Set(items.map((i) => norm(i.hcpcs_cpt_code)).filter(Boolean));
-  const agg = new Map<string, { lines: number; claims: Set<string>; billed: number }>();
-  for (const r of claims) {
-    const h = norm(r.hcpcs);
-    if (!h || inCdm.has(h)) continue;
-    const e = agg.get(h) || { lines: 0, claims: new Set<string>(), billed: 0 };
-    e.lines++; if (r.claim_id) e.claims.add(String(r.claim_id)); e.billed += Math.max(0, num(r.billed_amount));
-    agg.set(h, e);
+  const pairs = new Set<string>(), codes = new Set<string>(), revs = new Set<string>();
+  for (const i of items) {
+    if ((i as any).is_active === false) continue;
+    const h = norm(i.hcpcs_cpt_code), r = rev4(i.revenue_code);
+    if (r) revs.add(r);
+    if (h) { codes.add(h); pairs.add(`${h}|${r}`); }
   }
-  return [...agg.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([h, e]) => ({
-    rule_id: "BNC", charge_item_id: "",
-    title: `Billed on claims but not in the CDM: ${h}`,
-    description: `${h} appears on ${e.lines} claim line(s) (${e.claims.size} claim(s), ${money(e.billed)} billed) but no CDM line carries it. Either it is coded by HIM and dropped onto the claim (expected for soft-coded services), or it was charged outside the chargemaster, bypassing its pricing and revenue-code controls.`,
-    severity: "low", category: "Billed Not In CDM (Claims)",
-    recommendation: `Confirm how ${h} reaches the claim. If it is charged outside the chargemaster, build it in the CDM with a reviewed price and revenue code; if HIM codes it, no change.`,
-  }));
+  const agg = new Map<string, { h: string; r: string; lines: number; claims: Set<string>; billed: number; payers: Set<string> }>();
+  for (const l of claims) {
+    const h = norm(l.hcpcs), r = rev4(l.rev_code);
+    if (!h && !r) continue;
+    if (h ? pairs.has(`${h}|${r}`) : revs.has(r)) continue;
+    const k = `${h}|${r}`;
+    const e = agg.get(k) || { h, r, lines: 0, claims: new Set<string>(), billed: 0, payers: new Set<string>() };
+    e.lines++; if (l.claim_id) e.claims.add(String(l.claim_id)); e.billed += Math.max(0, num(l.billed_amount));
+    if (l.payer) e.payers.add(String(l.payer));
+    agg.set(k, e);
+  }
+  return [...agg.values()].sort((a, b) => a.h.localeCompare(b.h) || a.r.localeCompare(b.r)).map((e) => {
+    const what = e.h ? `${e.h} on revenue code ${e.r || "(none)"}` : `revenue code ${e.r} (no HCPCS)`;
+    const where = !e.h ? "No CDM line carries this revenue code." : codes.has(e.h) ? `${e.h} is on the CDM, but not with revenue code ${e.r || "(none)"}.` : `${e.h} is not on the CDM at any revenue code.`;
+    return {
+      rule_id: "BNC", charge_item_id: "",
+      title: `Billed on claims but not on the CDM: ${what}`,
+      description: `${what} appears on ${e.lines} claim line(s) on ${e.claims.size} claim(s) (${[...e.payers].slice(0, 4).join(", ") || "payer not given"}) with no matching CDM line. ${where} The charge reached the claim outside the chargemaster, so its price and revenue-code controls were bypassed.`,
+      severity: "low", category: "Billed Not In CDM (Claims)",
+      recommendation: `Find how ${e.h || "the line"} reaches the claim (manual charge entry, an interface, or a coding tool). Build it on the CDM with a reviewed price and revenue code, or correct the revenue code on the charge.`,
+      payload: { hcpcs: e.h, rev: e.r, claims: [...e.claims].sort(), lines: e.lines, billed: Math.round(e.billed * 100) / 100, value_note: "Count only: the claim was billed and paid outside the chargemaster; the fix is a CDM build." },
+    } as RuleResult;
+  });
 }
 
 // ══════════════════════════════════════════════════════════════

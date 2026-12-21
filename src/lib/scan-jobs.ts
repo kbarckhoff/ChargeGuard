@@ -657,11 +657,13 @@ export function findingRow(f: EngineFinding, ctx: { jobId: string; auditId: stri
     part2_redacted: !!f.part2_redacted,
     // supabase-greg-answers-migration.sql; stripped on write when the columns are not there yet (stageWrite).
     value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null,
+    // supabase-cdm-review-migration.sql; stripped on write when the columns are not there yet.
+    register_id: f.register_id ?? null, threshold_used: f.threshold_used ?? null, dollar_basis: f.dollar_basis ?? null,
   };
 }
 
 /** findings columns added by supabase-greg-answers-migration.sql (optional on write). */
-export const GREG_ANSWERS_FINDING_COLS = ["value_note", "secondary_dept", "gross_by_payer"] as const;
+export const GREG_ANSWERS_FINDING_COLS = ["value_note", "secondary_dept", "gross_by_payer", "register_id", "threshold_used", "dollar_basis"] as const;
 
 /**
  * CC-10 baseline from the client's earlier engagements (audits.metadata.follow_on_counts),

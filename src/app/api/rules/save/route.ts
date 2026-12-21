@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { fail, wsAdminRequest } from "@/lib/route-helpers";
-import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
+import { fillRuleMeta, inWorkspace, seedRuleLibrary } from "@/lib/rule-library";
 import { CONFIDENCES } from "@/lib/greg-model";
 import { signatureForValidation } from "@/lib/rule-revalidation";
 
@@ -22,6 +22,8 @@ export async function POST(request: Request) {
   const ruleId = String(b?.rule_id || "");
   if (!ruleId) return fail("Missing rule");
 
+  // Register rules added after the workspace was seeded (XF-1, JW-1, ...) get their row first.
+  await seedRuleLibrary(admin, workspaceId, userId).catch(() => null);
   const { data: cur, error: e0 } = await inWorkspace(admin.from("rule_sources").select("*").eq("rule_id", ruleId), workspaceId).maybeSingle();
   if (e0) return fail("The rule_sources table is missing. Run supabase-greg-model-migration.sql.", 409);
   if (!cur) return fail("Rule not found", 404);

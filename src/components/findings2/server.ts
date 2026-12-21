@@ -8,7 +8,7 @@ import { resolveActiveOrg } from "@/lib/active-org";
 import { part2SafeAll } from "@/lib/part2";
 import { isMissingColumnError, normalizeTier, type Tier } from "@/lib/greg-model";
 import {
-  LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, reportSections, normStatus,
+  LIGHT_COLS, NOT_TIED, CDM_FIELDS, CDM_FIELD_SET, isTied, tabOf, typeKeyOf, refOf, regOf, reportSections, normStatus,
   type LightFinding, type CdmColumn, type ColumnsSource, type RuleSourceInfo, type FindingType,
 } from "./lib";
 export type { RuleSourceInfo, FindingType };
@@ -159,7 +159,7 @@ export function summarize(findings: LightFinding[]) {
     let t = types.get(key);
     // A type counts as tied when any of its findings sits on a CDM line; untied counts the rest.
     if (t) { t.count++; if (tied) t.tied = true; }
-    else { t = { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: refOf(f), count: 1, tied, untied: 0, lines: 0, open: 0, owner: f.owner_dept || null, net: 0 }; types.set(key, t); }
+    else { t = { key, label: f.category || f.title || f.rule_id || "Finding", tab, ref: regOf(f), count: 1, tied, untied: 0, lines: 0, open: 0, owner: f.owner_dept || null, net: 0 }; types.set(key, t); }
     if (!tied) t.untied = (t.untied || 0) + 1;
     if (f.charge_item_id) { const s = linesOf.get(key) || new Set<string>(); s.add(f.charge_item_id); linesOf.set(key, s); }
     const st = normStatus(f.client_status);

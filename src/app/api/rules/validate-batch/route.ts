@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { fail, wsAdminRequest } from "@/lib/route-helpers";
-import { fillRuleMeta, inWorkspace } from "@/lib/rule-library";
+import { fillRuleMeta, inWorkspace, seedRuleLibrary } from "@/lib/rule-library";
 import { refSignatures, ruleSignature, sigText } from "@/lib/rule-revalidation";
 
 export const runtime = "nodejs";
@@ -26,6 +26,8 @@ export async function POST(request: Request) {
   const checkedOn = txt(b.checked_on, 10);
   if (!checkedOn || !/^\d{4}-\d{2}-\d{2}$/.test(checkedOn)) return fail("Pick the date the rules were checked.");
 
+  // Register rules added after the workspace was seeded (XF-1, JW-1, ...) get their row first.
+  await seedRuleLibrary(admin, workspaceId, userId).catch(() => null);
   const { data: cur, error: e0 } = await inWorkspace(admin.from("rule_sources").select("rule_id, source, link, version_checked").in("rule_id", ids), workspaceId);
   if (e0) return fail("The rule_sources table is missing. Run supabase-greg-model-migration.sql.", 409);
   const found = new Map(((cur || []) as any[]).map((x) => [String(x.rule_id), x]));

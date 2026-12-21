@@ -69,6 +69,7 @@ export default async function FindingsPage({ searchParams }: { searchParams: Pro
     locked: a.status === "completed",
     totalLines: lineCount || 0,
     totalFindings: all.rows.length,
+    internalOnlyCount: all.rows.filter((f: any) => f.client_status === "internal_only").length,
     notTiedCount: sum.notTied,
     columns: cols.columns,
     columnsSource: cols.source,

@@ -4,7 +4,7 @@ import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, MoreVertical, X
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ASK_LEVELS, CLIENT_STATUSES, EMPTY_FILTERS, EXCLUDE_REASONS, LEVEL_FILTERS, NOT_TIED, OPEN_STATUSES, PAGE_SIZE,
-  STATUS_FILTER_LABEL, XCOLS, cellValue, fmt$, fmtPrice, hasFindingFilter, lineStatus, moneyLabel, normStatus, refOf, tabOf,
+  STATUS_FILTER_LABEL, XCOLS, cellValue, fmt$, fmtPrice, hasFindingFilter, lineStatus, moneyLabel, normStatus, refOf, regOf, tabOf,
   type CdmColumn, type ColumnsSource, type FindingFilters, type FindingType, type FullFinding, type LightFinding, type RuleSourceInfo,
 } from "./lib";
 import { Chk, F2Styles, Field, Ico, StatusChip, Toast } from "./ui";
@@ -13,11 +13,13 @@ import { FindingDrawer, postUpdate } from "./FindingDrawer";
 export interface FindingsMeta {
   auditId: string;
   userId: string;
-  tier: "rapid" | "full" | "remediation";
+  tier: "cdm_review" | "rapid" | "full" | "remediation";
   tierName: string;
   locked: boolean;
   totalLines: number;
   totalFindings: number;
+  /** Findings held internal (internal-only rules and rules not validated yet): counted in the total, never sent to the client. */
+  internalOnlyCount?: number;
   notTiedCount: number;
   columns: CdmColumn[];
   columnsSource: ColumnsSource;
@@ -509,7 +511,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
                 <td onClick={(e) => { e.stopPropagation(); toggleSel(f.id); }}><Chk on={sel.includes(f.id)} label="Select finding" /></td>
                 <td style={{ fontWeight: 600, color: "#0F172A" }} title={f.title || ""}>{f.title || f.client_issue}</td>
                 <td>{tabOf(f)}</td>
-                <td className="mono">{refOf(f)}</td>
+                <td className="mono">{regOf(f)}</td>
                 <td title={f.basis || ""}>{f.basis}</td>
                 <td>{f.owner_dept}</td>
                 <td className="r num">{moneyLabel(f)}</td>
@@ -701,7 +703,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
                 <tr key={x.id} className={drawer?.finding.id === x.id ? "sel" : ""} onClick={() => setDrawer({ finding: x, line: L })}>
                   <td style={{ fontWeight: 600, color: "#0F172A" }} title={x.title || ""}>{x.title || x.client_issue}</td>
                   <td>{tabOf(x)}</td>
-                  <td className="mono">{refOf(x)}</td>
+                  <td className="mono">{regOf(x)}</td>
                   <td>{x.owner_dept}</td>
                   <td className="r num">{moneyLabel(x)}</td>
                   <td>{s === "internal_only" ? "Internal only" : s === "excluded" ? "Removed" : x.owner_dept}</td>
@@ -800,7 +802,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
       : `${meta.columns.length} standard columns (the file's headers weren't saved at import)`;
   const caption = filters.report === NOT_TIED
       ? "Findings that come from a pattern or a rate, not one CDM line"
-      : `${meta.fileName || "Main CDM"} · ${meta.totalLines.toLocaleString()} lines · ${srcNote} · ${meta.totalFindings.toLocaleString()} findings`;
+      : `${meta.fileName || "Main CDM"} · ${meta.totalLines.toLocaleString()} lines · ${srcNote} · ${meta.totalFindings.toLocaleString()} findings in ${meta.findingTypes.length.toLocaleString()} finding type${meta.findingTypes.length === 1 ? "" : "s"}${meta.internalOnlyCount ? ` (${meta.internalOnlyCount.toLocaleString()} internal only, not sent to the client)` : ""}`;
 
   return (
     <div className="flex-1 flex min-h-0 bg-[#F4F6F9] text-[13px] text-[#1E293B]">

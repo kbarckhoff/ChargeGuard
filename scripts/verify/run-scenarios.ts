@@ -76,7 +76,7 @@ const OPPS_ONLY = new Set(RULE_CATALOG.flatMap((g) => g.items).filter((i) => i.f
 const routeOf = (id: string) => require("@/lib/greg-model").routeFinding(id, null) as string;
 const lineCode = (f: EngineFinding) => f.charge_code || (f.result.charge_item_id || "").replace(/^claims:/, "");
 const isLevel = (f: EngineFinding) => /^X[1-4]\./.test(f.rule_id);
-const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M Level Distribution", "FLAG – Surgery Level Distribution", "FLAG – Endoscopy Level Distribution"]);
+const LEVEL_TABS = new Set(["FLAG - ED Level Mix", "FLAG - OP E/M Level Mix", "FLAG - Surgery Level Mix", "FLAG - Endoscopy Level Mix"]);
 
 (async () => {
   const EXP_PATH = path.join(GOLDEN, "expected.json");
@@ -169,7 +169,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
           check(`${label}: rapid runs only the rules marked Rapid or Rapid and Full in the register`, out.findings.every((f) => engineRuleRunsInTier(f.rule_id, "rapid")), out.findings.filter((f) => !engineRuleRunsInTier(f.rule_id, "rapid")).map((f) => f.rule_id));
           check(`${label}: rapid ED level distribution says why there is no peer comparison`, out.findings.filter((f) => f.rule_id === "X1.dist").every((f) => /Full Diagnostic/.test(f.result.description)));
         }
-        check(`${label}: every tier ties each finding to a real CDM line or marks it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.report_tab === NOT_TIED)));
+        check(`${label}: every tier ties each finding to a real CDM line or marks it not tied`, out.findings.every((f) => f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.rule_id === "BNC" ? f.report_tab === "FLAG - Billed Not in CDM" : f.report_tab === NOT_TIED)), out.findings.filter((f) => !(f.line_tied ? !!f.charge_item_id && !!f.charge_code : f.charge_item_id === null && (isLevel(f) ? LEVEL_TABS.has(f.report_tab) : f.rule_id === "BNC" ? f.report_tab === "FLAG - Billed Not in CDM" : f.report_tab === NOT_TIED))).map((f) => [f.rule_id, f.report_tab, f.line_tied]).slice(0, 5));
         if (fac === "pro_fee") check(`${label}: pro-fee drops every OPPS/UB-04 rule`, out.findings.every((f) => !OPPS_ONLY.has(f.rule_id)), out.findings.filter((f) => OPPS_ONLY.has(f.rule_id)).map((f) => f.rule_id));
         // client-facing contract
         const cf = out.findings.filter((f) => isClientFacing(f));
@@ -467,7 +467,14 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const none = (rs: any[], prefix: string) => !rs.some((r) => r.rule_id.startsWith(prefix));
 
     // #34 modifier 25 (both directions)
-    check("M25.missing fires: clinic visit + debridement, no 25", has(fired([cl("A", "G0463", { rev: "0510" }), cl("A", "11042", { rev: "0761" })]), "M25.missing", "G0463"));
+    {
+      const m25c = [cl("A", "G0463", { rev: "0510" }), cl("A", "11042", { rev: "0761" })];
+      const withPtp = runRegisterClaimsRules([], rapidStandInItems(m25c), m25c, { ptpMap: new Map([["11042|G0463", "1"]]) });
+      check("M25.missing fires: clinic visit + debridement, no 25, NCCI pair with modifier indicator 1", has(withPtp, "M25.missing", "G0463"));
+      const noEdit = runRegisterClaimsRules([], rapidStandInItems(m25c), m25c, { ptpMap: new Map([["99999|G0463", "1"]]) });
+      check("M25.missing does not fire when the NCCI table has no edit for the pair", !has(noEdit, "M25.missing"));
+      check("M25 is blocked with the reason when the NCCI table is not loaded", fired(m25c).some((r) => r.rule_id === "BLOCK.M25") && !has(fired(m25c), "M25.missing"));
+    }
     check("M25 clean: visit with 25 + procedure", none(fired([cl("A", "G0463", { rev: "0510", m1: "25" }), cl("A", "11042", { rev: "0761" })]), "M25."));
     check("M25.unsupported fires: 25 on a visit with no procedure", has(fired([cl("A", "G0463", { m1: "25" }), cl("A", "71046")]), "M25.unsupported", "G0463"));
     check("M25 clean: visit + x-ray (packaged), no 25", none(fired([cl("A", "G0463"), cl("A", "71046")]), "M25."));
@@ -518,8 +525,9 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     check("SKIN.claim_no_product fires: application with no product", has(fired([cl("A", "15271"), cl("A", "15272")]), "SKIN.claim_no_product", "15271"));
     check("SKIN clean: application with a product", none(fired([cl("A", "15271"), cl("A", "Q4101")]), "SKIN."));
     const cdm1 = [{ id: "L1", procedure_number: "1", hcpcs_cpt_code: "99213", revenue_code: "0510", gross_charge: 100 }];
-    const bnc = runRegisterClaimsRules(cdm1 as any, cdm1 as any, [cl("A", "88305"), cl("A", "99213")]);
-    check("BNC fires for a billed code not in the CDM (88305), not for one in it", bnc.filter((r) => r.rule_id === "BNC").length === 1 && /88305/.test(bnc.find((r) => r.rule_id === "BNC")!.title));
+    const bnc = runRegisterClaimsRules(cdm1 as any, cdm1 as any, [cl("A", "88305", { rev: "0310" }), cl("A", "99213", { rev: "0510" }), cl("B", "99213", { rev: "0450" }), cl("C", "88305", { rev: "0310" })]);
+    const bncT = bnc.filter((r) => r.rule_id === "BNC").map((r) => r.title).sort();
+    check("XF-1 (BNC) matches HCPCS plus revenue code: one finding per unmatched pair (88305/0310 twice = one; 99213/0450), not the matched 99213/0510", bncT.length === 2 && /88305 on revenue code 0310/.test(bncT.join()) && /99213 on revenue code 0450/.test(bncT.join()), bncT);
     check("BNC does not run without a real CDM (Rapid stand-ins)", none(fired([cl("A", "88305")]), "BNC"));
 
     // CDM rules
@@ -544,12 +552,12 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
 
     // Register mapping (ref, tab, owner)
     const MAP: [string, string, string][] = [
-      ["M25.missing", "#34", "7 Modifier 25 Same-Day EM"], ["OBS.under8", "#33", "14 Observation SI=N"], ["IPO.claim", "#25", "15 Inpatient-Only IPO"], ["IPO.cdm", "#25", "15 Inpatient-Only IPO"],
-      ["SIA.above", "#9", "17 SI=A Non-OPPS"], ["637.paid", "#15", "30 Self-Admin Drugs Rev637"], ["637.exception", "#16", "30 Self-Admin Drugs Rev637"], ["JWZ.missing", "#24", "31 Drug Waste JW-JZ"],
-      ["B340.missing", "#26", "32 340B Modifiers JG-TB"], ["QW.missing", "#1 QW", "6 Modifier Issues"], ["MN.review", "#30", "36 Medical Necessity"], ["COB.mammo_no_gg", "#23", "37 Co-Billing Patterns"],
-      ["DAH.multi_initial", "#39", "44 Drug Admin Hierarchy"], ["SHC.hardcoded", "#42", "47 Soft vs Hard Code"], ["GOV.log", "#28", "Governance Log (proposed)"], ["BNC", "#29", "Charge Capture Completeness (proposed)"],
-      ["CNIC", "#29", "Charge Capture Completeness (proposed)"], ["C25", "#34", "7 Modifier 25 Same-Day EM"], ["SKIN.no_product", "#45", "FLAG – Skin Substitutes (CTP)"], ["BLOOD.none", "#46", "FLAG – Blood Products (P9xxx)"],
-      ["PBD.missing", "#47", "FLAG – PBD Location Modifiers"], ["CC9.rb_over", "CC-9", "FLAG – Room and Board Units"],
+      ["M25.missing", "#34", "FLAG - Modifier 25 Same-Day EM"], ["OBS.under8", "#33", "FLAG - Observation SI=N"], ["IPO.claim", "#25", "FLAG - Inpatient-Only IPO"], ["IPO.cdm", "#25", "FLAG - Inpatient-Only IPO"],
+      ["SIA.above", "#9", "FLAG - SI=A Non-OPPS"], ["637.paid", "#15", "FLAG - Self-Admin Drugs Rev637"], ["637.exception", "#16", "FLAG - Self-Admin Drugs Rev637"], ["JWZ.missing", "JW-1", "FLAG - JW JZ Modifier"],
+      ["B340.missing", "#26", "FLAG - 340B Modifiers JG-TB"], ["QW.missing", "#1 QW", "FLAG - Modifier Issues"], ["MN.review", "#30", "FLAG - Medical Necessity"], ["COB.mammo_no_gg", "#23", "FLAG - Co-Billing Patterns"],
+      ["DAH.multi_initial", "#39", "FLAG - Drug Admin Hierarchy"], ["SHC.hardcoded", "#42", "FLAG - Soft vs Hard Code"], ["GOV.log", "#28", "FLAG - CDM Governance Review"], ["BNC", "XF-1", "FLAG - Billed Not in CDM"],
+      ["CNIC", "XF-1", "FLAG - Billed Not in CDM"], ["C25", "#34", "FLAG - Modifier 25 Same-Day EM"], ["SKIN.no_product", "#45", "FLAG - Skin Substitutes (CTP)"], ["BLOOD.none", "#46", "FLAG - Blood Products (P9xxx)"],
+      ["PBD.missing", "#47", "FLAG - PBD Location Modifiers"], ["CC9.rb_over", "CC-9", "FLAG - Room and Board Units"],
     ];
     const badMap = MAP.filter(([id, ref, tab]) => gregRefFor(id, null) !== ref || reportTabFor(id, null, true) !== tab);
     check("every register engine id maps to its register ref and report tab", badMap.length === 0, badMap);
@@ -559,12 +567,14 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const b = base.findings;
     const paid637 = b.filter((f) => f.rule_id === "637.paid");
     check("637.paid (golden): one not-tied finding on revenue code 0637 lines, exposure only", paid637.length === 1 && !paid637[0].line_tied && /REV0637/.test(paid637[0].basis || "") && paid637[0].level === "compliance" && Number(paid637[0].result.financial_impact) > 0 && paid637[0].net_realizable == null);
-    const expo = b.filter((f) => ["IPO.claim", "637.paid", "JWZ.missing", "B340.missing"].includes(f.rule_id));
-    check("exposure rules (inpatient-only, 0637 paid, JW/JZ, 340B) carry paid amounts as compliance exposure, never net", expo.length === 4 && expo.every((f) => f.level === "compliance" && f.client_status === "included" && Number(f.result.financial_impact) > 0 && f.gross_scope == null && f.net_realizable == null), expo.map((f) => [f.rule_id, f.level, f.result.financial_impact]));
+    const expo = b.filter((f) => ["IPO.claim", "637.paid", "B340.missing"].includes(f.rule_id));
+    check("JW-1 is count only (no exposure dollars)", b.filter((f) => f.rule_id.startsWith("JWZ.")).every((f) => !f.result.financial_impact && f.level === "compliance"));
+    check("exposure rules (inpatient-only, 0637 paid, 340B) carry paid amounts as compliance exposure, never net", expo.length === 3 && expo.every((f) => f.level === "compliance" && f.client_status === "included" && Number(f.result.financial_impact) > 0 && f.gross_scope == null && f.net_realizable == null), expo.map((f) => [f.rule_id, f.level, f.result.financial_impact]));
     const NEW_IDS = /^(M25\.|OBS\.|IPO\.|SIA\.above|637\.(paid|exception)|JWZ\.|B340\.|QW\.|MN\.|COB\.|DAH\.|SHC\.|GOV\.|BNC$|SKIN\.|BLOOD\.|PBD\.|CC9\.)/;
     check("no register rule adds dollars to the net recurring headline (no '$' level)", b.filter((f) => NEW_IDS.test(f.rule_id)).every((f) => f.level !== "$" && f.net_realizable == null));
     check("CC9 room and board (golden): over and under, not tied (revenue code 0120)", ["CC9.rb_over", "CC9.rb_under"].every((id) => b.some((f) => f.rule_id === id && !f.line_tied && /REV0120/.test(f.basis || ""))));
-    check("BNC (golden): 88305, A9585, G0121 billed but not in the CDM, not tied, internal", JSON.stringify(b.filter((f) => f.rule_id === "BNC").map((f) => f.result.title.split(": ")[1]).sort()) === JSON.stringify(["88305", "A9585", "G0121"]) && b.filter((f) => f.rule_id === "BNC").every((f) => !f.line_tied && f.client_status === "internal_only"));
+    const bncG = b.filter((f) => f.rule_id === "BNC");
+    check("XF-1 (golden): 88305, A9585 and G0121 among the billed pairs not on the CDM, not tied, on its own tab, client-facing count only", ["88305", "A9585", "G0121"].every((h) => bncG.some((f) => f.result.title.includes(`: ${h} on revenue code`))) && bncG.every((f) => !f.line_tied && f.report_tab === "FLAG - Billed Not in CDM" && f.client_status === "included" && f.level === "compliance"), bncG.map((f) => f.result.title));
     const gov = b.filter((f) => f.rule_id === "GOV.log");
     check("governance log: one per engagement, internal only, built from the setup answers", gov.length === 1 && gov[0].client_status === "internal_only" && gov[0].level === "none" && !gov[0].line_tied && /Setup answers on file: Reporting period/.test(gov[0].result.description), gov.map((f) => f.result.description));
     const gov0 = run("full", "short_term_acute", false).findings.find((f) => f.rule_id === "GOV.log");
@@ -573,7 +583,8 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const rIds = new Set(run("rapid", "short_term_acute", true).findings.map((f) => f.rule_id));
     check("Rapid runs the claims-only register rules (modifier 25, observation, inpatient-only, 0637 paid, JW/JZ, drug admin, room and board)", ["M25.missing", "M25.unsupported", "OBS.under8", "OBS.no_visit", "OBS.no_hours", "IPO.claim", "637.paid", "JWZ.missing", "DAH.multi_initial", "CC9.rb_over", "CC9.rb_under"].every((id) => rIds.has(id)), [...rIds]);
     check("Rapid does not run the Full register rules (340B, QW, medical necessity, co-billing, skin substitutes, pricing)", ![...rIds].some((id) => /^(B340|QW|MN|COB|SKIN|SHC|GOV|BLOOD|PBD|SIA|MK\.|PVP\.|U$)/.test(id)), [...rIds]);
-    check("Rapid runs the register's Rapid and Rapid-and-Full CDM checks (retired #20, panels #38, add-on #19, inpatient-only #25, Rev 637 #16, billed not in CDM #29)", ["12", "L1", "A1", "IPO.cdm", "637.exception", "BNC"].every((id) => rIds.has(id)), [...rIds]);
+    check("Rapid runs the register's Rapid and Rapid-and-Full CDM checks (retired #20, panels #38, add-on #19, inpatient-only #25, Rev 637 #16)", ["12", "L1", "A1", "IPO.cdm", "637.exception"].every((id) => rIds.has(id)), [...rIds]);
+    check("XF-1 (billed not on the CDM) runs in Full only", !rIds.has("BNC"));
     // Gates: an unanswered question blocks (no guess)
     const minus = (q: string) => { const f: Record<string, any> = { ...ALL_FACTS }; delete f[q]; return f; };
     for (const [q, rule, gid, tier] of [["q4", "#26", "B340.missing", "full"], ["q5", "#24", "JWZ.missing", "full"], ["q5", "#24", "JWZ.missing", "rapid"], ["q7", "#45", "SKIN.no_product", "full"], ["q8", "#1 QW", "QW.missing", "full"], ["q13", "#30", "MN.review", "full"], ["q16", "#46", "BLOOD.none", "full"], ["q19", "#47", "PBD.missing", "full"]] as [string, string, string, Tier][]) {
@@ -618,7 +629,8 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
       check(`1: ${id} is count-only and client-facing (Not valued), never valued`, fs2.length > 0 && fs2.every((f) => f.level === "none" && f.client_status === "included" && f.net_realizable == null && !!f.value_note), fs2.map((f) => [f.level, f.client_status, f.net_realizable]));
     }
     check("1: coding edits (NCCI, modifier 25) route to PFS / HIM", ["NCCI.ptp.0", "NCCI.mue", "M25.missing"].every((id) => byId(id).every((f) => f.owner_dept === "PFS / HIM")));
-    for (const id of ["GOV.log", "15", "8.Q", "RVU.low", "X1.dist", "BNC", "NC", "PC.packaged", "PC.multiline"]) {
+    check("1: XF-1 (BNC) is a client-facing count-only compliance finding", byId("BNC").length > 0 && byId("BNC").every((f) => f.client_status === "included" && f.net_realizable == null));
+    for (const id of ["GOV.log", "15", "8.Q", "RVU.low", "X1.dist", "NC", "PC.packaged", "PC.multiline"]) {
       const fs2 = byId(id);
       check(`1: ${id} stays internal only (not an action for the hospital)`, fs2.length > 0 && fs2.every((f) => f.client_status === "internal_only"), fs2.map((f) => f.client_status));
     }
@@ -697,7 +709,7 @@ const LEVEL_TABS = new Set(["FLAG – ED Level Distribution", "FLAG – OP E/M L
     const bl = followOnBaselineFrom([{ fluid: { n: 10, hit: 9 } }, { fluid: { n: 10, hit: 8 } }]);
     const withBase = run("full", "short_term_acute", true, full, { followOnBaseline: bl });
     const cc10 = withBase.findings.filter((f) => f.rule_id === "CC10.fluid");
-    check("6: with a baseline (two earlier periods, 85%): the joint procedure without a fluid study fires on 36020610 as a rate gap", cc10.length === 1 && cc10[0].charge_code === "36020610" && /baseline rate is 85%/.test(cc10[0].result.description) && /rate gap to review, not a per-claim error/.test(cc10[0].result.description) && cc10[0].level === "none" && cc10[0].net_realizable == null, cc10.map((f) => f.result.description));
+    check("6: with a baseline (two earlier periods, 85%): the joint procedure without a fluid study fires on 36020610 as a rate gap", cc10.length === 1 && cc10[0].charge_code === "36020610" && /Expected rate 85%/.test(cc10[0].result.description) && /rate gap to review, not a per-claim error/.test(cc10[0].result.description) && cc10[0].level === "none" && cc10[0].net_realizable == null, cc10.map((f) => f.result.description));
     check("6: with a partial baseline the families without one stay blocked", (withBase.blockedRules.find((x) => x.rule === "CC-10")?.engine_ids || []).every((id) => id !== "CC10.fluid") && withBase.blockedRules.some((x) => x.rule === "CC-10"));
     const lowBase = run("full", "short_term_acute", true, full, { followOnBaseline: followOnBaselineFrom([{ fluid: { n: 10, hit: 0 } }, { fluid: { n: 10, hit: 0 } }]) });
     check("6: a rate at or above the baseline is not a finding", !lowBase.findings.some((f) => f.rule_id === "CC10.fluid"));

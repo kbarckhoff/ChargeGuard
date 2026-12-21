@@ -126,7 +126,7 @@ export const SETUP_GATES: SetupGate[] = [
   { rule: "Locality", what: "Fee-schedule pricing at the facility's locality (markup band, SI=A)", questions: ["q1"], engineIds: ["U", "MK.high", "SIA"] },
   { rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis (340B or ASP plus 6%)", questions: ["q4"], engineIds: ["15.ASP", "PBU"] },
   { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: ["B340.missing"] },
-  { rule: "#24", what: "Drug waste modifiers (JW, JZ)", questions: ["q5"], engineIds: ["JWZ.missing"] },
+  { rule: "#24", what: "Discarded drug modifiers JW and JZ (JW-1)", questions: ["q5"], engineIds: ["JWZ.missing", "JWZ.jw_no_admin", "JWZ.jw_jz_both"] },
   { rule: "#12/#18", what: "Formulary billing-unit and inactive-drug checks", questions: ["q6"], engineIds: ["UOM", "PBU", "INF"] },
   { rule: "#45", what: "Skin substitutes and invoice-priced products", questions: ["q7"], engineIds: ["SKIN.no_product", "SKIN.addon_zero", "SKIN.claim_no_product"] },
   { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: ["QW.missing"] },

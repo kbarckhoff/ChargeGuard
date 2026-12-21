@@ -9,6 +9,7 @@ import { getReference, normalizeHcpcs } from "./cms-reference";
 import { RADIOLOGY_LATERALITY } from "./structural-rules";
 import { DEFAULT_THRESHOLDS, type RuleThresholds } from "./rule-thresholds";
 import type { RuleResult } from "./cdm-reference-rules";
+import { controlledSchedule } from "./controlled-substances";
 
 export interface HygieneInputs {
   items: any[];
@@ -65,6 +66,15 @@ function unlistedKind(h: string, desc: string): string | null {
   if (/unlisted|unclassified|not otherwise (classified|specified)|\bnoc\b/i.test(desc) && /^([A-Z]\d{4}|\d{5})$/.test(h)) return /^\d/.test(h) ? "unlisted CPT code" : "miscellaneous HCPCS code";
   return null;
 }
+
+// ── HY-4: a description made only of generic words ("OR misc", "Misc supply") ──
+const GENERIC_WORDS = new Set(["or", "misc", "misc.", "miscellaneous", "other", "others", "supply", "supplies", "sup", "charge", "charges", "fee", "fees", "item", "items", "general", "gen", "sundry", "sundries", "service", "services", "svc", "svcs", "unlisted", "various", "chg", "chgs", "dept", "department", "-", "&", "/"]);
+export function isGenericDescription(desc: string): boolean {
+  const words = String(desc || "").toLowerCase().replace(/[(),]/g, " ").split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.length <= 4 && words.every((w) => GENERIC_WORDS.has(w)) && words.some((w) => /^misc|^other|^supp|^sundr|^unlisted|^various|^general/.test(w));
+}
+/** An operating room / surgery line (revenue code 036X or 049X, or a surgery / OR department). */
+const isOrLine = (it: any, rev: string) => /^0(36|49)\d$/.test(rev) || /\b(surg|surgery|surgical|o\.?r\.?|operating)\b/i.test(str(it.department ?? it.raw_data?.["Department"]));
 
 // ── HY-10: primary/initial codes and the add-on/subsequent code that should sit beside them ──
 const CODE_FAMILIES: [string, string, string][] = [
@@ -155,15 +165,46 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
       });
     }
 
+    // HY-4 / HY-5 on OR lines: ranked by annual billed charges from the R&U; at or above the priority
+    // cutoff (Client settings, default $5,000) a line is high priority; under it, it stays listed as lower priority.
+    const orPri = () => {
+      if (!isOrLine(it, rev || "")) return null;
+      const gross = num(usage.get(codeOf(it))?.gross);
+      const high = gross >= th.miscPriorityCharges;
+      return { priority: high ? "high" : "lower", annual_billed: hasRu ? gross : null, cutoff: th.miscPriorityCharges,
+        note: hasRu ? ` Annual billed charges (R&U): $${Math.round(gross).toLocaleString("en-US")}; ${high ? "at or above" : "under"} the $${th.miscPriorityCharges.toLocaleString("en-US")} priority cutoff (${high ? "high priority" : "lower priority"}).` : " No R&U loaded, so the line is not ranked by billed charges." };
+    };
+    // The specific code that probably fits: another active CDM line with the same description and a specific code.
+    const specificFor = () => {
+      const d = str(it.charge_description).toLowerCase();
+      const o = d ? items.find((x: any) => x.id !== it.id && str(x.charge_description).toLowerCase() === d && normalizeHcpcs(x.hcpcs_cpt_code) && !unlistedKind(normalizeHcpcs(x.hcpcs_cpt_code), "")) : null;
+      return o ? normalizeHcpcs(o.hcpcs_cpt_code) : null;
+    };
+    // HY-4: generic wording the structural check (exact "misc", "supply", ...) does not catch.
+    if (isGenericDescription(str(it.charge_description)) && !["misc", "other", "supply", "charge", "fee", "item"].includes(str(it.charge_description).toLowerCase())) {
+      const pri = orPri();
+      push({
+        rule_id: "HY4.generic", charge_item_id: it.id,
+        title: `Generic charge description "${str(it.charge_description)}"${pri?.priority === "lower" ? " (lower priority)" : ""} - ${codeOf(it)}`,
+        description: `${label(it)}: the description is generic wording that does not say what the service or supply is, so it cannot be priced, coded or reviewed.${pri?.note || ""}`,
+        severity: pri?.priority === "lower" ? "low" : "medium", category: "Description Quality",
+        recommendation: "Rename the line to the specific service or supply (and assign the specific code), or inactivate it and route the charges to specific lines.",
+        payload: pri ? { or_priority: pri } : undefined,
+      });
+    }
+
     // HY-5: unlisted CPT or miscellaneous HCPCS.
     if (h) {
       const kind = unlistedKind(h, str(ref?.short_desc));
+      const pri = kind ? orPri() : null;
+      const fit = kind ? specificFor() : null;
       if (kind) push({
         rule_id: "HY-5", charge_item_id: it.id,
-        title: `${kind === "unlisted CPT code" ? "Unlisted CPT" : "Miscellaneous HCPCS"} ${h} - ${codeOf(it)}`,
-        description: `${label(it)} carries ${kind} ${h}. These codes pay by manual review and need documentation with the claim; a specific code often fits.${/^J/.test(h) && !str(it.ndc_code) ? " The drug line has no NDC, which a miscellaneous J-code needs on the claim (rule #30)." : ""}`,
-        severity: "medium", category: "Unlisted Codes",
-        recommendation: "Have coding review whether a specific CPT/HCPCS describes the service; keep the unlisted code only when none does, with documentation attached to the claim.",
+        title: `${kind === "unlisted CPT code" ? "Unlisted CPT" : "Miscellaneous HCPCS"} ${h}${pri?.priority === "lower" ? " (lower priority)" : ""} - ${codeOf(it)}`,
+        description: `${label(it)} carries ${kind} ${h}. These codes pay by manual review and need documentation with the claim; a specific code often fits.${fit ? ` The CDM already carries ${fit} for the same description, which probably fits.` : ""}${/^J/.test(h) && !str(it.ndc_code) ? " The drug line has no NDC, which a miscellaneous J-code needs on the claim (rule #30)." : ""}${pri?.note || ""}`,
+        severity: pri?.priority === "lower" ? "low" : "medium", category: "Unlisted Codes",
+        recommendation: fit ? `Move the charge to ${fit} if it describes the service; keep the unlisted code only when it does not, with documentation attached to the claim.` : "Have coding review whether a specific CPT/HCPCS describes the service; keep the unlisted code only when none does, with documentation attached to the claim.",
+        payload: pri || fit ? { or_priority: pri || undefined, suggested_code: fit || undefined } : undefined,
       });
     }
 
@@ -206,11 +247,13 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
       const mult = num(it.units_billed) || 1;
       if (unit && dose && unit.unit === dose.unit && unit.amt > 0) {
         const expected = Math.round((dose.amt / unit.amt) * 1000) / 1000;
+        const cs = controlledSchedule(str(inp.formularyByCode?.get(codeOf(it))?.drug_name), str(it.charge_description), str(ref?.short_desc));
         if (expected >= 1 && Math.abs(expected - mult) > 0.01) push({
           rule_id: "HY-8", charge_item_id: it.id,
-          title: `Billing multiplier ${mult} does not match the dose - ${codeOf(it)}`,
-          description: `${label(it)}: the HCPCS ${h} unit is ${unit.amt} ${unit.unit} and the line is ${dose.amt} ${dose.unit}, so each charge is ${expected} billing unit${expected === 1 ? "" : "s"}. The line carries a multiplier of ${mult}.`,
-          severity: "medium", category: "Unit Multiplier",
+          title: `${cs ? `Controlled drug (Schedule ${cs}): ` : ""}Billing multiplier ${mult} does not match the dose - ${codeOf(it)}`,
+          description: `${label(it)}: the HCPCS ${h} unit is ${unit.amt} ${unit.unit} and the line is ${dose.amt} ${dose.unit}, so each charge is ${expected} billing unit${expected === 1 ? "" : "s"}. The line carries a multiplier of ${mult}.${cs ? ` The drug is a DEA Schedule ${cs} controlled substance, so this unit error is ranked first for pharmacy.` : ""}`,
+          severity: cs ? "high" : "medium", category: "Unit Multiplier",
+          ...(cs ? { payload: { controlled_schedule: cs } } : {}),
           recommendation: `Set the billing multiplier to ${expected} so the claim reports the units given.`,
         });
       }
@@ -482,13 +525,44 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
     const expected = Math.round((pkgUnit.amt / unit.amt) * 1000) / 1000;
     const mult = num(line.units_billed) || 1;
     if (Math.abs(mult - expected) <= expected * 0.05) continue;
+    const cs = controlledSchedule(str(f.drug_name), str(line.charge_description), str(ref?.short_desc));
     push({
       rule_id: "UOM.pkg", charge_item_id: line.id,
-      title: `Billing multiplier ${mult} does not match the package (${expected} HCPCS units) - ${codeOf(line)}`,
+      ...(cs ? { payload: { controlled_schedule: cs } } : {}),
+      title: `${cs ? `Controlled drug (Schedule ${cs}): ` : ""}Billing multiplier ${mult} does not match the package (${expected} HCPCS units) - ${codeOf(line)}`,
       description: `${label(line)}: the formulary package is ${pkgAmt} ${str(f.pkg_unit).toLowerCase()} (${str(f.drug_name) || "formulary item"}) and the HCPCS ${h} unit is ${unit.amt} ${unit.unit}, so one package is ${expected} billing unit${expected === 1 ? "" : "s"}. The CDM multiplier is ${mult}.`,
       severity: "high", category: "Pharmacy UOM",
       recommendation: `Set the multiplier to ${expected} (or charge per HCPCS unit with the dose entered at administration), so the units on the claim match the dose given.`,
     });
+  }
+
+  // HY-11: stale pricing and missing price dates. Needs a price-update date field in the CDM extract
+  // (an effective date is not a price date). With no such field the rule is blocked with the reason.
+  {
+    const PRICE_DATE = /(price|pricing|rate)[ _-]*(update|updated|change|changed|review|reviewed|last)?[ _-]*(date|dt)|last[ _-]*price[ _-]*(change|update|date)/i;
+    const keys = new Set<string>();
+    for (const it of items) for (const k of Object.keys(it.raw_data || {})) if (PRICE_DATE.test(k) && !/effective/i.test(k)) keys.add(k);
+    const key = [...keys][0];
+    if (!key) {
+      out.push({ rule_id: "BLOCK.HY-11", charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "",
+        payload: { block: { rule: "HY-11", what: "Stale pricing: blocked. The CDM extract has no price-update date field (the effective date is not a price date), so stale or missing price dates cannot be tested. Ask for the last price change date on each line.", question_id: "", owner: "Client (CDM extract)", engine_ids: ["HY-11"] } } } as RuleResult);
+    } else {
+      const asOf = opts.extractDate || new Date();
+      const cutoff = new Date(asOf); cutoff.setUTCMonth(cutoff.getUTCMonth() - th.stalePriceMonths);
+      for (const it of items) {
+        if (!(num(it.gross_charge) > 0)) continue;
+        const d = dateOf(it.raw_data?.[key]);
+        if (d && d >= cutoff) continue;
+        push({
+          rule_id: "HY-11", charge_item_id: it.id,
+          title: `${d ? "Stale price" : "No price date"} - ${codeOf(it)}`,
+          description: `${label(it)}: ${d ? `the price was last changed ${d.toISOString().slice(0, 10)}, more than ${th.stalePriceMonths} months before ${asOf.toISOString().slice(0, 10)}` : `the price-update date ("${key}") is blank`}.`,
+          severity: "low", category: "Stale Pricing",
+          recommendation: "Review the price in the next pricing cycle and record the price-update date on the line.",
+          payload: { price_date_field: key, threshold_months: th.stalePriceMonths },
+        });
+      }
+    }
   }
 
   return out;

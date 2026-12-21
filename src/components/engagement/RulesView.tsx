@@ -15,6 +15,8 @@ export interface RuleSourceRow {
   status: "validated" | "not_validated" | "not_started"; notes: string | null; updated_at: string | null;
   confidence?: string | null; cadence?: string | null;   // overrides (supabase-greg-answers-migration.sql)
   recheck_reason?: string | null;   // why a reference update re-opened it (supabase-rule-revalidation-migration.sql)
+  register_id?: string | null;      // ID in the 116-rule register (from the catalog)
+  cdm_review?: string | null;       // CDM Review fit: Yes, Partial or No (register column K)
 }
 
 const ST: Record<string, [string, Tone]> = { validated: ["Validated", "done"], not_validated: ["Not validated", "att"], not_started: ["Not started", "open"] };
@@ -62,7 +64,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
   const filtered = useMemo(() => {
     const s = search.trim().toLowerCase();
     return rows.filter((r) => (status === "all" || r.status === status) && tierHas(r.tier, tier)
-      && (!s || [r.rule_id, r.name, r.report_tab, r.owner_dept, r.source].some((v) => (v || "").toLowerCase().includes(s))));
+      && (!s || [r.rule_id, r.register_id, r.name, r.report_tab, r.owner_dept, r.source].some((v) => (v || "").toLowerCase().includes(s))));
   }, [rows, search, status, tier]);
 
   const counts = { all: rows.length, validated: rows.filter((r) => r.status === "validated").length, not_validated: rows.filter((r) => r.status === "not_validated").length, not_started: rows.filter((r) => r.status === "not_started").length };
@@ -171,7 +173,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
                             {p.isOwner && <td className={TD} onClick={(e) => e.stopPropagation()}>
                               <input type="checkbox" aria-label={`Select ${r.rule_id}`} disabled={r.status === "validated"} checked={picked.includes(r.rule_id)} onChange={() => toggle(r.rule_id)} />
                             </td>}
-                            <td className={`${TD} font-mono text-[12px] whitespace-nowrap`}>{r.rule_id}</td>
+                            <td className={`${TD} font-mono text-[12px] whitespace-nowrap`}>{r.register_id || r.rule_id}{r.register_id && r.register_id !== r.rule_id ? <div className="text-[10.5px] text-[#94a3b8]">engine {r.rule_id}</div> : null}</td>
                             <td className={`${TD} font-semibold text-[#0f172a]`}>{r.name || "Not named"}</td>
                             <td className={`${TD} text-[12px] text-[#64748b]`}>{r.report_tab || "Not set"}</td>
                             <td className={TD}>{r.tier ? <Tag>{TIER[r.tier] || r.tier}</Tag> : "Not set"}</td>
@@ -188,7 +190,7 @@ export function RulesView(p: { rows: RuleSourceRow[]; migrationMissing: boolean;
                 </div>
               </Card>
               {current && (
-                <Card className="w-[380px] shrink-0" title={<div><div className="text-[12px] font-mono font-normal text-[#64748b]">{current.rule_id}</div><div>{current.name}</div></div>}
+                <Card className="w-[380px] shrink-0" title={<div><div className="text-[12px] font-mono font-normal text-[#64748b]">{current.register_id || current.rule_id}{current.register_id && current.register_id !== current.rule_id ? ` (engine ${current.rule_id})` : ""}{current.cdm_review ? ` · CDM Review: ${current.cdm_review}` : ""}</div><div>{current.name}</div></div>}
                   right={<button className="text-[#94a3b8] hover:text-[#0f172a]" onClick={() => { setSel(null); setForm({}); }} aria-label="Close"><X size={14} strokeWidth={1.75} aria-hidden /></button>}>
                   <div className="p-4 flex flex-col gap-3">
                     <div><Chip tone={ST[current.status]?.[1] || "open"}>{ST[current.status]?.[0]}</Chip></div>

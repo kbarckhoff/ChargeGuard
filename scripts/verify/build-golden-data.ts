@@ -490,7 +490,7 @@ peer("Summit Health", [
 // Real CMS values (NCCI Q1 2027 hospital PTP, outpatient hospital MUE eff. 1/1/2027) for the pairs and caps the claims touch.
 writeCsv("reference_fixtures/ncci_ptp_fixture.csv", ["col1", "col2", "modifier_indicator", "deletion"], [
   ["80053", "82947", "1", ""], ["29881", "29877", "0", ""], ["27447", "20610", "0", ""], ["36415", "36416", "0", ""], ["96374", "96375", "9", ""], ["93306", "93880", "1", "20240101"],
-  ["94640", "99283", "1", ""], ["96365", "96374", "1", ""], ["G0121", "45380", "0", ""],
+  ["94640", "99283", "1", ""], ["96365", "96374", "1", ""], ["G0121", "45380", "0", ""], ["11042", "G0463", "1", ""],
 ]);
 writeCsv("reference_fixtures/mue_fixture.csv", ["hcpcs", "mue", "mue_mai"], [["85025", "4", "3"], ["36415", "2", "3"], ["93000", "3", "3"], ["J7613", "0", "3"], ["J2405", "32", "3"], ["96375", "6", "3"]]);
 

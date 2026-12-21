@@ -157,7 +157,7 @@ const TEST_BENCH = [
       check(`${g.rule}: unanswered ${g.questions.join("/")} -> blocked with question id and owner, no findings`, !!b && g.questions.includes(b.question_id) && !!b.owner && !out.findings.some((f) => g.engineIds.includes(f.rule_id)), b);
     }
     const answered = run(full, ALL_FACTS);
-    check("all answered: only reference-data blocks remain (Locality; CC-10 waits on a baseline)", answered.blockedRules.every((b) => b.question_id === "" && (b.rule === "Locality" || b.rule === "CC-10")), answered.blockedRules.map((b) => b.rule));
+    check("all answered: only reference-data blocks remain (Locality; CC-10 waits on a baseline; HY-11 on a price-update date field)", answered.blockedRules.every((b) => b.question_id === "" && (b.rule === "Locality" || b.rule === "CC-10" || b.rule === "HY-11")), answered.blockedRules.map((b) => b.rule));
     const notBuilt = SETUP_GATES.filter((g) => !g.engineIds.length).map((g) => g.rule).sort();
     check("the only gate with no engine rules is cost-center routing (it changes the owner, never blocks)", JSON.stringify(notBuilt) === JSON.stringify(["Cost-center routing"]) && !blockedRulesFor({}, "full").some((b) => notBuilt.includes(b.rule)), notBuilt);
     // 340B drug payment basis
@@ -238,7 +238,7 @@ const TEST_BENCH = [
     const peerED: Record<string, number> = Object.fromEntries(TEST_BENCH.filter((b) => b.service_line === "ED").map((b) => [b.level_code, b.share]));
     const expValue = ed.reduce((s, c) => s + (peerED[c] - paid[c].length / N) * N * (paid[c].reduce((a, b) => a + b, 0) / paid[c].length), 0);
     check(`X1 valuation: shift to peer mix at the facility's own average paid = ${expValue.toFixed(2)} (exposure on the over-leveling flag)`, !!over && near(Number(over.result.financial_impact), -expValue) && near(-expValue, L.x1_exposure), [over?.result.financial_impact, expValue]);
-    check("X1 over-leveling: compliance level (exposure, never the recurring headline), client-facing, Emergency / Outpatient, its own tab", !!over && over.level === "compliance" && over.gross_scope === null && isClientFacing(over) && over.owner_dept === "Emergency / Outpatient" && over.report_tab === "FLAG – ED Level Distribution");
+    check("X1 over-leveling: compliance level (exposure, never the recurring headline), client-facing, Emergency / Outpatient, its own tab", !!over && over.level === "compliance" && over.gross_scope === null && isClientFacing(over) && over.owner_dept === "Emergency / Outpatient" && over.report_tab === "FLAG - ED Level Mix");
     check("X1 distribution row is internal only (level none)", by(pf.findings, "X1.dist").every((f) => f.level === "none" && f.client_status === "internal_only"));
     // X2 both directions, valued only for payers that pay by level
     const x2o = pf.findings.find((f) => f.rule_id === "X2.over" && /0510/.test(f.result.title));
@@ -280,7 +280,7 @@ const TEST_BENCH = [
     const units: Record<string, number> = { OR1: 10, OR2: 10, OR3: 20, OR4: 60, OR5: 100, C1: 80, C2: 20, E1: 10, E2: 90 };
     const cdmIn: EngineInputs = { ...lv, items, usageByCode: new Map(Object.entries(units).map(([k, u]) => [k, { charge_code: k, units: u }])), claimsExtract: [] };
     const x = runL("full", ALL_FACTS, { levelBenchmarks: TEST_BENCH }, cdmIn);
-    check("X3: OR tiers from the CDM + R&U, higher tiers flagged vs TEST peer (80.0% at levels 4-5 vs 40.0%)", by(x.findings, "X3.over").some((f) => /80\.0%/.test(f.result.description) && f.owner_dept === "Surgery / OR / Endoscopy" && f.report_tab === "FLAG – Surgery Level Distribution"), by(x.findings, "X3.over").map((f) => f.result.description));
+    check("X3: OR tiers from the CDM + R&U, higher tiers flagged vs TEST peer (80.0% at levels 4-5 vs 40.0%)", by(x.findings, "X3.over").some((f) => /80\.0%/.test(f.result.description) && f.owner_dept === "Surgery / OR / Endoscopy" && f.report_tab === "FLAG - Surgery Level Mix"), by(x.findings, "X3.over").map((f) => f.result.description));
     check("X4: colonoscopy therapeutic share below TEST peer -> lower side flagged", x.findings.some((f) => f.rule_id === "X4.under" && /Colonoscopy/.test(f.result.title)));
     check("X4: upper GI therapeutic share above TEST peer -> higher side flagged", x.findings.some((f) => f.rule_id === "X4.over" && /Upper GI/.test(f.result.title)));
     check("X3 / X4 (R&U volume) carry no dollars", x.findings.filter((f) => /^X[34]\./.test(f.rule_id)).every((f) => f.result.financial_impact == null));

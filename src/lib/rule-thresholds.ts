@@ -60,6 +60,13 @@ export interface RuleThresholds {
   levelRatioFloor: number;
   /** #35: share of a panel's components billed separately (with no panel code) that is reported. */
   panelComponentShare: number;
+  /** JW-1: payer classes checked for JW / JZ (Medicare Part B by default; Medicare Advantage and others are set by payer). */
+  jw1Payers: string[];
+  /** HY-4 / HY-5: OR misc lines at or above this annual billed charge (R&U) are high priority; lower ones stay listed as lower priority. */
+  miscPriorityCharges: number;
+  /** CC-10: minimum procedures in a department before the follow-on rate is tested; below the normal volume it is low volume (review). */
+  cc10MinProcedures: number;
+  cc10NormalProcedures: number;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -94,6 +101,10 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   colonTxDxNational: 6.4,
   levelRatioFloor: 0.5,
   panelComponentShare: 0.6,
+  jw1Payers: ["medicare"],
+  miscPriorityCharges: 5000,
+  cc10MinProcedures: 5,
+  cc10NormalProcedures: 10,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -125,11 +136,22 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "levelRatioFloor", rule: "X4", label: "Flag below this share of the national ratio", unit: "share" },
   { key: "panelComponentShare", rule: "#35", label: "Share of a lab panel's components billed separately", unit: "share" },
   { key: "ntPaidFloor", rule: "NT-1", label: "New technology paid below this share of the CMS rate", unit: "share" },
+  { key: "miscPriorityCharges", rule: "HY-4, HY-5", label: "OR misc lines: high priority at or above this annual billed charge ($)", unit: "number" },
+  { key: "cc10MinProcedures", rule: "CC-10", label: "Minimum procedures in a department before testing", unit: "number" },
+  { key: "cc10NormalProcedures", rule: "CC-10", label: "Procedures for a normal finding (fewer is low volume, review)", unit: "number" },
+];
+
+/** Payer classes JW-1 can check (Client settings checkboxes). */
+export const JW1_PAYER_OPTIONS: { key: string; label: string }[] = [
+  { key: "medicare", label: "Medicare Part B" },
+  { key: "medicare_advantage", label: "Medicare Advantage" },
+  { key: "medicaid", label: "Medicaid" },
+  { key: "commercial", label: "Commercial" },
 ];
 
 /** The thresholds for a client: defaults with the client's overrides (organizations.settings.rule_thresholds). */
 export function thresholdsFrom(overrides: unknown): RuleThresholds {
-  const out: RuleThresholds = { ...DEFAULT_THRESHOLDS, kxThresholdByYear: { ...DEFAULT_THRESHOLDS.kxThresholdByYear } };
+  const out: RuleThresholds = { ...DEFAULT_THRESHOLDS, kxThresholdByYear: { ...DEFAULT_THRESHOLDS.kxThresholdByYear }, jw1Payers: [...DEFAULT_THRESHOLDS.jw1Payers] };
   if (!overrides || typeof overrides !== "object") return out;
   for (const [k, v] of Object.entries(overrides as Record<string, unknown>)) {
     if (!(k in out)) continue;
@@ -138,8 +160,53 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
       continue;
     }
     if (k === "aspUpperBand" && (v === null || v === "")) { out.aspUpperBand = null; continue; }
+    if (k === "jw1Payers") {
+      if (Array.isArray(v)) { const ok = JW1_PAYER_OPTIONS.map((o) => o.key); out.jw1Payers = v.map(String).filter((x) => ok.includes(x)); }
+      continue;
+    }
     const n = Number(v);
     if (Number.isFinite(n) && n >= 0) (out as any)[k] = n;
   }
   return out;
+}
+
+
+/**
+ * The threshold a finding used, in words (build guide standard: every finding shows the rule ID, the
+ * threshold, the source and the lines). Keyed by register ID, with a few engine checks by id. Null when
+ * the rule has no adjustable threshold (a code-set or reference test).
+ */
+export function thresholdNoteFor(reg: string | null, ruleId: string, th: RuleThresholds): string | null {
+  const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
+  const id = ruleId || "";
+  if (id === "U" || id === "PVP.low") return `Underpriced below ${th.markupFloor}x the Medicare fee schedule (markup band)`;
+  if (id === "MK.high") return `Far above at ${th.markupCeiling}x the Medicare fee schedule or more (markup band)`;
+  if (id === "HY4.generic" || id === "HY-5") return `OR misc lines: high priority at $${th.miscPriorityCharges.toLocaleString("en-US")} or more in annual billed charges`;
+  switch (reg) {
+    case "HY-9": return `Below ${pct(th.lowVolumeShare)} of the department median volume of similar lines`;
+    case "HY-11": return `Price older than ${th.stalePriceMonths} months, or no price date`;
+    case "HY-12": return `Below ${th.aspFloorFactor}x the Medicare ASP payment limit${th.aspUpperBand ? `; above ${th.aspUpperBand}x for review` : "; no upper band"}`;
+    case "HY-13": return `More than ${pct(th.peerFlagBand)} above or below the peer average (watch ${pct(th.peerWatchBand)} to ${pct(th.peerFlagBand)})`;
+    case "HY-15": return `Code terminates within ${th.terminatingWindowDays} days of the extract date`;
+    case "HY-16": case "HY-17": return `First ${th.chargePrefixLength} digits of the charge code identify the department`;
+    case "X1": case "X2": return `At least ${th.levelMinVisits} visits before a level mix is compared`;
+    case "X4": return `Below ${pct(th.levelRatioFloor)} of the national therapeutic-to-diagnostic ratio (${th.colonTxDxNational})`;
+    case "CR-1": return `Allowed more than ${pct(th.contractVarianceTolerance)} below the contract rate`;
+    case "CR-2": return `Department ratio above ${th.ccrHighMultiple}x or below ${th.ccrLowMultiple}x the hospital median`;
+    case "TP-1": return `More than ${th.therapyUnitsPerDay} timed units per patient per day`;
+    case "TP-2": return `KX threshold ${Object.entries(th.kxThresholdByYear).map(([y, n]) => `$${n.toLocaleString("en-US")} (${y})`).join(", ")}`;
+    case "BL-1": return `Median charge lag over ${th.chargeLagDays} days with at least ${th.chargeLagMinEncounters} encounters`;
+    case "BL-2": return `Median service-to-bill over ${th.serviceToBillDays} days; discharge-to-bill over ${th.dischargeToBillDays} days`;
+    case "IP-1": return `${th.paymentWindowDays} days before admission`;
+    case "DN-1": return `Denial rate over ${pct(th.denialRate)} with at least ${th.denialMinLines} lines`;
+    case "DN-2": return `${th.frontEndDenialClaims} or more denied claims per payer and CARC`;
+    case "NT-1": return `Paid below ${pct(th.ntPaidFloor)} of the CMS rate times units`;
+    case "PF-1": return `Below 1x or above ${th.proFeeCeiling}x the Medicare amount`;
+    case "PF-2": case "PC-7": return `At least ${th.proLevelMinVisits} visits; level 5 share ${pct(th.proLevelGapPts)} above peers`;
+    case "#35": return `${pct(th.panelComponentShare)} of a panel's components billed separately`;
+    case "CC-10": return `At least ${th.cc10MinProcedures} procedures; ${th.cc10NormalProcedures} or more for a normal finding`;
+    case "JW-1": return `Payers checked: ${(th.jw1Payers || []).map((k) => JW1_PAYER_OPTIONS.find((o) => o.key === k)?.label || k).join(", ")}`;
+    case "#15": return `Underpriced below ${th.markupFloor}x the Medicare fee schedule, or below the fee schedule itself`;
+    default: return null;
+  }
 }

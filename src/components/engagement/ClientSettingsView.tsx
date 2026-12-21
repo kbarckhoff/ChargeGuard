@@ -8,7 +8,7 @@ import { BTN_P, Callout, Card, TD, TH } from "@/components/setup/ui";
 import { Toast, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, REALIZATION_LABELS, REALIZATION_NOTE, DEFAULT_REALIZATION_RATES, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
 import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
-import { DEFAULT_THRESHOLDS, THRESHOLD_LABELS, type RuleThresholds } from "@/lib/rule-thresholds";
+import { DEFAULT_THRESHOLDS, THRESHOLD_LABELS, JW1_PAYER_OPTIONS, type RuleThresholds } from "@/lib/rule-thresholds";
 
 /** Shown value for a threshold: shares as percents, everything else as entered. */
 const shownTh = (unit: string, v: number | null) => (v == null ? "" : unit === "share" ? String(Math.round(v * 1000) / 10) : String(v));
@@ -23,6 +23,7 @@ const CELL = "w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] 
 export function ClientSettingsView(p: {
   clientName: string; canEdit: boolean; routing: Record<string, string>; rates: Record<string, number>; weights: Record<string, number>; logo?: string | null;
   thresholds?: RuleThresholds;
+  thresholdLog?: { key: string; old_value: any; new_value: any; default_value: any; changed_by_email: string | null; changed_at: string }[];
 }) {
   const router = useRouter();
   const [routing, setRouting] = useState<Record<string, string>>(() => Object.fromEntries(ROUTING_FAMILIES.map((f) => [f.key, p.routing[f.key] || f.dept])));
@@ -33,6 +34,7 @@ export function ClientSettingsView(p: {
   const [th, setTh] = useState<Record<string, string>>(() => Object.fromEntries(THRESHOLD_LABELS.map((t) => [t.key, shownTh(t.unit, th0[t.key] as number)])));
   const [kx, setKx] = useState<Record<string, string>>(() => Object.fromEntries(Object.entries(th0.kxThresholdByYear).map(([y, n]) => [y, String(n)])));
   const [aspBand, setAspBand] = useState<string>(th0.aspUpperBand == null ? "" : String(th0.aspUpperBand));
+  const [jwPayers, setJwPayers] = useState<string[]>(() => [...(th0.jw1Payers || ["medicare"])]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -61,6 +63,8 @@ export function ClientSettingsView(p: {
     }
     t.kxThresholdByYear = {};
     for (const [y, v] of Object.entries(kx)) { const n = Number(v); if (!(n > 0)) { setErr(`KX threshold for ${y}: enter an amount.`); return; } t.kxThresholdByYear[y] = n; }
+    if (!jwPayers.length) { setErr("JW-1: check at least one payer."); return; }
+    t.jw1Payers = jwPayers;
     if (aspBand.trim()) { const n = Number(aspBand); if (!(n > 0)) { setErr("Drug price upper band: enter a multiple, or leave it blank for none."); return; } t.aspUpperBand = n; } else t.aspUpperBand = null;
     setBusy(true);
     const res = await postJson("/api/client-settings", { routing, realization_rates: r, confidence_weights: w, rule_thresholds: t });
@@ -150,6 +154,13 @@ export function ClientSettingsView(p: {
                 <td className={TD}>Drug price upper review band (multiple of the ASP payment limit)<div className="text-[11px] text-[#64748b] mt-0.5">Blank = no upper band (the default)</div></td>
                 <td className={TD}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} placeholder="none" value={aspBand} onChange={(e) => setAspBand(e.target.value)} /><span className="text-[#64748b] text-[12px] w-[44px]">x</span></div></td>
               </tr>
+              <tr>
+                <td className={`${TD} text-[12px] text-[#64748b]`}>JW-1</td>
+                <td className={TD}>Payers checked for the JW and JZ modifiers<div className="text-[11px] text-[#64748b] mt-0.5">Default: Medicare Part B only{JSON.stringify([...jwPayers].sort()) !== JSON.stringify(["medicare"]) ? <span className="text-[#b45309]"> (changed)</span> : null}</div></td>
+                <td className={TD}><div className="flex flex-col gap-1 text-[12.5px]">{JW1_PAYER_OPTIONS.map((o) => (
+                  <label key={o.key} className="flex items-center gap-1.5"><input type="checkbox" disabled={ro} checked={jwPayers.includes(o.key)} onChange={(e) => setJwPayers((s) => e.target.checked ? [...s, o.key] : s.filter((x) => x !== o.key))} />{o.label}</label>
+                ))}</div></td>
+              </tr>
               {Object.keys(kx).sort().map((y) => (
                 <tr key={y}>
                   <td className={`${TD} text-[12px] text-[#64748b]`}>TP-2</td>
@@ -160,6 +171,25 @@ export function ClientSettingsView(p: {
             </tbody>
           </table>
           {!ro && <div className="px-4 py-2.5"><button className="text-[12px] text-[#197ff9] hover:underline" onClick={() => { const y = String(Math.max(...Object.keys(kx).map(Number), new Date().getFullYear()) + 1); setKx((s) => ({ ...s, [y]: "" })); }}>Add a KX year</button></div>}
+        </Card>
+        <Card title="Threshold change log" cap="Every change to this client's thresholds, with who made it and when.">
+          {(p.thresholdLog || []).length ? (
+            <table className="w-full">
+              <thead><tr><th className={TH}>When</th><th className={TH}>Setting</th><th className={TH}>From</th><th className={TH}>To</th><th className={TH}>Default</th><th className={TH}>Changed by</th></tr></thead>
+              <tbody>{(p.thresholdLog || []).map((c, i) => {
+                const lab = THRESHOLD_LABELS.find((t) => t.key === c.key);
+                const fmt = (v: any) => v == null ? "none" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a}: ${b}`).join(", ") : lab?.unit === "share" ? `${Math.round(Number(v) * 1000) / 10}%` : String(v);
+                return (
+                  <tr key={i}>
+                    <td className={`${TD} text-[12px] whitespace-nowrap`}>{new Date(c.changed_at).toLocaleString("en-US")}</td>
+                    <td className={`${TD} text-[12px]`}>{lab ? `${lab.rule}: ${lab.label}` : c.key}</td>
+                    <td className={`${TD} text-[12px]`}>{fmt(c.old_value)}</td><td className={`${TD} text-[12px]`}>{fmt(c.new_value)}</td>
+                    <td className={`${TD} text-[12px] text-[#64748b]`}>{fmt(c.default_value)}</td><td className={`${TD} text-[12px]`}>{c.changed_by_email || "Unknown"}</td>
+                  </tr>
+                );
+              })}</tbody>
+            </table>
+          ) : <div className="px-4 py-3 text-[12.5px] text-[#64748b]">No threshold changes yet. Every threshold is at its default.</div>}
         </Card>
       </div>
       <Toast msg={toast} onClose={() => setToast(null)} />

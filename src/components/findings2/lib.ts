@@ -2,7 +2,7 @@
 // Used by the server page, the /api/findings2 routes and the client UI.
 
 import {
-  GREG_RULES, NOT_TIED, gregRefFor, reportTabFor, REALIZATION_LABELS, PAYER_CLASSES, netOfSplit, realizationRatesFrom, type GrossByPayer,
+  GREG_RULES, NOT_TIED, gregRefFor, registerIdFor, reportTabFor, REALIZATION_LABELS, PAYER_CLASSES, netOfSplit, realizationRatesFrom, type GrossByPayer,
   DEFAULT_REALIZATION_RATES, type RealizationKey,
 } from "@/lib/greg-model";
 
@@ -106,6 +106,11 @@ export const LIGHT_COLS =
   "id, charge_item_id, rule_id, category, title, severity, report_tab, client_status, owner_dept, level, net_realizable, client_issue, client_change, line_tied, basis";
 
 export interface FullFinding extends LightFinding {
+  authority?: string | null;
+  ref_vintage?: Record<string, any> | null;
+  source_lines?: any;
+  threshold_used?: string | null;
+  dollar_basis?: string | null;
   description: string | null;
   recommendation: string | null;
   financial_impact: number | null;
@@ -128,11 +133,15 @@ export interface FullFinding extends LightFinding {
   last_edited_name?: string | null;
 }
 export const FULL_COLS = LIGHT_COLS +
-  ", description, recommendation, financial_impact, exclude_reason, exclude_note, question, question_level, suggested_answerer, answer, hospital_note, gross_scope, confidence, cadence, created_at, updated_at";
+  ", description, recommendation, financial_impact, exclude_reason, exclude_note, question, question_level, suggested_answerer, answer, hospital_note, gross_scope, confidence, cadence, created_at, updated_at" +
+  // Evidence (build guide standard): source, reference vintage, triggering lines, threshold and dollar basis.
+  ", authority, ref_vintage, source_lines, threshold_used, dollar_basis";
 
 export const isTied = (f: { charge_item_id: string | null; line_tied?: boolean | null }) => !!f.charge_item_id && f.line_tied !== false;
 export const tabOf = (f: LightFinding) => f.report_tab || reportTabFor(f.rule_id, f.category, isTied(f));
 export const refOf = (f: { rule_id: string | null; category: string | null }) => gregRefFor(f.rule_id, f.category) || f.rule_id || "";
+/** The register ID shown to users (the engine ref stays the key for rule-library lookups). */
+export const regOf = (f: { rule_id: string | null; category: string | null }) => registerIdFor(f.rule_id, f.category) || f.rule_id || "";
 export const typeKeyOf = (f: { rule_id: string | null; category: string | null }) => `${f.rule_id || ""}::${f.category || ""}`;
 
 export interface FindingFilters {
@@ -253,7 +262,7 @@ export function sectionOf(tab: string): string {
   return "Other";
 }
 
-export const KNOWN_TABS: string[] = [...new Set([...Object.values(GREG_RULES).map((r) => r.tab), "49 Hospital CDM + All Flags"])];
+export const KNOWN_TABS: string[] = [...new Set([...Object.values(GREG_RULES).map((r) => r.tab), "Hospital CDM + All Flags"])];
 
 /** [section, [tab, count][]][] for every known tab plus any tab present in the data. NOT_TIED goes last. */
 export function reportSections(counts: Record<string, number>): [string, [string, number][]][] {

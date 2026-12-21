@@ -52,7 +52,7 @@ export async function POST(request: Request) {
   for (const [k, v] of Object.entries(th)) {
     const d = (DEFAULT_THRESHOLDS as any)[k];
     if (k === "kxThresholdByYear") { const diff = Object.fromEntries(Object.entries(v as Record<string, number>).filter(([y, n]) => d[y] !== n)); if (Object.keys(diff).length) thOverrides[k] = diff; }
-    else if (v !== d) thOverrides[k] = v;
+    else if (JSON.stringify(v) !== JSON.stringify(d)) thOverrides[k] = v;
   }
 
   const { data: org } = await admin.from("organizations").select("settings").eq("id", orgId).single();
@@ -60,6 +60,16 @@ export async function POST(request: Request) {
     ...(body && "rule_thresholds" in body ? { rule_thresholds: thOverrides } : {}) };
   const { error } = await admin.from("organizations").update({ settings }).eq("id", orgId);
   if (error) return fail(error.message, 500);
+
+  // Threshold change log (build guide 3.2): one row per changed threshold, with who and when.
+  if (body && "rule_thresholds" in body) {
+    const before = thresholdsFrom((org?.settings as any)?.rule_thresholds);
+    const rows = Object.keys(th).filter((k) => JSON.stringify((before as any)[k]) !== JSON.stringify((th as any)[k])).map((k) => ({
+      organization_id: orgId, key: k, old_value: (before as any)[k], new_value: (th as any)[k], default_value: (DEFAULT_THRESHOLDS as any)[k],
+      changed_by: user.id, changed_by_email: (user as any).email ?? null,
+    }));
+    if (rows.length) { try { await admin.from("threshold_changes").insert(rows); } catch { /* table arrives with supabase-cdm-review-migration.sql */ } }
+  }
 
   // History on the client's newest open engagement, if any.
   const { data: a } = await admin.from("audits").select("id").eq("org_id", orgId).neq("status", "archived").order("created_at", { ascending: false }).limit(1).maybeSingle();

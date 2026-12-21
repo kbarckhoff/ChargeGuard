@@ -18,7 +18,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { ExcelJS } from "@/lib/sheet";
 import { runEngine, type EngineFinding } from "@/lib/scan-engine";
-import { gregRefFor, GREG_RULES, reportTabFor } from "@/lib/greg-model";
+import { gregRefFor, gregRuleFor, GREG_RULES, reportTabFor } from "@/lib/greg-model";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
 import { loadReferenceFromDb, resetReferenceCache } from "@/lib/cms-reference";
 import { loadRelevantPtp } from "@/lib/ncci";
@@ -202,6 +202,11 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     else if (!haveRule(t, rule)) { result = "Missed: rule not built"; }
     else if (code && byCode.get(code)?.length) { result = "Missed: line flagged by other rules"; got = [...new Set(byCode.get(code)!.map((f) => `${f.rule_id}→${tabOfF(f)}`))].slice(0, 5).join("; "); }
     else { result = "Missed: rule built, did not fire here"; got = onTab.length ? `${onTab.length} findings elsewhere` : "rule fired nowhere"; }
+    // A plant the sample cannot support (no price date, no follow-on baseline) shows as blocked with the reason.
+    if (/^Missed/.test(result)) {
+      const blk = (res.blockedRules || []).find((x: any) => x.rule === rule || (x.engine_ids || []).some((id: string) => (gregRuleFor(id, null)?.reg || gregRefFor(id, null)) === rule));
+      if (blk) { result = "Blocked with reason (expected)"; got = blk.what; }
+    }
     scored.push({ code, rule, tab, basis: p["Basis"], what: p["What should be flagged"], result, got });
   }
   const cleanHits = clean.map((c) => ({ ...c, flagged: (byCode.get(c.code) || []).map((f) => f.rule_id) })).filter((c) => c.flagged.length);
@@ -211,11 +216,12 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   const perRule = new Map<string, { n: number; caught: number; built: boolean; tab: string }>();
   for (const s of scored) {
     const e = perRule.get(s.rule) || { n: 0, caught: 0, built: haveRule(tabWords(s.tab), s.rule), tab: s.tab };
-    e.n++; if (/^Caught|^Rule fired/.test(s.result)) e.caught++;
+    e.n++; if (/^Caught|^Rule fired|^Blocked/.test(s.result)) e.caught++;
     perRule.set(s.rule, e);
   }
   const caught = scored.filter((s) => /^Caught|^Rule fired/.test(s.result)).length;
-  console.log("\nPlanted problems:", scored.length, "caught:", caught, tally(scored));
+  const blockedN = scored.filter((s) => /^Blocked/.test(s.result)).length;
+  console.log("\nPlanted problems:", scored.length, "caught:", caught, "blocked with reason:", blockedN, tally(scored));
   console.log("Clean lines flagged (false positives):", cleanHits.length, "of", clean.length);
   console.log("Rules in the key:", perRule.size, " built in Converge:", [...perRule.values()].filter((e) => e.built).length);
   const rulesNotBuilt = [...perRule.entries()].filter(([, e]) => !e.built).map(([r, e]) => `${r} (${e.n})`);
@@ -238,5 +244,20 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   head(s3, [["Charge code", 14], ["Description", 40], ["HCPCS", 10], ["Converge rules", 50]]);
   for (const c of cleanHits) s3.addRow([c.code, c.desc, c.hcpcs, c.flagged.join(", ")]);
   await wb.xlsx.writeFile(path.join(outDir, "Converge_vs_answer_key.xlsx"));
+
+  // ── Findings list for the register owner (every finding, register-keyed, with its evidence) ──
+  const fl = new ExcelJS.Workbook();
+  const f1 = fl.addWorksheet("Findings");
+  head(f1, [["Register rule", 12], ["Report tab", 34], ["Charge code", 14], ["HCPCS", 10], ["Engine check", 18], ["Finding", 70], ["Threshold used", 50], ["Dollars", 12], ["Amount", 12], ["Source", 40], ["Lines that triggered it", 14], ["Client status", 14]]);
+  const fsorted = [...findings].sort((a, b) => String(a.register_id || "").localeCompare(String(b.register_id || "")) || String(a.charge_code || "").localeCompare(String(b.charge_code || "")));
+  for (const f of fsorted) f1.addRow([f.register_id || "", f.report_tab, f.charge_code || "", hcpcsOf(f), f.rule_id, f.result.title, f.threshold_used || "", f.dollar_basis, f.gross_scope ?? "", f.authority || "", (f.source_lines as any)?.total ?? "", f.client_status]);
+  f1.autoFilter = { from: "A1", to: "L1" }; f1.views = [{ state: "frozen", ySplit: 1 }];
+  const f2 = fl.addWorksheet("Plants not flagged");
+  head(f2, [["Charge code", 14], ["Register rule", 12], ["Report tab", 34], ["What should be flagged", 50], ["Result", 30], ["Converge flagged instead", 60]]);
+  for (const s of scored.filter((x) => !/^Caught|^Rule fired/.test(x.result))) f2.addRow([s.code, s.rule, s.tab, s.what, s.result, s.got]);
+  const f3 = fl.addWorksheet("Blocked rules");
+  head(f3, [["Register rule", 12], ["Why it is blocked", 100], ["Owner", 26]]);
+  for (const b of res.blockedRules || []) f3.addRow([b.rule, b.what, b.owner]);
+  await fl.xlsx.writeFile(path.join(outDir, "Converge_findings_list_330_sample.xlsx"));
   console.log("\nWrote Converge_vs_answer_key.xlsx and converge_score.json");
 })();

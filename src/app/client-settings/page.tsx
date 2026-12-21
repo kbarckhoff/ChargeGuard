@@ -25,6 +25,8 @@ export default async function ClientSettingsPage() {
   }
   const s = ((org as any).settings || {}) as Record<string, any>;
   const canEdit = canEditClientSettings(await getActor(admin, user!.id));
+  // Threshold change log (supabase-cdm-review-migration.sql); empty before the migration.
+  const { data: thLog } = await admin.from("threshold_changes").select("key, old_value, new_value, default_value, changed_by_email, changed_at").eq("organization_id", orgId).order("changed_at", { ascending: false }).limit(50);
   return (
     <ClientSettingsView
       clientName={(org as any).name}
@@ -34,6 +36,7 @@ export default async function ClientSettingsPage() {
       logo={typeof s.logo === "string" ? s.logo : null}
       weights={{ ...DEFAULT_CONFIDENCE_WEIGHTS, ...(normWeights(s.confidence_weights) || {}) }}
       thresholds={thresholdsFrom(s.rule_thresholds)}
+      thresholdLog={(thLog || []) as any[]}
     />
   );
 }

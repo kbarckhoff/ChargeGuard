@@ -1,6 +1,7 @@
 import { ChevronDown, BookOpen } from "lucide-react";
 import { BUCKET_LABELS, BUCKET_INPUT, type FindingBucket } from "@/lib/finding-buckets";
 import { TAB_REASONING } from "@/lib/tab-reasoning";
+import { toRegisterRefs } from "@/lib/greg-model";
 
 const TIER_LABEL: Record<string, string> = { R: "Rapid", F: "Full", M: "Remediation", "R/F": "Rapid / Full" };
 
@@ -35,7 +36,7 @@ export function TabReasoningPanel({ tab, defaultOpen = false }: { tab: FindingBu
             <tbody>
               {r.rules.map((x) => (
                 <tr key={x.ref + x.name} className="border-b border-[#f6f8fa] align-top">
-                  <td className="py-2.5 pr-3 font-mono text-[11.5px] text-[#475569] whitespace-nowrap">{x.ref}</td>
+                  <td className="py-2.5 pr-3 font-mono text-[11.5px] text-[#475569] whitespace-nowrap">{toRegisterRefs(x.ref)}</td>
                   <td className="py-2.5 pr-3 font-medium text-[#0f172a]">
                     {x.name}
                     {x.validated === false && <span className="ml-1.5 inline-block text-[10px] font-semibold text-[#8a5a1a] bg-[#fef4e6] px-1.5 py-0.5 rounded align-middle" title="Code relationships written from public coding knowledge; confirm against current CMS and CPT/HCPCS sources before relying on it.">VALIDATE</span>}

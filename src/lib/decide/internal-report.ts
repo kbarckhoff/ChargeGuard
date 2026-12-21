@@ -25,7 +25,7 @@ import { isClientFacing, PHASES, type Opportunity } from "../opportunity";
 import { ExcelJS, applyProps, toBytes } from "../sheet";
 
 export const MASTER_TAB = "Hospital CDM + All Flags";
-const MASTER_FALLBACK_TAB = "49 Hospital CDM + All Flags";
+const MASTER_FALLBACK_TAB = "Hospital CDM + All Flags";
 /** Findings whose rule maps to the master tab get their own flag sheet under this name. */
 export const OTHER_FLAGS_TAB = "Other line flags";
 

@@ -240,7 +240,22 @@ function isAnesthesiaCode(rawHcpcs: string | null | undefined): boolean {
 }
 
 
-export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, opts: { mpfsCandidates?: boolean } = {}): RuleResult[] {
+/**
+ * Register #13 (self-administered drugs on revenue code 0637): match a line to the self-administered
+ * list by its formulary drug name / NDC or its description (oral, topical, take-home forms), so no HCPCS
+ * is needed. A line that cannot be resolved to the list goes out as a review item.
+ */
+const SAD_FORM = /\b(tab|tabs|tablet|tablets|cap|caps|capsule|capsules|oral|po|elixir|syrup|chewable|odt|sublingual|take[- ]?home|patch|transdermal|inhaler|inhal(ation)? aerosol|eye ?drops?|ophth(almic)? (soln|solution|drops?|oint)|otic|nasal spray|ointment|cream|lotion|gel|suppositor(y|ies)|supp|enema|lozenge|troche|mouthwash|shampoo)\b/i;
+export function sadMatchFor(item: any, formularyRow?: any | null): { match: "list" | "review"; basis: string; drug: string } {
+  const name = String(formularyRow?.drug_name || formularyRow?.name || "").trim();
+  const desc = String(item?.charge_description || "").trim();
+  const ndc = String(formularyRow?.ndc || item?.ndc || (item?.raw_data || {})["NDC"] || "").trim();
+  if (name && SAD_FORM.test(name)) return { match: "list", basis: `Formulary drug "${name}"${ndc ? ` (NDC ${ndc})` : ""} is an oral, topical or take-home form`, drug: name };
+  if (SAD_FORM.test(desc)) return { match: "list", basis: `Description "${desc}" is an oral, topical or take-home form${ndc ? ` (NDC ${ndc})` : ""}`, drug: name || desc };
+  return { match: "review", basis: `Could not resolve "${name || desc}" to the self-administered list from the formulary or the description${ndc ? ` (NDC ${ndc})` : ""}`, drug: name || desc };
+}
+
+export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, opts: { mpfsCandidates?: boolean; formularyByCode?: Map<string, any> } = {}): RuleResult[] {
   const out: RuleResult[] = [];
 
   // ── Per-item, reference-driven flags ──────────────────────
@@ -263,10 +278,14 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
       const u637 = usageByCode?.get(String(item.procedure_number ?? "").trim());
       const billed637 = u637 ? num(u637.units) : 0;
       if (billed637 > 0 || !usageByCode || usageByCode.size === 0) {
+        const sad = sadMatchFor(item, opts.formularyByCode?.get(String(item.procedure_number ?? "").trim()) ?? null);
+        const mcr = u637 ? (num(u637.mc_ma) || num(u637.medicare) + num(u637.mc_adv)) : 0;
+        const payerNote = u637 ? (mcr > 0 ? ` Medicare and Medicare Advantage charges in the usage file: $${Math.round(mcr).toLocaleString("en-US")}.` : " No Medicare or Medicare Advantage charges in the usage file.") : "";
         out.push({
           rule_id: "637", charge_item_id: item.id,
-          title: `Self-administered drug (Rev 637) - ${procNum}`,
-          description: `"${item.charge_description}" is billed under Revenue Code 637 (self-administered drugs). Drugs that are "usually self-administered" are not covered under Part B when billed by a hospital outpatient department, creating compliance exposure.`,
+          title: `${sad.match === "list" ? "Self-administered drug" : "Revenue code 0637 drug to review"} (Rev 637) - ${procNum}`,
+          description: `"${item.charge_description}" is billed under Revenue Code 0637 (self-administered drugs). ${sad.basis}${sad.match === "list" ? ", so it matches the self-administered list" : ": review item"}.${payerNote} Drugs that are "usually self-administered" are not covered under Part B when billed by a hospital outpatient department, creating compliance exposure.`,
+          payload: { sad: { ...sad, medicare_charges: mcr || null } },
           severity: "high", category: "Self-Admin Drugs (Rev 637)",
           financial_impact: (u637 ? num(u637.gross) : price) || undefined,
           recommendation: "Confirm with clinical staff whether this drug is administered in the facility or dispensed for home use. If home use, remove it from Medicare/Medicaid billing. Verify a written self-administered drug policy exists.",

@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { gregRuleFor, normConfidence } from "@/lib/greg-model";
 import {
   ASK_LEVELS, EXCLUDE_REASONS, answererFor, bandFor, defaultQuestion, fmt$, fmtPrice, moneyLabel, normStatus,
-  priorityOf, realizationFor, refOf, tabOf, type FullFinding, type RuleSourceInfo,
+  priorityOf, realizationFor, refOf, regOf, tabOf, type FullFinding, type RuleSourceInfo,
 } from "./lib";
 import { Field, Info, Prio, StatusChip } from "./ui";
 import { whenLabel } from "./multi-analyst";
@@ -64,6 +64,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
 
   const st = normStatus(f.client_status);
   const ref = refOf(f);
+  const reg = regOf(f);
   const rule = gregRuleFor(f.rule_id, f.category);
   const src = ruleSources[ref];
   // The scan only applies validation once the Rule-to-Source Map has rows.
@@ -190,9 +191,14 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
   );
 
   const refRows: [string, React.ReactNode, string?][] = [
-    ["Rule", <span key="r" className="f2mono">{ref || "Unmapped"}</span>, f.rule_id && f.rule_id !== ref ? `Engine check ${f.rule_id}` : undefined],
+    ["Rule", <span key="r" className="f2mono">{reg || "Unmapped"}</span>, f.rule_id && f.rule_id !== reg ? `Engine check ${f.rule_id}` : undefined],
     ["Report tab", tabName, rule ? `${rule.cat} · ${rule.tier === "R" ? "Rapid" : rule.tier === "F" ? "Full" : rule.tier === "M" ? "Remediation" : "Rapid and Full"} tier` : undefined],
     ["Category", f.category || "None"],
+    ["Threshold used", f.threshold_used || "No adjustable threshold (a code-set or reference test)", "Set in Client settings"],
+    ["Source", f.authority || "See the Rule-to-Source Map", f.ref_vintage && typeof f.ref_vintage === "object" ? Object.entries(f.ref_vintage).slice(0, 4).map(([k, v]) => `${k}: ${typeof v === "object" && v ? (v as any).version || (v as any).vintage || "" : v}`).join(" · ") || undefined : undefined],
+    ["Dollars", f.dollar_basis === "proven" ? "Proven (from the files alone)" : f.dollar_basis === "estimated" ? "Estimated (rests on an assumption)" : "Count only"],
+    ["Lines that triggered it", f.source_lines?.total ? `${Number(f.source_lines.total).toLocaleString("en-US")} line(s) from ${[...new Set(((f.source_lines.refs || []) as any[]).map((x) => x.src === "cdm" ? "the CDM" : String(x.src).replace(/_/g, " ")))].join(", ") || "the loaded files"}` : "The CDM line above",
+      f.source_lines?.refs?.length ? ((f.source_lines.refs || []) as any[]).slice(0, 6).map((x) => x.claim_id ? `claim ${x.claim_id}${x.hcpcs ? ` ${x.hcpcs}` : ""}` : x.charge_code || x.hcpcs || x.line || "").filter(Boolean).join(", ") + (f.source_lines.total > 6 ? ", ..." : "") : undefined],
     ["Rule source", src ? SOURCE_LABEL[src.status] || src.status : "Not in the Rule-to-Source Map",
       src ? [src.source, src.version_checked ? `version ${src.version_checked}` : "", src.checked_on ? `checked ${src.checked_on}` : ""].filter(Boolean).join(" · ") || undefined : undefined],
   ];
@@ -214,7 +220,7 @@ export function FindingDrawer({ auditId, userId, finding: f, line, ruleSources, 
     <aside className="w-[440px] flex-none bg-white border-l border-[#E5E9F0] flex flex-col min-h-0 shadow-[-8px_0_24px_rgba(15,23,42,.04)]">
       <div className="flex items-start gap-2 px-[18px] pt-4 pb-1.5">
         <div className="min-w-0">
-          <div className="text-[11px] text-[#64748B]">{tabName} · rule {ref || f.rule_id || "unmapped"}{code ? <> · <span className="f2mono">{code}</span></> : null}</div>
+          <div className="text-[11px] text-[#64748B]">{tabName} · rule {reg || f.rule_id || "unmapped"}{code ? <> · <span className="f2mono">{code}</span></> : null}</div>
           <div className="text-[15px] font-semibold text-[#0F172A] mt-0.5">{f.title || f.client_issue || "Finding"}</div>
         </div>
         <div className="flex-1" />

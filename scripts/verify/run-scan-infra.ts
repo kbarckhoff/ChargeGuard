@@ -189,7 +189,7 @@ const rowsOfEngine = (out: ReturnType<typeof runEngine>) => out.findings.map((f)
   line_tied: f.line_tied, basis: f.basis, client_issue: f.client_issue, client_change: f.client_change, question: f.question ?? null, question_level: f.question_level ?? null,
   suggested_answerer: f.suggested_answerer ?? null, answer: f.answer ?? null, hospital_note: f.hospital_note ?? null,
   source_lines: f.source_lines, authority: f.authority, ref_vintage: f.ref_vintage, part2_redacted: f.part2_redacted,
-  value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null, gross_by_payer: f.gross_by_payer ?? null,
+  value_note: f.value_note ?? null, secondary_dept: f.secondary_dept ?? null, gross_by_payer: f.gross_by_payer ?? null, register_id: f.register_id ?? null, threshold_used: f.threshold_used ?? null, dollar_basis: f.dollar_basis ?? null,
 })).sort();
 const rowsOfDb = (db: FakeDb) => db.tables.findings.map(proj).sort();
 const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -325,7 +325,7 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
       db7.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b3", org_id: "other-org", created_at: "2026-08-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 0 } } } });
       await runJob(db7, ONE_STEP);
       const cc = db7.tables.findings.filter((f) => f.rule_id === "CC10.fluid");
-      check("two earlier periods of the same client: the job builds the baseline (85%) and CC-10 fires as a rate gap", cc.length === 1 && /baseline rate is 85%/.test(cc[0].description) && cc[0].level === "none", cc.map((f) => f.description));
+      check("two earlier periods of the same client: the job builds the baseline (85%) and CC-10 fires as a rate gap", cc.length === 1 && /Expected rate 85%/.test(cc[0].description) && cc[0].level === "none", cc.map((f) => f.description));
       const db7b = new FakeDb(TABLES); seed(db7b, golden, "full");
       db7b.tables.audits[0].created_at = "2026-11-01T00:00:00Z";
       db7b.tables.audits.push({ id: "00000000-0000-4000-8000-0000000000b1", org_id: ORG, created_at: "2026-05-01T00:00:00Z", metadata: { follow_on_counts: { fluid: { n: 10, hit: 9 } } } });
