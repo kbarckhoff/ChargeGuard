@@ -1,5 +1,6 @@
 "use client";
 
+import { IngestProgress } from "./IngestProgress";
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Upload, Loader2 } from "lucide-react";
@@ -127,7 +128,7 @@ export function ConvergeInputImport({ auditId, kind, label }: { auditId: string;
         title={cfg.title}>
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {label || cfg.label}
       </button>
-      {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
+      <IngestProgress msg={msg} />
       {phiNote && <p className="text-xs text-[#8a5a1a] bg-[#fff8ec] border border-[#f5d99a] rounded-md px-2 py-1.5 mt-1.5">{phiNote}</p>}
       <IngestReport outcome={outcome} />
     </div>

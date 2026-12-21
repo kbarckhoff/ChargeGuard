@@ -94,7 +94,8 @@ export const STAGE_LABEL: Record<ScanStage, string> = {
   done: "Done",
 };
 // Share of the progress bar each stage covers (sums to 100).
-const STAGE_WEIGHT: Record<string, number> = { load: 30, cdm_rules: 15, claims_rules: 20, fields: 5, write: 22, swap: 6, finish: 2 };
+// Weighted by how long each stage takes on a full CDM with claims (scoping and saving are the slow ones).
+const STAGE_WEIGHT: Record<string, number> = { load: 20, cdm_rules: 12, claims_rules: 13, fields: 20, write: 30, swap: 4, finish: 1 };
 
 /** Where each input table goes, and the columns the rules read. */
 // `opt` columns come from later migrations; when they are not there yet the table is read without them.
@@ -374,6 +375,8 @@ function pctFor(stage: ScanStage, p: Record<string, any>, cursor: Record<string,
   if (stage === "load") frac = p.rows_total ? Math.min(1, (p.rows_processed || 0) / p.rows_total) : 0;
   else if (stage === "cdm_rules" || stage === "claims_rules") { const f = p.families?.[stage]; frac = f?.total ? (cursor.next || 0) / f.total : 0; }
   else if (stage === "write") frac = p.findings?.total ? (p.findings.written || 0) / p.findings.total : 0;
+  // Scoping: reading the previous findings is the first part, then one long step scores the new ones.
+  else if (stage === "fields") frac = cursor.prevDone ? 0.35 : 0.1;
   return base + w * frac;
 }
 

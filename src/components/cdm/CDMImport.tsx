@@ -1,5 +1,6 @@
 "use client";
 
+import { IngestProgress } from "./IngestProgress";
 import { useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { readWorkbook } from "@/lib/sheet";
@@ -144,7 +145,7 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
         title="Upload the chargemaster (.csv, .txt or .xlsx)">
         {busy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />} {label}
       </button>
-      {msg && <p className="text-xs text-[#64748b] mt-1">{msg}</p>}
+      <IngestProgress msg={msg} />
       <IngestReport outcome={outcome} />
 
       {rows && (

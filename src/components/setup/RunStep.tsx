@@ -9,8 +9,9 @@ import { QUESTION_BY_ID, referenceNeedFor } from "@/lib/setup-questions";
 import { REFERENCE_SOURCES } from "@/lib/reference-sources";
 import type { StepProps } from "./types";
 import { filesForTier, countFor } from "./ImportsStep";
-import { BTN_P, BTN_S, Card, Chip, Kpi, Callout, LINK, TH, TD, Progress } from "./ui";
+import { BTN_P, BTN_S, Card, Chip, Kpi, Callout, LINK, TH, TD } from "./ui";
 import { ValidationOffBanner } from "@/components/engagement/common";
+import { RunProgress } from "./RunProgress";
 
 // Which loaded file each "needs" word refers to.
 const NEED_FILE: Record<string, string> = { "Claims extract": "claims_extract", claims: "claims_extract", CDM: "cdm", "R&U": "ru", formulary: "formulary", "Chart samples": "chart" };
@@ -34,6 +35,18 @@ export function RunStep({ data, go }: StepProps) {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const running = starting || (!!job && (job.status === "running" || job.status === "queued"));
+  // Browser notification and tab title when a long run finishes (people switch tabs during a 4 to 5 minute run).
+  const [notify, setNotify] = useState(false);
+  const askNotify = async () => { try { const p = await Notification.requestPermission(); setNotify(p === "granted"); } catch { /* not supported */ } };
+  const baseTitle = useRef<string | null>(null);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (baseTitle.current == null) baseTitle.current = document.title;
+    if (running && job) document.title = `${Math.round(job.pct)}% · Analysis running · Converge`;
+    else if (result) document.title = `✓ Analysis done · Converge`;
+    else if (baseTitle.current) document.title = baseTitle.current;
+  }, [running, job, result]);
+  useEffect(() => () => { if (baseTitle.current) document.title = baseTitle.current; }, []);
 
   const view = useMemo(() => setupRuleView({ tier: data.tier, facilityType: data.facilityType, disabled: data.disabledRules, facts: data.facts, ruleSources: data.ruleSources }),
     [data.tier, data.facilityType, data.disabledRules, data.facts, data.ruleSources]);
@@ -69,7 +82,11 @@ export function RunStep({ data, go }: StepProps) {
         }
         if (j.job) setJob(j.job);
         if (j.failed) { setErr(j.job?.error || "The run failed."); return; }
-        if (j.done) { setResult(j.result || {}); router.refresh(); return; }
+        if (j.done) {
+          setResult(j.result || {}); router.refresh();
+          try { if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification("Converge: analysis done", { body: `${Number(j.result?.findingsGenerated || 0).toLocaleString("en-US")} findings are ready to review.` }); } catch { /* ignore */ }
+          return;
+        }
         if (j.busy) await sleep(3000);   // another tab or request holds this step
       }
     } finally { if (driving.current === jobId) driving.current = null; }
@@ -116,6 +133,18 @@ export function RunStep({ data, go }: StepProps) {
           </div>
         </div>
         <div className="px-6 pb-6 flex flex-col gap-4">
+          {running && <RunProgress job={job} notify={notify} onNotify={askNotify} />}
+          {result && !running && (
+            <div className="bg-[#f0fdf4] border border-[#bbf7d0] rounded-lg p-4 flex items-center gap-3" role="status">
+              <span className="h-6 w-6 rounded-full bg-[#16a34a] text-white text-[13px] leading-6 text-center" aria-hidden>✓</span>
+              <div className="flex-1">
+                <div className="text-[15px] font-semibold text-[#14532d]">Analysis done: {(result.findingsGenerated ?? 0).toLocaleString()} findings ready</div>
+                <div className="text-[12px] text-[#166534]">Details are below. Open the findings to start the review.</div>
+              </div>
+              <Link className={BTN_P} href={`/findings?auditId=${data.auditId}`}>Open findings</Link>
+              <Link className={BTN_S} href={`/summary?auditId=${data.auditId}`}>Summary</Link>
+            </div>
+          )}
           {/* ruleSources null = the Rule library is empty (or unreadable): the scan applies no validation. */}
           {data.ruleSources == null && <ValidationOffBanner />}
           <div className="grid grid-cols-4 gap-3">
@@ -174,23 +203,6 @@ export function RunStep({ data, go }: StepProps) {
           </Callout>
 
           {missing.length > 0 && <Callout tone="att">Load {missing.map((f) => f.title).join(", ")} before the run. {TIERS[data.tier].name} needs {missing.length === 1 ? "it" : "them"}. <button className={LINK} onClick={() => go("imports")}>Go to Imports</button></Callout>}
-          {running && (
-            <Card>
-              <div className="p-4 flex flex-col gap-2">
-                <div className="flex items-baseline gap-3 text-[13px]">
-                  <span className="font-semibold text-[#0f172a]">{job ? job.stage_label : "Starting the run"}</span>
-                  <span className="tabular-nums text-[#475569]">{job ? `${job.pct}%` : ""}</span>
-                  <span className="flex-1" />
-                  {job && job.rows_total > 0 && <span className="tabular-nums text-[12px] text-[#64748b]">{Math.min(job.rows_processed, job.rows_total).toLocaleString("en-US")} of {job.rows_total.toLocaleString("en-US")} rows loaded</span>}
-                </div>
-                <Progress pct={job?.pct ?? 0} />
-                <div className="text-[12px] text-[#64748b]">
-                  {job?.progress?.findings?.total ? `${(job.progress.findings.written || 0).toLocaleString("en-US")} of ${job.progress.findings.total.toLocaleString("en-US")} findings saved. ` : ""}
-                  The run continues in steps. You can leave this page and come back; it picks up where it stopped. The previous findings stay in place until the new ones are saved.
-                </div>
-              </div>
-            </Card>
-          )}
           {err && <Callout tone="err">{err}</Callout>}
           {result && (
             <Callout tone="ok">
