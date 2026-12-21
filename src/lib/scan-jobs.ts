@@ -840,7 +840,7 @@ async function stageFinish(ctx: StepCtx): Promise<StageOut> {
     const d = res.diff;
     const parts = [`${Number(res.findings || 0).toLocaleString("en-US")} findings: ${t.included.toLocaleString("en-US")} for the client, ${t.internal_only.toLocaleString("en-US")} internal only${t.excluded ? `, ${t.excluded.toLocaleString("en-US")} excluded` : ""}${res.keptWork ? `, ${Number(res.keptWork).toLocaleString("en-US")} kept their status, questions and answers from the previous run` : ""}`];
     if (d && !d.first_run) parts.push(`Compared with the previous run: ${d.new} new, ${d.resolved} resolved, ${d.changed} changed`);
-    const detail = `${TIERS[tier].name}. ${parts.join(". ")}. ${blocked.length ? `${blocked.length} rule${blocked.length === 1 ? "" : "s"} blocked, waiting on setup answers (${blocked.map((b) => b.rule).join(", ")}).` : "No rules blocked."}`;
+    const detail = `${TIERS[tier].name}. ${parts.join(". ")}. ${blocked.length ? `${blocked.length} rule${blocked.length === 1 ? "" : "s"} blocked, each waiting on a setup answer or a missing file or field (${blocked.map((b) => b.rule).join(", ")}).` : "No rules blocked."}`;
     const { error: evErr } = await db.from("engagement_events").insert({ audit_id: job.audit_id, org_id: job.org_id, actor: job.started_by, action: "Ran analysis", detail });
     if (evErr) console.warn("[scan-job] engagement_events not written:", evErr.message);
     const evs = ((res.reopened || []) as string[]).map((detail) => ({ audit_id: job.audit_id, org_id: job.org_id, actor: job.started_by, action: DONE_STILL_PRESENT, detail }));

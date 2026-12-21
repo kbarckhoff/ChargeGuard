@@ -39,7 +39,15 @@ export function QuestionsStep({ data, go }: StepProps) {
 
   const list = asked.filter((q) => filter === "All" || (filter === "Open" ? !isAnswered(facts[q.id]) : q.section === filter));
 
-  const saveFacts = async (patch: Record<string, string>): Promise<boolean> => {
+  // Saves run one at a time. The route reads, merges and writes the answers, so two saves in
+  // flight together could each write over the other's answer.
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const saveFacts = (patch: Record<string, string>): Promise<boolean> => {
+    const run = queueRef.current.then(() => saveFactsNow(patch));
+    queueRef.current = run.catch(() => {});
+    return run;
+  };
+  const saveFactsNow = async (patch: Record<string, string>): Promise<boolean> => {
     try {
       const res = await fetch("/api/audits/setup-facts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ auditId: data.auditId, facts: patch }) });
       const j = await res.json().catch(() => ({}));

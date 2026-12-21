@@ -111,6 +111,8 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
   const tSeq = useRef(0);
 
   const byFinding = filters.report === NOT_TIED;
+  // A new report clears the selected finding so the lower pane never shows a finding from the last report.
+  useEffect(() => { setTypeSel(null); setTData(null); setTPage(1); }, [filters.report]);
   const viewsKey = `converge.findings.views.${meta.userId}`;
 
   const flash = useCallback((m: string) => { setToast(m); window.setTimeout(() => setToast((t) => (t === m ? null : t)), 3200); }, []);
@@ -551,7 +553,7 @@ export function FindingsApp({ meta }: { meta: FindingsMeta }) {
             {typeRows.map((t) => (
               <tr key={t.key} className={typeSel === t.key ? "sel" : ""} onClick={() => { setTypeSel(t.key); setTPage(1); setDrawer(null); }}>
                 <td style={{ fontWeight: 600, color: "#0F172A" }} title={t.label}>{t.label}</td>
-                <td>{t.tied ? t.tab : "Not tied to a CDM line"}</td>
+                <td>{t.tied || (t.tab && t.tab !== NOT_TIED) ? t.tab : NOT_TIED}</td>
                 <td className="mono">{t.ref}</td>
                 <td>{t.owner || ""}</td>
                 <td className="r num">{t.tied ? (t.lines ?? t.count).toLocaleString() : ""}</td>

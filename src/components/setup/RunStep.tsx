@@ -196,7 +196,7 @@ export function RunStep({ data, go }: StepProps) {
             <Callout tone="ok">
               Analysis complete. {(result.findingsGenerated ?? 0).toLocaleString()} findings
               {result.included != null ? ` (${result.included.toLocaleString()} for the client, ${(result.internal_only ?? 0).toLocaleString()} internal only${result.excluded ? `, ${result.excluded.toLocaleString()} excluded from a prior engagement` : ""})` : ""}.
-              {" "}{result.blocked ? `${result.blocked} rule${result.blocked === 1 ? "" : "s"} blocked, waiting on setup answers.` : "No rules blocked."}
+              {" "}{result.blocked ? `${result.blocked} rule${result.blocked === 1 ? "" : "s"} blocked, each waiting on a setup answer or a missing file or field (the reason is on the rule).` : "No rules blocked."}
               {result.diff && !result.diff.first_run && ` Compared with the previous run: ${result.diff.new.toLocaleString()} new, ${result.diff.resolved.toLocaleString()} resolved, ${result.diff.changed.toLocaleString()} changed.`}
             </Callout>
           )}

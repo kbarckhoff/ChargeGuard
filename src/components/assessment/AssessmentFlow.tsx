@@ -535,6 +535,7 @@ function PeerRow({ i, name, auditId, initialCount = 0, onChanged }: { i: number;
   const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
+    if (!name.trim()) { setStatus("Name this competitor first, then upload its price file."); if (ref.current) ref.current.value = ""; return; }
     setBusy(true); setStatus("Reading file…");
     try {
       if (f.name.toLowerCase().endsWith(".json")) {
