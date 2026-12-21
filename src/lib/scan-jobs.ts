@@ -73,7 +73,7 @@ export function defaultScanConfig(): ScanConfig {
     pageRows: Math.min(1000, envNum("SCAN_PAGE_ROWS", 1000)),
     chunkRows: envNum("SCAN_CHUNK_ROWS", 20000),
     chunkBytes: envNum("SCAN_CHUNK_BYTES", 4_000_000),
-    insertBatch: envNum("SCAN_INSERT_BATCH", 500),
+    insertBatch: envNum("SCAN_INSERT_BATCH", 250),
     deleteBatch: envNum("SCAN_DELETE_BATCH", 300),
     budgetMs: envNum("SCAN_STEP_BUDGET_MS", 30_000),   // steps run in 60 s functions
     leaseMs: envNum("SCAN_STEP_LEASE_MS", 320_000),   // longer than the 300 s function limit
@@ -772,9 +772,11 @@ async function stageWrite(ctx: StepCtx): Promise<StageOut> {
     const c = ((data as any[]) || [])[0];
     if (!c) break;
     const rows = unpack(c.payload);
-    for (let i = 0; i < rows.length; i += cfg.insertBatch) {
-      // Upsert on the id generated in the fields stage: a retried step does not duplicate rows.
-      let batch = rows.slice(i, i + cfg.insertBatch);
+    // Upsert on the id generated in the fields stage: a retried step does not duplicate rows.
+    // A batch the database cancels on its statement timeout (large evidence payloads, a busy table)
+    // is split in half and retried, down to small batches, before the run gives up.
+    const save = async (batch0: any[], label: string): Promise<void> => {
+      let batch = batch0;
       let { error: insErr } = await db.from("findings").upsert(batch, { onConflict: "id", ignoreDuplicates: true });
       if (insErr && isMissingColumnError(insErr)) {
         // supabase-greg-answers-migration.sql not run yet: save without its columns.
@@ -782,7 +784,16 @@ async function stageWrite(ctx: StepCtx): Promise<StageOut> {
         ({ error: insErr } = await db.from("findings").upsert(batch, { onConflict: "id", ignoreDuplicates: true }));
         if (!insErr) ctx.progress.warnings = [...new Set([...(ctx.progress.warnings || []), "Run supabase-greg-answers-migration.sql: the not-valued reasons and the HIM secondary owner were not saved"])];
       }
-      if (insErr) throw new Error(`batch ${Math.floor(i / cfg.insertBatch) + 1} of chunk ${Number(c.seq) + 1} did not save (${insErr.message})`);
+      if (insErr && /statement timeout|canceling statement/i.test(insErr.message || "") && batch0.length > 20) {
+        const half = Math.ceil(batch0.length / 2);
+        await save(batch0.slice(0, half), label);
+        await save(batch0.slice(half), label);
+        return;
+      }
+      if (insErr) throw new Error(`${label} did not save (${insErr.message})`);
+    };
+    for (let i = 0; i < rows.length; i += cfg.insertBatch) {
+      await save(rows.slice(i, i + cfg.insertBatch), `batch ${Math.floor(i / cfg.insertBatch) + 1} of chunk ${Number(c.seq) + 1}`);
     }
     seq = Number(c.seq);
     ctx.progress.findings = { ...(ctx.progress.findings || {}), written: (ctx.progress.findings?.written || 0) + rows.length };
