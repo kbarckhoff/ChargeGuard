@@ -260,7 +260,8 @@ async function runJob(db: FakeDb, cfg: Partial<ScanConfig>) {
     const F = db.tables.findings;
     const pinned = compactVintage(job1.config.state.ref_vintage);
     check("every finding has source_lines with refs <= 25 and total >= refs", F.every((f) => f.source_lines && f.source_lines.refs.length <= EVIDENCE_MAX_REFS && f.source_lines.total >= f.source_lines.refs.length));
-    check("line-tied findings point at their CDM line first", F.filter((f) => f.line_tied).every((f) => f.source_lines.refs[0]?.src === "cdm" && f.source_lines.refs[0]?.id === f.charge_item_id && f.source_lines.refs[0]?.charge_code === f.charge_code));
+    // Claims rules that report the claim lines that failed carry those lines only (no CDM ref).
+    check("line-tied findings point at their CDM line first", F.filter((f) => f.line_tied && !/failed the check/.test(f.source_lines?.basis || "")).every((f) => f.source_lines.refs[0]?.src === "cdm" && f.source_lines.refs[0]?.id === f.charge_item_id && f.source_lines.refs[0]?.charge_code === f.charge_code));
     const den = F.filter((f) => /^DEN\./.test(f.rule_id));
     const claimsById = new Map(db.tables.claims_extract.map((c) => [c.id, c]));
     check("denial evidence = claim lines with that CARC on the anchor code", den.length > 0 && den.every((f) => { const carc = f.rule_id.slice(4); const refs = f.source_lines.refs.filter((r: any) => r.src === "claims"); return refs.length > 0 && refs.every((r: any) => String(claimsById.get(r.id)?.denial_code || "").replace(/\D/g, "").replace(/^0+/, "") === carc); }), den.slice(0, 2).map((f) => f.source_lines));

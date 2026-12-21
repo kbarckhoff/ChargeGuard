@@ -192,7 +192,7 @@ const LEVEL_TABS = new Set(["FLAG - ED Level Mix", "FLAG - OP E/M Level Mix", "F
     const loc = a.blockedRules.find((b) => b.rule === "Locality");
     check("answered q1 + no GPCI loaded: Locality blocked with 'awaiting locality-adjusted fee schedule', no question, reference-data owner", !!loc && /awaiting locality-adjusted fee schedule/.test(loc.what) && loc.question_id === "" && /reference data/i.test(loc.owner) && ["U", "MK.high", "SIA"].every((id) => loc.engine_ids.includes(id)), loc);
     check("no U / MK.high / SIA finding at the national amount", !a.findings.some((f) => ["U", "MK.high", "SIA"].includes(f.rule_id)));
-    check("OPPS / CLFS comparisons are not held (lab CLFS still fires)", a.findings.some((f) => f.rule_id === "L3.low"));
+    check("OPPS / CLFS comparisons are not held (lab CLFS still fires)", a.findings.some((f) => f.rule_id === "L3.below"));
     const u = run("full", "short_term_acute", false);
     check("unanswered q1: Locality blocked on question 1", u.blockedRules.find((b) => b.rule === "Locality")?.question_id === "q1");
     check("engine reports the locality status", a.locality.ok === false && (a.locality as any).reason !== "unanswered");
@@ -587,7 +587,7 @@ const LEVEL_TABS = new Set(["FLAG - ED Level Mix", "FLAG - OP E/M Level Mix", "F
     check("XF-1 (billed not on the CDM) runs in Full only", !rIds.has("BNC"));
     // Gates: an unanswered question blocks (no guess)
     const minus = (q: string) => { const f: Record<string, any> = { ...ALL_FACTS }; delete f[q]; return f; };
-    for (const [q, rule, gid, tier] of [["q4", "#26", "B340.missing", "full"], ["q5", "#24", "JWZ.missing", "full"], ["q5", "#24", "JWZ.missing", "rapid"], ["q7", "#45", "SKIN.no_product", "full"], ["q8", "#1 QW", "QW.missing", "full"], ["q13", "#30", "MN.review", "full"], ["q16", "#46", "BLOOD.none", "full"], ["q19", "#47", "PBD.missing", "full"]] as [string, string, string, Tier][]) {
+    for (const [q, rule, gid, tier] of [["q4", "#26", "B340.missing", "full"], ["q5", "JW-1", "JWZ.missing", "full"], ["q5", "JW-1", "JWZ.missing", "rapid"], ["q7", "#45", "SKIN.no_product", "full"], ["q8", "#1 QW", "QW.missing", "full"], ["q13", "#30", "MN.review", "full"], ["q16", "#46", "BLOOD.none", "full"], ["q19", "#47", "PBD.missing", "full"]] as [string, string, string, Tier][]) {
       const o = run(tier, "short_term_acute", true, undefined, { setupFacts: minus(q) });
       const bl = o.blockedRules.find((x) => x.rule === rule);
       check(`${tier}: unanswered ${q} blocks ${rule} (${gid}) with its question, no findings`, !!bl && bl.question_id === q && bl.engine_ids.includes(gid) && !o.findings.some((f) => bl.engine_ids.includes(f.rule_id)), bl);
@@ -648,7 +648,7 @@ const LEVEL_TABS = new Set(["FLAG - ED Level Mix", "FLAG - OP E/M Level Mix", "F
     const unmapped = [...new Set([...catIds, ...b.map((f) => f.rule_id)])].filter((id) => !refOf(id, null) && !/^CHART\./.test(id));
     check("2: every engine rule id maps to a register rule (and so to a default)", unmapped.length === 0, unmapped);
     const meta = (id: string) => { const f = byId(id)[0]; return f ? `${f.confidence}/${f.cadence}` : "missing"; };
-    const want: [string, string][] = [["6.5", "High/one_time"], ["12", "High/one_time"], ["CODE.invalid", "High/one_time"], ["S.4", "High/one_time"], ["L3.low", "High/recurring"],
+    const want: [string, string][] = [["6.5", "High/one_time"], ["12", "High/one_time"], ["CODE.invalid", "High/one_time"], ["S.4", "High/one_time"], ["L3.below", "Medium/recurring"],
       ["CC.drug_no_admin", "Medium/recurring"], ["CC2.or_no_anesthesia", "Medium/recurring"], ["15.ASP", "Medium/recurring"], ["PC.low", "Low/recurring"], ["RVU.low", "Low/one_time"], ["3.2", "Low/recurring"], ["PVP.low", "Medium/recurring"], ["DEN.97", "Medium/recurring"]];
     const badMeta = want.filter(([id, m]) => meta(id) !== m).map(([id, m]) => `${id}: ${meta(id)} (want ${m})`);
     check("2: golden findings carry their rule's confidence and cadence (method: High proven by the file, Medium needs an assumption, Low benchmark or judgment)", badMeta.length === 0, badMeta);
@@ -682,8 +682,8 @@ const LEVEL_TABS = new Set(["FLAG - ED Level Mix", "FLAG - OP E/M Level Mix", "F
     }
 
     // Item 5: lab priced below CLFS counts Medicare volume only; packaged lab (N, Q4) is not valued.
-    const l3 = byId("L3.low");
-    check("5: golden L3.low (85025, SI=Q4 packaged) is not valued, says why, and shows the Medicare share (42%)", l3.length === 1 && l3[0].level === "none" && l3[0].net_realizable == null && /Packaged/.test(l3[0].value_note || "") && /Medicare share of this line's charges: 42%/.test(l3[0].client_change || ""), l3.map((f) => [f.level, f.value_note, f.client_change]));
+    const l3 = byId("L3.below");
+    check("5: golden L3.below (85025, SI=Q4 packaged) is not valued, says why, and shows the Medicare share (42%)", l3.length === 1 && l3[0].level === "none" && l3[0].net_realizable == null && /Packaged/.test(l3[0].value_note || "") && /Medicare share of this line's charges: 42%/.test(l3[0].client_change || ""), l3.map((f) => [f.level, f.value_note, f.client_change]));
     const u = (m: Record<string, any>) => new Map([["L", { units: 100, gross: 200, ...m }]]);
     const it = { procedure_number: "L" };
     const v1 = labMedicareValue(u({ medicare: 80, mc_adv: 60 }), it, 2, 3.93, "A");

@@ -57,7 +57,7 @@ export interface MpfsCandidate {
  * null when the line passes. `rateLabel` names the amount ("MC Fee Schedule" for
  * the national amount on file).
  */
-export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fee Schedule", band: { floor: number; ceiling: number } = { floor: 2.75, ceiling: 4.5 }): RuleResult | null {
+export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fee Schedule", band: { floor: number; ceiling: number; target?: number | null } = { floor: 1, ceiling: 4.5 }): RuleResult | null {
   const { code, procNum, price } = c;
   if (c.kind === "sia") {
     if (!(price > 0)) return null;
@@ -84,19 +84,32 @@ export function mpfsResultFor(c: MpfsCandidate, rate: number, rateLabel = "MC Fe
   if (!(rate > 0) || !(price > 0)) return null;
   const markup = price / rate;
   const rawUnits = c.units;
+  // Optional client markup target (not part of #15): at or above the #15 floor but below the target.
+  if (band.target && band.target > band.floor && markup >= band.floor && markup < band.target && rawUnits > 0) {
+    const tgt = band.target * rate;
+    return {
+      rule_id: "MK.target", charge_item_id: c.itemId,
+      title: `Below the client markup target — ${code} at ${markup.toFixed(1)}x (target ${band.target}x) - ${procNum}`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}. It is at or above the fee schedule, so it is not underpriced (#15), but it is below the markup target the client set (${band.target}x, $${tgt.toFixed(2)}). Count only: a pricing-policy choice.`,
+      severity: "low",
+      category: "Markup Target (Client Setting)",
+      recommendation: `Reprice toward the client's ${band.target}x markup target ($${tgt.toFixed(2)}) if the pricing policy calls for it.`,
+    };
+  }
   if (markup < band.floor && rawUnits > 0) {
     const floor = band.floor * rate;
+    const atFs = band.floor === 1;
     return {
       rule_id: "U", charge_item_id: c.itemId,
-      title: `Underpriced vs MC Fee Schedule markup — ${code} at ${markup.toFixed(1)}x (floor ${band.floor}x) - ${procNum}`,
-      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the ${rateLabel} of $${rate.toFixed(2)}. The facility markup floor is ${band.floor}x; the per-line repricing gap to the floor ($${floor.toFixed(2)}) is $${(floor - price).toFixed(2)} on ${rawUnits.toLocaleString()} R&U units. This is a pricing-policy judgment, not recoverable Medicare/APC revenue (those pay a fixed rate regardless of the charge), so it carries a count and a per-line gap rather than a gross-dollar total.`,
+      title: atFs ? `Underpriced: below the fee schedule — ${code} at ${markup.toFixed(2)}x - ${procNum}` : `Underpriced vs the fee schedule — ${code} at ${markup.toFixed(1)}x (floor ${band.floor}x) - ${procNum}`,
+      description: `"${c.desc}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(2)}x the ${rateLabel} of $${rate.toFixed(2)}${atFs ? ", below the fee schedule itself" : `, below the ${band.floor}x floor ($${floor.toFixed(2)})`}. The repricing gap is $${(floor - price).toFixed(2)} per unit on ${rawUnits.toLocaleString()} R&U units. Medicare pays the lesser of the charge and the fee schedule, so a charge below the schedule loses payment.`,
       severity: markup < 1.0 ? "high" : "medium",
       category: "Medicare Markup (Underpriced)",
       // Judgment / pricing-policy finding (per the output contract): no
       // gross-dollar headline. The old (floor-price)*units overstated it as
       // recoverable revenue, which it is not for Medicare/APC/contracted payers.
       financial_impact: undefined,
-      recommendation: `Reprice toward the ${band.floor}x floor ($${floor.toFixed(2)}) per the facility's markup policy; real uplift applies only to charge-based (percent-of-charge / self-pay) volume.`,
+      recommendation: `Raise the charge to at least ${band.floor === 1 ? "the fee schedule" : `the ${band.floor}x floor`} ($${floor.toFixed(2)}).`,
     };
   }
   if (markup > band.ceiling) {
@@ -255,7 +268,7 @@ export function sadMatchFor(item: any, formularyRow?: any | null): { match: "lis
   return { match: "review", basis: `Could not resolve "${name || desc}" to the self-administered list from the formulary or the description${ndc ? ` (NDC ${ndc})` : ""}`, drug: name || desc };
 }
 
-export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, opts: { mpfsCandidates?: boolean; formularyByCode?: Map<string, any> } = {}): RuleResult[] {
+export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, opts: { mpfsCandidates?: boolean; formularyByCode?: Map<string, any>; labMarkupTarget?: number | null } = {}): RuleResult[] {
   const out: RuleResult[] = [];
 
   // ── Per-item, reference-driven flags ──────────────────────
@@ -451,8 +464,11 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
     if (labScope) {
       if (price > 0) {
         const markup = price / clfsRate;
-        if (markup < 3.0) {
-          const floor = 3.0 * clfsRate;
+        // #15 for laboratory: below the CLFS rate (1x). An optional client lab markup target (off by
+        // default) lists lines at or above CLFS but below the target (L3.low, not part of #15).
+        const labTarget = opts.labMarkupTarget && opts.labMarkupTarget > 1 ? opts.labMarkupTarget : null;
+        if (markup < 1.0 || (labTarget && markup < labTarget)) {
+          const floor = markup < 1.0 ? clfsRate : (labTarget as number) * clfsRate;
           // Valued on Medicare volume only (Dec 2026 answers, item 5). Medicare
           // pays the lesser of the charge and the CLFS rate, so the provable loss
           // is (CLFS - price) on the Medicare share of the line's units, and only
@@ -466,12 +482,14 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
           out.push({
             // Below the CLFS rate itself is underpriced (register #15 / "Underpriced"); below the band only is a pricing judgment.
             rule_id: markup < 1.0 ? "L3.below" : "L3.low", charge_item_id: item.id,
-            title: `Lab priced below CLFS band — ${code} at ${markup.toFixed(1)}x CLFS - ${procNum}`,
-            description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, only ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. The target self-pay/commercial band is 3.0x to 3.5x CLFS (floor $${floor.toFixed(2)}). ${lab.text}`,
+            title: markup < 1.0 ? `Lab priced below the Clinical Lab Fee Schedule — ${code} at ${markup.toFixed(2)}x CLFS - ${procNum}` : `Lab below the client markup target — ${code} at ${markup.toFixed(1)}x CLFS (target ${labTarget}x) - ${procNum}`,
+            description: markup < 1.0
+              ? `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(2)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}, below the fee schedule itself. ${lab.text}`
+              : `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)}. It is at or above CLFS (not #15), but below the laboratory markup target the client set (${labTarget}x, $${floor.toFixed(2)}).`,
             severity: markup < 1.0 ? "high" : "medium",
             category: "Laboratory Pricing (CLFS)",
             financial_impact: lab.value > 0 ? lab.value : undefined,
-            recommendation: `Reprice toward the 3.0x CLFS floor ($${floor.toFixed(2)}) per the facility's lab markup policy.${sharePct ? ` Medicare share of this line's charges: ${sharePct} (Medicare Advantage excluded); ${lab.value > 0 ? "the value counts Medicare volume only." : "not valued."}` : ""}`,
+            recommendation: `${markup < 1.0 ? `Raise the charge to at least the CLFS rate ($${floor.toFixed(2)}).` : `Reprice toward the client's ${labTarget}x CLFS target ($${floor.toFixed(2)}) if the pricing policy calls for it.`}${sharePct ? ` Medicare share of this line's charges: ${sharePct} (Medicare Advantage excluded); ${lab.value > 0 ? "the value counts Medicare volume only." : "not valued."}` : ""}`,
             payload: { medicare_share: lab.share, medicare_units: lab.units, value_note: lab.value > 0 ? null : lab.note, packaged: lab.packaged },
           });
         } else if (markup > 4.5) {
@@ -481,7 +499,7 @@ export function runReferenceRules(items: any[], usageByCode?: Map<string, any>, 
             description: `"${item.charge_description}" (${code}) is priced $${price.toFixed(2)}, ${markup.toFixed(1)}x the Clinical Lab Fee Schedule rate of $${clfsRate.toFixed(2)} — above the 4.5x lab review threshold. Lab overpricing draws payer and price-transparency scrutiny.`,
             severity: markup > 8 ? "high" : "medium",
             category: "Laboratory Pricing (CLFS)",
-            recommendation: `Confirm the charge for ${code} is defensible relative to CLFS; consider aligning toward the 3.0x-3.5x band unless there is a documented justification.`,
+            recommendation: `Confirm the charge for ${code} is defensible relative to CLFS.`,
           });
         }
       }

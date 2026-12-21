@@ -61,7 +61,7 @@ add({ code: "45000099", desc: "ED misc supply", rev: "0450", price: 15, dept: "E
 add({ code: "45000374", desc: "IV push single drug ED", hcpcs: "96374", rev: "0450", dept: "Emergency", tag: "D-MULTI-REV (M)", units: 1200 });
 // Cardiology / ECG
 add({ code: "73000005", desc: "Electrocardiogram tracing", hcpcs: "93005", rev: "0730", dept: "Cardiology", tag: "clean", units: 2600 });
-add({ code: "48003060", desc: "Echo TTE complete w doppler", hcpcs: "93306", rev: "0483", price: 300, dept: "Cardiology", tag: "D-UNDERPRICED-MPFS (U) D-PRICED-BELOW-PAID (PVP.low)", units: 640 });
+add({ code: "48003060", desc: "Echo TTE complete w doppler", hcpcs: "93306", rev: "0483", price: 300, dept: "Cardiology", tag: "D-PRICED-BELOW-PAID (PVP.low)", units: 640 });
 add({ code: "48003880", desc: "Carotid duplex study complete", hcpcs: "93880", rev: "0483", dept: "Cardiology", tag: "D-PEER-LOW (PC.low)", units: 210 });
 // Laboratory
 add({ code: "30080053", desc: "Comprehensive metabolic panel", hcpcs: "80053", rev: "0301", dept: "Laboratory", tag: "D-PANEL-COMPONENTS (L1)", units: 5200 });
@@ -72,8 +72,9 @@ add({ code: "30082565", desc: "Creatinine blood", hcpcs: "82565", rev: "0301", d
 add({ code: "30082465", desc: "Cholesterol serum total", hcpcs: "82465", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2: lipid panel not built)", units: 120 });
 add({ code: "30083718", desc: "HDL cholesterol", hcpcs: "83718", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 115 });
 add({ code: "30084478", desc: "Triglycerides", hcpcs: "84478", rev: "0301", dept: "Laboratory", tag: "component-of-80061 (L2)", units: 118 });
-// 85025 is packaged under OPPS (Q4) and priced above CLFS: since Dec 2026 L3.low fires but is counted, not valued (Medicare share 42%).
-add({ code: "30085025", desc: "CBC with auto diff", hcpcs: "85025", rev: "0305", price: 11.66, dept: "Laboratory", tag: "D-LAB-BELOW-MARKUP-FLOOR (L3.low)", units: 6100 });
+// 85025 is packaged under OPPS (Q4) and priced below CLFS ($7.77): #15 (L3.below) fires but is counted, not valued (Medicare share 42%).
+// (Before Dec 2026 it sat above CLFS and below the 3x lab markup band; the band is now an optional client target, off by default.)
+add({ code: "30085025", desc: "CBC with auto diff", hcpcs: "85025", rev: "0305", price: 5.0, dept: "Laboratory", tag: "D-LAB-BELOW-CLFS (L3.below)", units: 6100 });
 add({ code: "30085027", desc: "CBC automated", hcpcs: "85027", rev: "0305", dept: "Laboratory", tag: "clean", units: 700 });
 add({ code: "30036415", desc: "Venipuncture routine", hcpcs: "36415", rev: "0300", dept: "Laboratory", tag: "clean", units: 9800 });
 add({ code: "30081003", desc: "Urinalysis auto w/o scope", hcpcs: "81003", rev: "0307", dept: "Laboratory", tag: "clean", units: 1800 });

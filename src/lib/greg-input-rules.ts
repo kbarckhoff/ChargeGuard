@@ -493,10 +493,18 @@ export function runProRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] 
   const basis = "From the professional claims.";
   const claims = [...groupBy(lines, (l) => str(l.claim_id)).values()];
   const codesOf = (c: any[]) => new Set(c.map((l) => up(l.hcpcs)).filter(Boolean));
-  const push = (rule_id: string, title: string, description: string, category: string, recommendation: string, severity: RuleResult["severity"] = "medium", extra: Partial<RuleResult> = {}) =>
-    out.push(notTied({ rule_id, title, description, category, recommendation, severity, ...extra } as any, basis));
+  // Every claim a finding rests on goes on payload.claim_ids (the description lists a sample), so the
+  // flagged claims can be checked one by one. ids() records the full list for the next push.
+  let pendingIds: string[] | null = null;
+  const push = (rule_id: string, title: string, description: string, category: string, recommendation: string, severity: RuleResult["severity"] = "medium", extra: Partial<RuleResult> = {}) => {
+    const claimIds = pendingIds; pendingIds = null;
+    const r: any = { rule_id, title, description, category, recommendation, severity, ...extra };
+    if (claimIds?.length) r.payload = { ...(r.payload || {}), claim_ids: claimIds };
+    out.push(notTied(r, basis));
+  };
   const count = (pred: (c: any[]) => boolean) => claims.filter(pred);
-  const ids = (cs: any[][]) => cs.slice(0, 6).map((c) => str(c[0].claim_id)).join(", ") + (cs.length > 6 ? ", ..." : "");
+  const ids = (cs: any[][]) => { pendingIds = [...new Set(cs.map((c) => str(c[0].claim_id)))]; return cs.slice(0, 6).map((c) => str(c[0].claim_id)).join(", ") + (cs.length > 6 ? ", ..." : ""); };
+  const claimIdsOf = (ls: any[]) => { pendingIds = [...new Set(ls.map((l) => str(l.claim_id)).filter(Boolean))]; };
 
   // PF-1: price against the Medicare fee schedule (facility or non-facility by POS).
   const priceGroups = groupBy(lines.filter((l) => isEm(up(l.hcpcs)) || isMinorProc(up(l.hcpcs))), (l) => `${up(l.hcpcs)}|${(num(l.billed_amount) / (num(l.units) || 1)).toFixed(2)}`);
@@ -506,6 +514,7 @@ export function runProRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] 
     const fac = FACILITY_POS.has(str(ls[0].place_of_service));
     const fee = refNum(fac ? ref.pf_fee : ref.mc_fee) || refNum(ref.mc_fee);
     if (!(fee > 0) || !(price > 0)) continue;
+    if (price < fee || price > fee * th.proFeeCeiling) claimIdsOf(ls);
     if (price < fee) push("PF1.below", `${h} charged ${money(price)}, below the Medicare amount (${money(fee)})`, `${ls.length} line(s) charge ${money(price)} for ${h}, ${(price / fee).toFixed(2)}x the Medicare ${fac ? "facility" : "non-facility"} amount of ${money(fee)} (national; locality-adjust for the final). A charge below the fee schedule caps payment from every payer that pays the lesser of charge or fee.`, "Pro Pricing vs Paid", "Raise the charge above the highest fee schedule the practice is paid on.", "high", { payload: { hcpcs: h } as any });
     else if (price > fee * th.proFeeCeiling) push("PF1.above", `${h} charged ${money(price)}, ${(price / fee).toFixed(1)}x the Medicare amount`, `${ls.length} line(s) charge ${money(price)} for ${h}, above ${th.proFeeCeiling}x the Medicare ${fac ? "facility" : "non-facility"} amount of ${money(fee)}. Yield relative to Medicare, not proof of a pricing error.`, "Pro Pricing vs Paid", "Review the charge for defensibility (patient complaints, price transparency).", "low", { payload: { hcpcs: h } as any });
   }
@@ -533,10 +542,12 @@ export function runProRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] 
   for (const [k, ls] of groupBy(lines.filter((l) => carcOf(l) && !CRED_CARC.has(carcOf(l))), (l) => `${str(l.payer)}|${carcOf(l)}`)) {
     const n = new Set(ls.map((l) => str(l.claim_id))).size; if (n < th.frontEndDenialClaims) continue;
     const [payer, carc] = k.split("|");
+    claimIdsOf(ls);
     push(`PF5.carc_${carc}`, `Recurring professional denials: ${payer} CARC ${carc} (${claimsWord(n)})`, `${claimsWord(n)} from ${payer} denied with CARC ${carc}. Codes: ${[...new Set(ls.map((l) => up(l.hcpcs)))].slice(0, 6).join(", ")}. Billed ${money(ls.reduce((s, l) => s + num(l.billed_amount), 0))}.`, "Pro Denials", carc === "16" ? "Missing information: fix the claim data at the source (charge entry or the claim scrubber)." : carc === "4" ? "Modifier inconsistent with the procedure: correct the modifier logic in charge entry." : "Trace the denial to its root cause (code, modifier, POS or diagnosis pointer) and fix it before submission.", "high");
   }
   for (const [npi, ls] of groupBy(lines.filter((l) => CRED_CARC.has(carcOf(l))), (l) => str(l.rendering_npi))) {
     const n = new Set(ls.map((l) => str(l.claim_id))).size; if (n < th.frontEndDenialClaims) continue;
+    claimIdsOf(ls);
     push("PF5.credentialing", `Enrollment / credentialing denials for provider ${npi || "unknown"} (${claimsWord(n)})`, `${claimsWord(n)} denied with CARC ${[...new Set(ls.map(carcOf))].join(", ")} (provider not eligible or not enrolled) by ${[...new Set(ls.map((l) => str(l.payer)))].join(", ")}.`, "Pro Denials", "Check the provider's enrollment and credentialing with these payers; hold claims until it is effective, then resubmit.", "high");
   }
 
@@ -602,7 +613,8 @@ export function runProRules(inp: GregInputs, opts: GregOpts = {}): RuleResult[] 
     if (cs.size > 1) cs.forEach((c) => dupClaims.add(c));
     else if (ls.length > 1) dupLines.push(str(ls[0].claim_id));
   }
-  if (dupClaims.size) push("PC8.duplicate_claim", `Duplicate professional claims (${dupClaims.size} claims)`, `The same patient, date, CPT and provider are billed on more than one claim: ${[...dupClaims].slice(0, 8).join(", ")}${dupClaims.size > 8 ? ", ..." : ""}.`, "Pro Duplicate Lines", "Void the duplicate claims and check the charge-entry interface for double posting.", "high");
+  if (dupClaims.size) { pendingIds = [...dupClaims]; push("PC8.duplicate_claim", `Duplicate professional claims (${dupClaims.size} claims)`, `The same patient, date, CPT and provider are billed on more than one claim: ${[...dupClaims].slice(0, 8).join(", ")}${dupClaims.size > 8 ? ", ..." : ""}.`, "Pro Duplicate Lines", "Void the duplicate claims and check the charge-entry interface for double posting.", "high"); }
+  if (dupLines.length) pendingIds = [...new Set(dupLines)];
   if (dupLines.length) push("PC8.duplicate_line", `Duplicate lines within a claim (${claimsWord(dupLines.length)})`, `${claimsWord(dupLines.length)} repeat the same CPT, date and provider on two lines with no distinguishing modifier: ${dupLines.slice(0, 8).join(", ")}.`, "Pro Duplicate Lines", "Combine into one line with the correct units, or add the modifier that explains the repeat (76, 77, 91, 59).");
 
   // PC-9: device and insertion.

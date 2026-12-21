@@ -268,7 +268,7 @@ function fakeDataCms(o: { physician: any[]; outpatient: any[]; catalogDown?: boo
     const loaded = runRegisterClaimsRules(items as any, items as any, claims).filter((r) => r.rule_id === "QW.missing");
     const ids = loaded.map((r) => r.charge_item_id).sort();
     check("loaded list: 87502 (on the CMS list, not bundled) flagged; 82962 (QW-exempt) not; 87880 with QW clean", JSON.stringify(ids) === JSON.stringify(["L87502", "L87880"]) && qwRequiredCodes().loaded, ids);
-    check("loaded list: finding text names the CMS list and its date", loaded.every((r) => /CMS list of tests granted waived status under CLIA \(December 2023/.test(r.description)), loaded[0]?.description);
+    check("loaded list: finding text names the most recent updated CMS list, with no list date in the rule text", loaded.every((r) => /most recent updated CMS list of tests granted waived status under CLIA/.test(r.description) && !/20\d\d/.test(r.description)), loaded[0]?.description);
     setCliaWaived(null);
     const fb = runRegisterClaimsRules(items as any, items as any, claims).filter((r) => r.rule_id === "QW.missing");
     const fids = fb.map((r) => r.charge_item_id).sort();

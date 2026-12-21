@@ -29,6 +29,7 @@ import { drugPaymentBasis } from "@/lib/cdm-reference-rules";
 import { isClientFacing } from "@/lib/opportunity";
 import { hasClientViolation } from "@/lib/workbook-builder";
 import { GOLDEN, loadInputs, loadClaims, fakeDb } from "./golden-load";
+import { thresholdsFrom } from "@/lib/rule-thresholds";
 
 let pass = 0, fail = 0;
 const check = (name: string, cond: boolean, got?: any) => {
@@ -100,7 +101,7 @@ const TEST_BENCH = [
     check("GPCI loaded but RVU components absent: still blocked (never the national amount)", !!b2 && /RVU components/.test(b2.what) && !noComp.findings.some((f) => ["U", "MK.high", "SIA", "SIA.above"].includes(f.rule_id)), b2);
     const noMatch = run(full, { ...ALL_FACTS, q1: "MAC 99999, locality 09" }, { gpci });
     check("q1 names a locality not in the file: blocked, says which", /locality 09 is not in the loaded GPCI file/.test(noMatch.blockedRules.find((x) => x.rule === "Locality")?.what || ""));
-    check("OPPS / CLFS comparisons never wait on the locality", by(noGpci.findings, "L3.low").length > 0 && by(noGpci.findings, "15").length > 0);
+    check("OPPS / CLFS comparisons never wait on the locality", by(noGpci.findings, "L3.below").length > 0 && by(noGpci.findings, "15").length > 0);
   }
   // Load a reference with TEST RVU components for every code with an MPFS amount.
   const ref = require("../../src/lib/cms-reference-data.json");
@@ -119,6 +120,15 @@ const TEST_BENCH = [
     check("GPCI 1.000 locality reproduces the national results (locality_test.gpci_1_counts)", JSON.stringify(counts(a.findings)) === JSON.stringify(EXP.locality_test.gpci_1_counts), counts(a.findings));
     check("no Locality block once GPCI + components are loaded", !a.blockedRules.some((x) => x.rule === "Locality"), a.blockedRules);
     for (const s of EXP.locality_seeded as { code: string; rules: string[]; what: string }[]) check(`seeded ${s.what} fires on ${s.code} (${s.rules.join(", ")}) at the TEST locality A fee`, s.rules.every((r) => a.findings.some((f) => f.rule_id === r && f.charge_code === s.code)));
+    // #15 is 1x the fee schedule; the client markup target (off by default) lists lines at or above the
+    // schedule but below the target, as MK.target (not #15). 48003060 (93306 at $300) is above 1x.
+    {
+      const tgt = run(full, LOC_A, { gpci, thresholds: thresholdsFrom({ markupTarget: 2.75 }) });
+      const mk = tgt.findings.filter((f) => f.rule_id === "MK.target");
+      check("markup target 2.75x (client setting): 48003060 is listed as below target (MK.target, not register #15); off by default", mk.some((f) => f.charge_code === "48003060") && mk.every((f) => f.register_id !== "#15") && !a.findings.some((f) => f.rule_id === "MK.target"), mk.map((f) => [f.charge_code, f.register_id]));
+      const legacy = thresholdsFrom({ markupFloor: 2.75 });
+      check("a stored 2.75 floor from before Dec 2026 (no markupTarget key) reads as the 1x default", legacy.markupFloor === 1 && legacy.markupTarget == null && thresholdsFrom({ markupFloor: 2.75, markupTarget: null }).markupFloor === 2.75);
+    }
     check("locality findings name the locality in their text", a.findings.filter((f) => ["U", "MK.high", "SIA", "SIA.above"].includes(f.rule_id) && (f.result as any).payload?.locality).every((f) => /TEST LOCALITY A/.test(f.result.description)));
     // Locality B: every decision recomputed by hand from the price, units and the hand-computed local fee
     const bRun = run(full, LOC_B, { gpci });
@@ -135,7 +145,7 @@ const TEST_BENCH = [
       const fee = Math.round(((nRate / TEST_CF) * 1.4) * TEST_CF * 100) / 100;       // work 0, mp 0: only PE x 1.400
       const u = full.usageByCode.get(String(it.procedure_number)); const units = u ? parseFloat(u.units) || 0 : 0;
       const m = price / fee;
-      const expect = m < 2.75 && units > 0 ? ["U"] : m > 4.5 ? ["MK.high"] : [];
+      const expect = m < 1 && units > 0 ? ["U"] : m > 4.5 ? ["MK.high"] : [];   // #15 floor is the fee schedule (1x) since Dec 2026
       checked++;
       if (JSON.stringify(fired) !== JSON.stringify(expect)) wrong.push(`${it.procedure_number}: got ${fired} expected ${expect} (fee ${fee}, ${m.toFixed(2)}x)`);
     }

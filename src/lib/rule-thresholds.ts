@@ -47,9 +47,13 @@ export interface RuleThresholds {
   frontEndDenialClaims: number;
   /** NT-1 Part B: flag a New Technology, pass-through or Category III code paid below this share of the Addendum B rate x units. */
   ntPaidFloor: number;
-  /** Markup band vs the Medicare fee schedule (U / MK.high): below the floor is underpriced, above the ceiling is far above. */
+  /** #15 floor vs the fee schedule (U; CLFS for laboratory): below this multiple is underpriced. 1 = the fee schedule itself. MK.high: far above the ceiling. */
   markupFloor: number;
   markupCeiling: number;
+  /** Optional client markup target (not part of #15), off by default (null): a line at or above the #15 floor but below this multiple is listed as below target. */
+  markupTarget: number | null;
+  /** Optional laboratory markup target over CLFS (not part of #15), off by default (null). */
+  labMarkupTarget: number | null;
   /** PF-2 / PC-7: minimum office visits for a provider, and the level-5 share gap over peers (0.25 = 25 points). */
   proLevelMinVisits: number;
   proLevelGapPts: number;
@@ -93,8 +97,10 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   denialMinLines: 20,
   frontEndDenialClaims: 3,
   ntPaidFloor: 0.5,
-  markupFloor: 2.75,
+  markupFloor: 1,
   markupCeiling: 4.5,
+  markupTarget: null,
+  labMarkupTarget: null,
   proLevelMinVisits: 20,
   proLevelGapPts: 0.25,
   proFeeCeiling: 10,
@@ -127,7 +133,7 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "paymentWindowDays", rule: "IP-1", label: "Payment window before admission", unit: "days" },
   { key: "denialRate", rule: "DN-1", label: "Denial rate by department and root cause", unit: "share" },
   { key: "frontEndDenialClaims", rule: "DN-2", label: "Front-end denials per payer and CARC", unit: "number" },
-  { key: "markupFloor", rule: "Markup band", label: "Underpriced below this multiple of the Medicare fee schedule", unit: "number" },
+  { key: "markupFloor", rule: "#15", label: "Underpriced below this multiple of the fee schedule (1 = the fee schedule itself; CLFS for laboratory)", unit: "number" },
   { key: "markupCeiling", rule: "Markup band", label: "Far above at this multiple of the Medicare fee schedule", unit: "number" },
   { key: "proLevelMinVisits", rule: "PF-2, PC-7", label: "Minimum office visits per provider", unit: "number" },
   { key: "proLevelGapPts", rule: "PF-2", label: "Level 5 share above peers (points)", unit: "share" },
@@ -159,7 +165,7 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
       for (const [y, n] of Object.entries(v as Record<string, unknown>)) if (Number.isFinite(Number(n)) && Number(n) > 0) out.kxThresholdByYear[y] = Number(n);
       continue;
     }
-    if (k === "aspUpperBand" && (v === null || v === "")) { out.aspUpperBand = null; continue; }
+    if ((k === "aspUpperBand" || k === "markupTarget" || k === "labMarkupTarget") && (v === null || v === "")) { (out as any)[k] = null; continue; }
     if (k === "jw1Payers") {
       if (Array.isArray(v)) { const ok = JW1_PAYER_OPTIONS.map((o) => o.key); out.jw1Payers = v.map(String).filter((x) => ok.includes(x)); }
       continue;
@@ -167,6 +173,11 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
     const n = Number(v);
     if (Number.isFinite(n) && n >= 0) (out as any)[k] = n;
   }
+  // Settings saved before Dec 2026 stored the old #15 default (2.75x) for every client. #15 is now 1x the
+  // fee schedule, and 2.75x is the separate markup target (off by default), so a stored 2.75 with no
+  // markupTarget key is the old default, not a client choice.
+  const o = overrides as Record<string, unknown>;
+  if (Number(o.markupFloor) === 2.75 && !("markupTarget" in o)) out.markupFloor = DEFAULT_THRESHOLDS.markupFloor;
   return out;
 }
 
@@ -179,7 +190,11 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
 export function thresholdNoteFor(reg: string | null, ruleId: string, th: RuleThresholds): string | null {
   const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
   const id = ruleId || "";
-  if (id === "U" || id === "PVP.low") return `Underpriced below ${th.markupFloor}x the Medicare fee schedule (markup band)`;
+  if (id === "U") return `Underpriced below ${th.markupFloor === 1 ? "the fee schedule" : `${th.markupFloor}x the fee schedule`}`;
+  if (id === "PVP.low") return "CDM price below what the claims paid";
+  if (id === "L3.below") return "Laboratory priced below the Clinical Lab Fee Schedule";
+  if (id === "MK.target") return `Below the client markup target of ${th.markupTarget}x the fee schedule (client setting, not part of #15)`;
+  if (id === "L3.low") return `Below the client laboratory markup target of ${th.labMarkupTarget}x CLFS (client setting, not part of #15)`;
   if (id === "MK.high") return `Far above at ${th.markupCeiling}x the Medicare fee schedule or more (markup band)`;
   if (id === "HY4.generic" || id === "HY-5") return `OR misc lines: high priority at $${th.miscPriorityCharges.toLocaleString("en-US")} or more in annual billed charges`;
   switch (reg) {
@@ -206,7 +221,7 @@ export function thresholdNoteFor(reg: string | null, ruleId: string, th: RuleThr
     case "#35": return `${pct(th.panelComponentShare)} of a panel's components billed separately`;
     case "CC-10": return `At least ${th.cc10MinProcedures} procedures; ${th.cc10NormalProcedures} or more for a normal finding`;
     case "JW-1": return `Payers checked: ${(th.jw1Payers || []).map((k) => JW1_PAYER_OPTIONS.find((o) => o.key === k)?.label || k).join(", ")}`;
-    case "#15": return `Underpriced below ${th.markupFloor}x the Medicare fee schedule, or below the fee schedule itself`;
+    case "#15": return `Underpriced below ${th.markupFloor === 1 ? "the fee schedule" : `${th.markupFloor}x the fee schedule`} (CLFS for laboratory), or below what the claims paid`;
     default: return null;
   }
 }

@@ -7,7 +7,7 @@
 // finding. It is listed on audits.metadata.blocked_rules instead, so it shows up
 // as an open item. Only questions in the engagement's tier are asked, so a gate
 // only applies through questions that tier asks (Rapid asks the 10 flagged ones;
-// q5 is asked in Rapid because the drug waste check #24 runs there).
+// q5 is asked in Rapid because the JW-1 JW/JZ check runs there).
 // Cost-center routing (q10) lists no engine ids: it changes the owning
 // department of dual-assigned items (gl-routing.ts), so an unanswered q10 keeps
 // the default routing instead of blocking.
@@ -64,7 +64,7 @@ export const SETUP_QUESTIONS: SetupQuestion[] = [
   Q(3, "Engagement", "Reporting period of the data files", "Scopes R&U weighting and claims matching.", "Data / IT", "R&U weighting, claims matching", true),
   Q(4, "Pricing and pharmacy", "340B covered-entity status (and 340B ID)", "Sets the Medicare payment basis for drugs (ASP plus 6% or the 340B rate) and the JG/TB modifiers.", "Pharmacy", "#26 340B modifiers, drug payment basis", false,
     ["340B covered entity", "Not a 340B covered entity"]),
-  Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "#24 drug waste JW/JZ", true),
+  Q(5, "Pricing and pharmacy", "Single-dose vs. multi-dose for billed drug lines", "Drives JW/JZ waste modifiers and billing-unit logic.", "Pharmacy", "JW-1 JW/JZ modifiers", true),
   Q(6, "Pricing and pharmacy", "Formulary source of truth (NDC, package size, UOM, status)", "Billing-unit and inactive-line findings.", "Pharmacy", "#12, #18"),
   Q(7, "Pricing and pharmacy", "MAC-priced or invoice-priced products (for example, certain skin substitutes)", "These need the actual invoice cost on the claim. No file shows this.", "Revenue integrity", "Invoice-cost findings"),
   Q(8, "Lab, devices, routing", "CLIA certificate type and point-of-care test list", "Governs which waived-test (QW) billing is allowed.", "Laboratory", "#1 waived-test (QW) modifiers"),
@@ -126,7 +126,7 @@ export const SETUP_GATES: SetupGate[] = [
   { rule: "Locality", what: "Fee-schedule pricing at the facility's locality (markup band, SI=A)", questions: ["q1"], engineIds: ["U", "MK.high", "SIA"] },
   { rule: "Drug basis", what: "Drug prices vs the Medicare drug payment basis (340B or ASP plus 6%)", questions: ["q4"], engineIds: ["15.ASP", "PBU"] },
   { rule: "#26", what: "340B drug modifiers (JG, TB)", questions: ["q4"], engineIds: ["B340.missing"] },
-  { rule: "#24", what: "Discarded drug modifiers JW and JZ (JW-1)", questions: ["q5"], engineIds: ["JWZ.missing", "JWZ.jw_no_admin", "JWZ.jw_jz_both"] },
+  { rule: "JW-1", what: "Discarded drug modifiers JW and JZ (JW-1)", questions: ["q5"], engineIds: ["JWZ.missing", "JWZ.jw_no_admin", "JWZ.jw_jz_both"] },
   { rule: "#12/#18", what: "Formulary billing-unit and inactive-drug checks", questions: ["q6"], engineIds: ["UOM", "PBU", "INF"] },
   { rule: "#45", what: "Skin substitutes and invoice-priced products", questions: ["q7"], engineIds: ["SKIN.no_product", "SKIN.addon_zero", "SKIN.claim_no_product"] },
   { rule: "#1 QW", what: "Waived-test (QW) modifiers", questions: ["q8"], engineIds: ["QW.missing"] },

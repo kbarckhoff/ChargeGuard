@@ -1,4 +1,4 @@
-import { GREG_RULES, gregRefFor, reportTabFor, routeFinding, engineRuleRunsInTier, cdmReviewFit } from "./greg-model";
+import { GREG_RULES, RETIRED_REFS, gregRefFor, reportTabFor, routeFinding, engineRuleRunsInTier, cdmReviewFit } from "./greg-model";
 import { RULE_CATALOG } from "./rule-catalog";
 import { workspaceIdForOrg } from "./workspace";
 
@@ -49,7 +49,7 @@ export function ruleLibraryCatalog(): RuleMeta[] {
 export function fillRuleMeta<T extends { rule_id: string; name?: string | null; report_tab?: string | null; tier?: string | null; owner_dept?: string | null; register_id?: string | null; cdm_review?: string | null }>(rows: T[], addMissing = false): T[] {
   const catalog = ruleLibraryCatalog();
   const cat = new Map(catalog.map((m) => [m.rule_id, m]));
-  const out = rows.map((r) => {
+  const out = rows.filter((r) => !RETIRED_REFS.has(r.rule_id)).map((r) => {
     const m = cat.get(r.rule_id);
     if (!m) return r;
     return { ...r, name: r.name || m.name, report_tab: m.report_tab || r.report_tab, tier: r.tier || m.tier, owner_dept: r.owner_dept || m.owner_dept, register_id: m.register_id ?? null, cdm_review: m.cdm_review ?? null };

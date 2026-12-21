@@ -55,7 +55,7 @@ export interface GregRule {
   cat: GregCategory;    // primary category
   tier: TierCode;
   dollars: boolean;     // can carry a real dollar figure (false = count and reason only)
-  reg: string;          // the rule's ID in the 116-rule register ("#15", "XF-1"); see REGISTER_KEY
+  reg: string;          // the rule's ID in the 115-rule register ("#15", "XF-1"); see REGISTER_KEY
 }
 
 const R = (ref: string, tab: string, family: RuleFamily, cat: GregCategory, tier: TierCode, dollars = true): GregRule =>
@@ -90,13 +90,11 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("#22", "21 Zero Price", "cdm", "Charge capture", "F"),
   R("#13", "22 Duplicate CDM Lines", "cdm", "Compliance", "F"),
   R("#31", "24 Device Credit Recall", "surgery", "Compliance", "F"),
-  R("MRI", "25 MRI Bundling Analysis", "imaging", "Pricing", "F"),
   R("#12", "27 Pharmacy UOM Mismatch", "pharmacy", "Charge capture", "F"),
   R("#18", "29 Inactive Formulary", "pharmacy", "Compliance", "F"),
   R("#14", "30 Self-Admin Drugs Rev637", "pharmacy", "Compliance", "R/F"),
   R("#15", "30 Self-Admin Drugs Rev637", "pharmacy", "Compliance", "R/F"),
   R("#16", "30 Self-Admin Drugs Rev637", "pharmacy", "Compliance", "R/F"),
-  R("#24", "31 Drug Waste JW-JZ", "pharmacy", "Compliance", "R"),
   R("#26", "32 340B Modifiers JG-TB", "pharmacy", "Compliance", "F"),
   R("#32", "33 NDC Reporting", "pharmacy", "Denials", "R"),
   R("#21", "34 Vaccine Admin Codes", "cdm", "Charge capture", "R/F"),
@@ -199,6 +197,8 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("XF-1", "FLAG - Billed Not in CDM", "cdm", "Compliance", "F", false),
   R("JW-1", "FLAG - JW JZ Modifier", "pharmacy", "Compliance", "R/F", false),
   R("HY-11", "FLAG - Stale Pricing", "cdm", "Pricing", "F", false),
+  // Optional client markup target (off by default); not a register rule and not part of #15.
+  R("MKT", "FLAG - Underpriced", "cdm", "Pricing", "F", false),
 ].map((r) => [r.ref, r]));
 
 // ── Register keying (Dec 2026 crosswalk, "Her rules to ours" / "Our 116 to hers") ──
@@ -214,7 +214,7 @@ export const REGISTER_KEY: Record<string, [string, string]> = {
   "#15": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#16": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#17": ["#15", "FLAG - Underpriced"],
   "#18": ["#16", "FLAG - Inactive Formulary"], "#19": ["#17", "FLAG - Add-On Codes"], "#20": ["#18", "FLAG - Retired HCPCS"],
   "#21": ["#19", "FLAG - Vaccine Admin Codes"], "#22": ["#20", "FLAG - Zero Price"], "#23": ["#21", "FLAG - Co-Billing Patterns"],
-  "#24": ["#22", "FLAG - Drug Waste JW-JZ"], "#25": ["#23", "FLAG - Inpatient-Only IPO"], "#26": ["#24", "FLAG - 340B Modifiers JG-TB"],
+  "#24": ["JW-1", "FLAG - JW JZ Modifier"], "#25": ["#23", "FLAG - Inpatient-Only IPO"], "#26": ["#24", "FLAG - 340B Modifiers JG-TB"],
   "#27": ["#25", "FLAG - NCCI MUE Unit Caps"], "#28": ["#26", "FLAG - CDM Governance Review"], "#29": ["XF-1", "FLAG - Billed Not in CDM"],
   "#30": ["#28", "FLAG - Medical Necessity"], "#31": ["#29", "FLAG - Device Credit Recall"], "#32": ["#30", "FLAG - NDC Reporting"],
   "#33": ["#31", "FLAG - Observation SI=N"], "#34": ["#32", "FLAG - Modifier 25 Same-Day EM"], "#35": ["#33", "FLAG - NCCI PTP Unbundling"],
@@ -224,8 +224,6 @@ export const REGISTER_KEY: Record<string, [string, string]> = {
   "#45": ["#42", "FLAG - Skin Substitutes (CTP)"], "#46": ["#43", "FLAG - Blood Products (P9xxx)"], "#47": ["#44", "FLAG - PBD Location Modifiers"],
   CLFS: ["#15", "FLAG - Underpriced"], PEER: ["HY-13", "FLAG - Peer Price Compare"], RVU: ["HY-9", "FLAG - Dormant Low Volume"],
   IM: ["IM-1", "FLAG - Items Missing from CDM"], LLC: ["#27", "FLAG - Late and Lost Charges"],
-  // No register rule yet (the register owner is deciding whether to add or retire it).
-  MRI: ["MRI", "FLAG - MRI Bundling Analysis"],
   X1: ["X1", "FLAG - ED Level Mix"], X2: ["X2", "FLAG - OP E/M Level Mix"], X3: ["X3", "FLAG - Surgery Level Mix"], X4: ["X4", "FLAG - Endoscopy Level Mix"],
   "CC-3": ["CC-3", "FLAG - Blood Companions"], "CC-4": ["CC-4", "FLAG - Device Companions"], "CC-5": ["CC-5", "FLAG - Vaccine Companions"],
   "CC-6": ["CC-6", "FLAG - Collection Companions"], "CC-7": ["CC-7", "FLAG - Imaging Companions"], "CC-10": ["CC-10", "FLAG - Procedure Follow-On"],
@@ -235,6 +233,9 @@ for (const g of Object.values(GREG_RULES)) {
   if (k) { g.reg = k[0]; g.tab = k[1]; }
   g.tab = g.tab.replace(/^FLAG\s*–\s*/, "FLAG - ");
 }
+
+/** Engine refs no longer in the register: #24 (drug waste) folded into JW-1, MRI bundling retired (CC-7 covers contrast pairing). */
+export const RETIRED_REFS = new Set<string>(["#24", "MRI"]);
 
 /** Rewrite engine refs in a label ("#1 / #19", "CLFS") as register IDs ("#1 / #17", "#15"). */
 export function toRegisterRefs(label: string): string {
@@ -255,7 +256,7 @@ const ENGINE_EXACT: Record<string, string> = {
   "1.11": "#13", "1.3": "#3", "1.7": "#3", "1.8": "#3", "1.9": "#3", "M": "#3", "M.dept": "#3", "2c.F": "#31", "2c.R": "#31",
   "MOD.invalid": "#1", "2.4": "#2", "10.B": "#10", "10": "#10", "R1": "#1", "R4": "#1", "7": "#12",
   "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "UOM.pkg": "#12", "PBU": "#12", "L1": "#38", "L1.claims": "#38", "L2": "#38",
-  "L3.low": "CLFS", "L3.below": "#17", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
+  "L3.low": "MKT", "MK.target": "MKT", "L3.below": "#17", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
   "IM.device": "CC-4", "IM.device_missing": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
   "C59": "#2", "CUNIT": "#27",
   "13": "#1", "13.claims": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
@@ -272,7 +273,7 @@ const ENGINE_EXACT: Record<string, string> = {
 const ENGINE_PREFIX: [string, string][] = [
   ["CC10.", "CC-10"], ["CC11.", "CC-11"], ["CC12.", "CC-12"], ["CC13.", "CC-13"],
   ["X1.", "X1"], ["X2.", "X2"], ["X3.", "X3"], ["X4.", "X4"],
-  ["NCCI.ptp", "#35"], ["DEN.", "#37"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"], ["MRI", "MRI"],
+  ["NCCI.ptp", "#35"], ["DEN.", "#37"], ["PT.", "#44"], ["BM.", "PEER"], ["PC.", "PEER"], ["RVU.", "RVU"],
   ["M25.", "#34"], ["OBS.", "#33"], ["IPO.", "#25"], ["JWZ.", "JW-1"], ["B340.", "#26"], ["QW.", "#1 QW"],
   ["MN.", "#30"], ["COB.", "#23"], ["DAH.", "#39"], ["SHC.", "#42"], ["SKIN.", "#45"], ["PBD.", "#47"], ["CC9.", "CC-9"],
   ["HY4.", "HY-4"], ["LLC.", "LLC"], ["IP2.", "IP-2"], ["BL2.", "BL-2"], ["CR2.", "CR-2"],
@@ -312,7 +313,6 @@ const CATEGORY_RULES: [RegExp, string][] = [
   [/pricing - missing|pricing — missing|zero price/, "#22"],
   [/duplicate/, "#13"],
   [/device/, "#31"],
-  [/mri/, "MRI"],
   [/uom|billing unit|multiplier/, "#12"],
   [/inactive formulary/, "#18"],
   [/self-admin|rev 637/, "#14"],
@@ -665,7 +665,7 @@ export const RULE_DEFAULTS: Record<string, RuleDefaults> = {
   "#1": RD(H, ONE, 1), "#1 QW": RD(M, ONE, 2), "#2": RD(L, REC, 2), "#34": RD(M, REC, 2), "#35": RD(H, REC, 2), "#27": RD(H, REC, 2),
   "#19": RD(H, REC, 2), "#3": RD(H, ONE, 1), "#5": RD(M, ONE, 1), "#11": RD(H, ONE, 1), "#33": RD(H, REC, 2), "#25": RD(H, REC, 4),
   "#6": RD(M, REC, 3), "#7": RD(M, REC, 3), "#8": RD(L, ONE, 2), "#9": RD(M, REC, 3), "#4": RD(L, REC, 3), "#17": RD(M, REC, 3),
-  "#10": RD(M, REC, 3), "#22": RD(H, ONE, 1), "#13": RD(H, ONE, 1), "#31": RD(M, REC, 2), "MRI": RD(L, REC, 3), "#12": RD(H, REC, 2),
+  "#10": RD(M, REC, 3), "#22": RD(H, ONE, 1), "#13": RD(H, ONE, 1), "#31": RD(M, REC, 2), "MKT": RD(L, REC, 3), "#12": RD(H, REC, 2),
   "#18": RD(H, ONE, 1), "#14": RD(H, REC, 4), "#15": RD(H, REC, 4), "#16": RD(H, REC, 4), "#24": RD(M, REC, 2), "#26": RD(M, REC, 2),
   "#32": RD(H, ONE, 2), "#21": RD(H, REC, 1), "#20": RD(H, ONE, 1), "#30": RD(L, REC, 4), "#23": RD(M, REC, 2), "#44": RD(H, ONE, 4),
   "#37": RD(M, REC, 2), "#38": RD(H, REC, 2), "CLFS": RD(H, REC, 3), "#39": RD(M, REC, 2), "#40": RD(M, REC, 2), "#41": RD(H, REC, 2),

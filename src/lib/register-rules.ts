@@ -33,9 +33,9 @@ import { anchorIndex } from "./claim-anchor";
 import type { RuleResult } from "./cdm-reference-rules";
 import { getReference, normalizeHcpcs } from "./cms-reference";
 import type { SetupFacts } from "./setup-questions";
-import { onJwjzList, jwjzVintage } from "./jwjz-reference";
+import { onJwjzList } from "./jwjz-reference";
 import { payerClassOf } from "./greg-model";
-import { cliaWaivedState, labNcdFor, labNcdLoaded, labNcdVintage, ncdFails } from "./reference-wave4-lookup";
+import { cliaWaivedState, labNcdFor, labNcdLoaded, ncdFails } from "./reference-wave4-lookup";
 
 /** Prefix of the stand-in / not-tied anchor ids (same as scan-engine SYNTH). */
 const SYNTH = "claims:";
@@ -67,13 +67,21 @@ function byClaim(claims: any[]): any[][] {
 const isRealCdm = (items: Item[]) => (items || []).length > 0 && !(items || []).some((i) => String(i.id || "").startsWith(SYNTH));
 
 // ── Aggregation: one finding per (rule, anchor code) ──
-interface Agg { id: string; anchor: string; claims: Set<string>; lines: number; exposure: number }
+/** A claim line that failed a check (the evidence a finding shows instead of every line billing the code). */
+export interface FailedLine { claim_id: string; line: string | null; detail?: string | null }
+interface Agg { id: string; anchor: string; claims: Set<string>; lines: number; exposure: number; failed: FailedLine[]; notes: string[] }
 class Hits {
   m = new Map<string, Agg>();
-  bump(id: string, anchor: string, claimId: string, lines = 1, exposure = 0) {
+  /** `failed`: the claim lines that failed (when given, the finding's evidence is these lines only). */
+  bump(id: string, anchor: string, claimId: string, lines = 1, exposure = 0, failed?: any[], detailOf?: (l: any) => string | null) {
     const k = `${id}|${anchor}`;
-    const e = this.m.get(k) || { id, anchor, claims: new Set<string>(), lines: 0, exposure: 0 };
+    const e = this.m.get(k) || { id, anchor, claims: new Set<string>(), lines: 0, exposure: 0, failed: [], notes: [] };
     e.claims.add(claimId); e.lines += lines; e.exposure += exposure;
+    for (const l of failed || []) {
+      const detail = detailOf ? detailOf(l) : null;
+      e.failed.push({ claim_id: String(l.claim_id ?? claimId), line: l.line_control ?? null, detail });
+      if (detail) e.notes.push(`claim ${l.claim_id ?? claimId}: ${detail}`);
+    }
     this.m.set(k, e);
   }
 }
@@ -111,6 +119,7 @@ function emit(idx: Map<string, Item>, hits: Hits, meta: Record<string, Meta>): R
     };
     if (m.exposure && e.exposure > 0) r.financial_impact = Math.round(e.exposure * 100) / 100;
     if (revAnchor) r.payload = { basis: `From the claims extract, code ${e.anchor}. Lines billed under revenue code ${e.anchor.slice(3)} with no HCPCS, so not tied to a CDM line.` };
+    if (e.failed.length) r.payload = { ...(r.payload || {}), failed_lines: e.failed };
     out.push(r);
   }
   return out;
@@ -247,19 +256,19 @@ const CLAIM_META: Record<string, Meta> = {
   // (OPPS status indicator other than N). Count only: compliance findings with no dollars.
   "JWZ.missing": {
     title: () => "Single-dose drug billed with neither JW nor JZ",
-    desc: (a, e) => `${a} is on the CMS JW and JZ policy list (${jwjzVintage()}) and is separately payable under the OPPS (status indicator ${siOf(a) || "not N"}), and ${e.lines} line(s) on ${claimsWord(e)} for a payer the JW-1 setting covers carry neither JW (amount discarded) nor JZ (no amount discarded). One of the two is required on every line for a single-dose container drug.`,
+    desc: (a, e) => `${a} is on the most recent updated CMS JW and JZ policy list and is separately payable under the OPPS (status indicator ${siOf(a) || "not N"}), and ${e.lines} line(s) on ${claimsWord(e)} for a payer the JW-1 setting covers carry neither JW (amount discarded) nor JZ (no amount discarded). One of the two is required on every line for a single-dose container drug.`,
     rec: "Report JZ when none of the single-dose container was discarded, or the administered amount plus a separate JW line for the discarded amount. Build the modifier into the pharmacy charge workflow for single-dose drugs.",
     category: "JW JZ Modifier", severity: "medium",
   },
   "JWZ.jw_no_admin": {
     title: () => "JW (discarded amount) line with no administered line",
-    desc: (a, e) => `${a} is billed with JW (the discarded amount) on ${claimsWord(e)} with no line for the same drug, claim and date that reports the administered amount. A JW line reports only what was discarded, so the administered dose is missing or the modifier is wrong. Review item.`,
+    desc: (a, e) => `${a} is billed with JW (the discarded amount) on ${claimsWord(e)} with no line for the same drug, claim and date that reports the administered amount. A JW line reports only what was discarded, so the administered dose is missing or the modifier is wrong. Review item.${e.notes.length ? ` From the formulary vial size: ${e.notes.join("; ")}.` : ""}`,
     rec: "Check the medication administration record: add the administered-amount line, or correct the modifier if the line is the administered dose (JZ when nothing was discarded).",
     category: "JW JZ Modifier", severity: "medium",
   },
   "JWZ.jw_jz_both": {
     title: () => "JW and JZ on the same drug, claim and date",
-    desc: (a, e) => `${a} is billed with both JW (an amount was discarded) and JZ (no amount was discarded) for the same drug, claim and date on ${claimsWord(e)}. The two modifiers contradict each other.`,
+    desc: (a, e) => `${a} is billed with both JW (an amount was discarded) and JZ (no amount was discarded) for the same drug, claim and date on ${claimsWord(e)}. The two modifiers contradict each other.${e.notes.length ? ` From the formulary vial size: ${e.notes.join("; ")}.` : ""}`,
     rec: "Keep JW on the discarded-amount line with the administered line unmodified, or keep JZ alone when nothing was discarded. Fix the pharmacy charge build so both cannot be applied to one dose.",
     category: "JW JZ Modifier", severity: "medium",
   },
@@ -298,7 +307,7 @@ const CLAIM_META: Record<string, Meta> = {
     desc: (a, e) => {
       const q = qwRequiredCodes();
       const src = q.loaded
-        ? `on the CMS list of tests granted waived status under CLIA${q.vintage ? ` (${q.vintage})` : ""} as a test that takes modifier QW`
+        ? `on the most recent updated CMS list of tests granted waived status under CLIA as a test that takes modifier QW`
         : "a CLIA-waived test on the bundled fallback list of common point-of-care tests (the CMS waived-test list is not loaded, so other waived tests are not checked)";
       return `${a} is ${src}. It was billed to Medicare on ${claimsWord(e)} without modifier QW. Waived tests from a site with a certificate of waiver deny without QW.`;
     },
@@ -311,8 +320,7 @@ const CLAIM_META: Record<string, Meta> = {
       const ncds = labNcdFor(a);
       const lcd = " Local coverage determinations (MAC LCDs) are not loaded yet, so services covered only under an LCD are not checked against it.";
       if (ncds.length) {
-        const v = labNcdVintage();
-        return `${a} is a lab test under Medicare national coverage determination ${ncds.map((n) => `${n.id}${n.title ? ` (${n.title})` : ""}`).join(" / ")}. On ${claimsWord(e)} billed to Medicare, no diagnosis on the line or claim is on the NCD's covered ICD-10-CM list (or every diagnosis is on its list of codes that do not support coverage). Source: CMS Lab NCD code list${v ? `, ${v}` : ""}. A review list, not a denial prediction.${lcd}`;
+        return `${a} is a lab test under Medicare national coverage determination ${ncds.map((n) => `${n.id}${n.title ? ` (${n.title})` : ""}`).join(" / ")}. On ${claimsWord(e)} billed to Medicare, no diagnosis on the line or claim is on the NCD's covered ICD-10-CM list (or every diagnosis is on its list of codes that do not support coverage). Source: the most recent updated CMS Lab NCD code list. A review list, not a denial prediction.${lcd}`;
       }
       return `${a} was billed to Medicare on ${claimsWord(e)} with a diagnosis that commonly fails the coverage policy for it (routine exam, screening without a covered benefit, or a nonspecific symptom). Illustrative review list of high-risk services, not a CMS code list${labNcdLoaded() ? "; this code is not under a CMS Lab NCD" : "; the CMS Lab NCD list is not loaded"}. A review list, not a denial prediction: the contractor's coverage policy decides.${lcd}`;
     },
@@ -346,7 +354,28 @@ const CLAIM_META: Record<string, Meta> = {
 };
 
 /** Every claims-extract rule. `items` is the real CDM (empty in Rapid); `ccItems` the lines claims rules attach to. */
-export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: any[], opts?: { jwPayers?: string[]; ipClaims?: any[] | null; ptpMap?: Map<string, string | null> | null }): RuleResult[] {
+// JW-1 waste amount: vial size (formulary package) minus the dose given (administered units times the
+// HCPCS billing unit). Only when the formulary has the vial size and both are in the same dimension.
+const WASTE_SCALE: Record<string, [string, number]> = { mg: ["mg", 1], g: ["mg", 1000], gm: ["mg", 1000], gram: ["mg", 1000], mcg: ["mg", 0.001], ug: ["mg", 0.001], ml: ["ml", 1], cc: ["ml", 1], l: ["ml", 1000], iu: ["iu", 1], units: ["iu", 1], unit: ["iu", 1] };
+const wasteScale = (u: any) => WASTE_SCALE[String(u ?? "").toLowerCase().replace(/[^a-z]/g, "")] || null;
+const fmtAmt = (n: number) => String(Math.round(n * 1000) / 1000);
+export function jwWasteNote(h: string, pkg: { pkg_amt?: any; pkg_unit?: any } | null | undefined, administeredUnits: number, jwUnits: number): string | null {
+  if (!pkg) return null;
+  const vialAmt = num(pkg.pkg_amt); const vs = wasteScale(pkg.pkg_unit);
+  const dm = String(getReference(h)?.dosage ?? "").trim().match(/([\d.]+)\s*([a-zA-Z]+)/);
+  if (!(vialAmt > 0) || !vs || !dm) return null;
+  const ds = wasteScale(dm[2]); const perUnit = parseFloat(dm[1]);
+  if (!ds || ds[0] !== vs[0] || !(perUnit > 0)) return null;
+  const unit = vs[0];
+  const vial = vialAmt * vs[1];
+  const dose = administeredUnits * perUnit * ds[1];
+  const vials = Math.max(1, Math.ceil(dose / vial - 1e-9));
+  const waste = vials * vial - dose;
+  const reported = jwUnits * perUnit * ds[1];
+  return `waste ${fmtAmt(waste)} ${unit} (vial ${fmtAmt(vial)} ${unit}${vials > 1 ? ` x ${vials}` : ""} minus dose given ${fmtAmt(dose)} ${unit}${administeredUnits ? "" : ", no administered line"}); the JW line reports ${fmtAmt(reported)} ${unit}`;
+}
+
+export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: any[], opts?: { jwPayers?: string[]; ipClaims?: any[] | null; ptpMap?: Map<string, string | null> | null; formularyByHcpcs?: Map<string, { pkg_amt?: any; pkg_unit?: any }> | null }): RuleResult[] {
   if (!claims?.length) return [];
   // #32 modifier 25: flagged only when the most recent NCCI PTP table has the visit and procedure pair
   // with a modifier indicator of 1 (a modifier can bypass the edit) and the visit lacks 25.
@@ -411,16 +440,20 @@ export function runRegisterClaimsRules(items: Item[], ccItems: Item[], claims: a
         // Test 1: a line with neither modifier (a JW line on the same date covers its administered line).
         const jwDates = new Set(dl.filter((l) => modsOf(l).includes("JW")).map((l) => String(l.service_date ?? "")));
         const bare = none.filter((l) => !jwDates.has(String(l.service_date ?? "")));
-        if (bare.length) hits.bump("JWZ.missing", h, cid, bare.length);
+        if (bare.length) hits.bump("JWZ.missing", h, cid, bare.length, 0, bare);
         const byDate = new Map<string, any[]>();
         for (const l of dl) { const d = String(l.service_date ?? ""); (byDate.get(d) || byDate.set(d, []).get(d)!).push(l); }
+        const pkg = opts?.formularyByHcpcs?.get(h) || null;
         for (const dlines of byDate.values()) {
           const jw = dlines.filter((l) => modsOf(l).includes("JW"));
           const jz = dlines.filter((l) => modsOf(l).includes("JZ"));
+          const given = dlines.filter((l) => !modsOf(l).includes("JW")).reduce((s, l) => s + (num(l.units) || 1), 0);
+          // Each JW line shows the waste amount when the formulary has the vial size.
+          const waste = (l: any) => (modsOf(l).includes("JW") ? jwWasteNote(h, pkg, given, num(l.units) || 1) : null);
           // Test 3: JW and JZ on the same drug, claim and date.
-          if (jw.length && jz.length) { hits.bump("JWZ.jw_jz_both", h, cid, jw.length + jz.length); continue; }
+          if (jw.length && jz.length) { hits.bump("JWZ.jw_jz_both", h, cid, jw.length + jz.length, 0, [...jz, ...jw], waste); continue; }
           // Test 2: a JW line with no administered-amount line (a line without JW) for the same drug, claim and date.
-          if (jw.length && jw.length === dlines.length) hits.bump("JWZ.jw_no_admin", h, cid, jw.length);
+          if (jw.length && jw.length === dlines.length) hits.bump("JWZ.jw_no_admin", h, cid, jw.length, 0, jw, waste);
         }
       }
     }
@@ -645,8 +678,9 @@ export function runRegisterCdmRules(items: Item[], usageByCode: Map<string, any>
       });
     }
 
-    // #45 skin substitutes: application with no product in the CDM; add-on application priced at $0
-    if (isSkinApp(h) && !isSkinAddOn(h) && ![...codes].some(isSkinProduct)) {
+    // #45 skin substitutes: application with no product in this chargemaster file; add-on application priced at $0.
+    // Tested per chargemaster file, not per department; professional-fee lines (rev 096x to 098x) are not tested.
+    if (isSkinApp(h) && !isSkinAddOn(h) && !/^09[6-8]\d$/.test(rev) && ![...codes].some(isSkinProduct)) {
       out.push({
         rule_id: "SKIN.no_product", charge_item_id: it.id,
         title: `Skin substitute application with no product line in the CDM - ${it.procedure_number || h}`,

@@ -229,6 +229,17 @@ export interface RuleFamilyDef {
 
 const lvtOf = (o: { lowVolumeThreshold?: number }) => (Number.isFinite(o.lowVolumeThreshold as number) ? (o.lowVolumeThreshold as number) : 10);
 const formularyCodesOf = (i: EngineInputs) => new Set<string>(i.formularyByCode.keys());
+/** Formulary package (vial size) by HCPCS, through the CDM line that carries the formulary charge code. */
+const formularyByHcpcsOf = (i: EngineInputs) => {
+  const m = new Map<string, any>();
+  if (!i.formularyByCode?.size) return m;
+  for (const it of i.items || []) {
+    const f = i.formularyByCode.get(String(it.procedure_number ?? "").trim());
+    const h = normalizeHcpcs(String(it.hcpcs_cpt_code ?? ""));
+    if (f && h && !m.has(h)) m.set(h, f);
+  }
+  return m;
+};
 
 /** Options every rule family receives. */
 export interface RuleRunOpts {
@@ -244,7 +255,7 @@ export interface RuleRunOpts {
 
 export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "structural", stage: "cdm", evidence: [], run: (i) => runRules(i.items) },
-  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i) => runReferenceRules(i.items, i.usageByCode, { mpfsCandidates: true, formularyByCode: i.formularyByCode }) },
+  { id: "reference", stage: "cdm", evidence: ["ru"], run: (i, _c, o) => runReferenceRules(i.items, i.usageByCode, { mpfsCandidates: true, formularyByCode: i.formularyByCode, labMarkupTarget: o.thresholds?.labMarkupTarget ?? null }) },
   { id: "device_crosswalk", stage: "cdm", evidence: [], run: (i) => runDeviceCrosswalkRules(i.items) },
   { id: "coding_update", stage: "cdm", evidence: ["ru"], run: (i) => runCodingUpdateRules(i.items, i.usageByCode) },
   { id: "price_transparency", stage: "cdm", evidence: [], run: (i) => runPriceTransparencyRules(i.items) },
@@ -293,7 +304,7 @@ export const RULE_FAMILIES: RuleFamilyDef[] = [
   { id: "ncci_mue", stage: "claims", evidence: ["claims"], run: (i, c) => runMueRules(c, i.claimsExtract) },
   // Remaining register rules (register-rules.ts): CDM-side and claims-side.
   { id: "register_cdm", stage: "cdm", evidence: ["ru"], run: (i) => runRegisterCdmRules(i.items, i.usageByCode) },
-  { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c, o) => runRegisterClaimsRules(i.items, c, i.claimsExtract, { jwPayers: o.thresholds?.jw1Payers, ipClaims: i.ipClaims, ptpMap: i.ptpMap }) },
+  { id: "register_claims", stage: "claims", evidence: ["claims"], run: (i, c, o) => runRegisterClaimsRules(i.items, c, i.claimsExtract, { jwPayers: o.thresholds?.jw1Payers, ipClaims: i.ipClaims, ptpMap: i.ptpMap, formularyByHcpcs: formularyByHcpcsOf(i) }) },
   // Level distribution (X1 to X4): counts only here; the findings are built in finishEngine.
   // X3 also by surgical APC level family when the CMS HCPCS to APC map is loaded (reference-wave4-lookup.ts).
   { id: "levels_cdm", stage: "cdm", evidence: [], run: (i) => levelCarriers([...measureCdmLevels(i.items, i.usageByCode), ...measureApcLevels(i.items, i.usageByCode, apcMapRows())]) },
@@ -400,6 +411,18 @@ export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx)
   const line = !cdmWide && rid && !rid.startsWith(SYNTH) ? ctx.itemById.get(rid) : null;
   const chargeCode = line ? String(line.procedure_number ?? "").trim() || null : null;
   const anchor = rid.startsWith(SYNTH) ? rid.slice(SYNTH.length) : line ? normalizeHcpcs(String(line.hcpcs_cpt_code ?? "")) : "";
+  // A rule that reports the claim lines that failed: the evidence is those lines only.
+  const failed = Array.isArray((r.payload as any)?.failed_lines) ? ((r.payload as any).failed_lines as { claim_id: string; line: string | null; detail?: string | null }[]) : null;
+  if (failed?.length) {
+    const pool = ctx.claimsByHcpcs?.get(anchor) || [];
+    for (const fl of failed) {
+      const c = pool.find((x) => String(x.claim_id ?? "") === fl.claim_id && (fl.line == null || String(x.line_control ?? "") === fl.line));
+      if (c && isSudClaim(c)) sud = true;
+      add({ src: "claims", id: c?.id ?? null, claim_id: fl.claim_id, line: fl.line, hcpcs: anchor || null, detail: fl.detail ?? null });
+    }
+    const basis = "The claim lines that failed the check.";
+    return sud ? { refs, total, basis, sud } : { refs, total, basis };
+  }
   if (line) { add({ src: "cdm", id: line.id, charge_code: chargeCode, hcpcs: line.hcpcs_cpt_code ?? null }); if (isSudCode(line.hcpcs_cpt_code) || isSudRev(line.revenue_code)) sud = true; }
   if (anchor && isSudCode(anchor)) sud = true;
   for (const ev of fam.evidence) {
@@ -568,7 +591,7 @@ export function finishEngine(inputs: { items: any[]; ccItems: any[] }, ruleOutpu
       evaluated++;
       const fee = localityFee(c.comp, locality.gpci);
       const th = opts.thresholds || thresholdsFrom(null);
-      const res = mpfsResultFor(c, fee, `Medicare fee schedule for ${locality.label}`, { floor: th.markupFloor, ceiling: th.markupCeiling });
+      const res = mpfsResultFor(c, fee, `Medicare fee schedule for ${locality.label}`, { floor: th.markupFloor, ceiling: th.markupCeiling, target: th.markupTarget });
       if (res) ruleResultsAll.push({ ...res, evidence: r.evidence, payload: { locality: { mac: locality.gpci.mac, locality: locality.gpci.locality_code, year: locality.gpci.year, fee, national: c.national, setting: c.setting } } });
       continue;
     }

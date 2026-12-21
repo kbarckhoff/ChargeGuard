@@ -171,13 +171,14 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   const haveRule = (tab: string, rule = "") => (!rule.startsWith("#") && !!GREG_RULES[rule]) || Object.values(GREG_RULES).some((g: any) => tabMatch(tab, tabWords(g.tab)));
 
   // ── Score the planted problems ──
-  type Score = { code: string; rule: string; tab: string; basis: string; what: string; result: string; got: string };
+  type Score = { code: string; rule: string; tab: string; basis: string; what: string; result: string; got: string; where?: string; hits?: EngineFinding[] };
   const scored: Score[] = [];
   for (const p of plants) {
     const code = p["Charge code"], rule = p["Register rule"], tab = p["Report tab"], t = tabWords(tab), hc = norm(p["CPT/HCPCS"]).toUpperCase();
     const claimsBased = /claim|r&u|encounter|levels/i.test(p["Basis"]);
     const onTab = findOnTab(rule, t);
     let result = "", got = "";
+    let noKeyHits: EngineFinding[] | undefined;
     const onLine = onTab.filter((f) => code && codeOf(f) === code);
     const onCode = onTab.filter((f) => hc && hcpcsOf(f) === hc);
     // Not-tied findings name their codes in the payload (TH-1 missing codes, NT-1 code).
@@ -198,7 +199,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     else if (onPayload.length) { result = "Caught"; got = [...new Set(onPayload.map((f) => f.rule_id))].join(", "); }
     else if (onLine.length) { result = "Caught"; got = [...new Set(onLine.map((f) => f.rule_id))].join(", "); }
     else if (claimsBased && onCode.length) { result = "Caught (same HCPCS, another CDM line)"; got = [...new Set(onCode.map((f) => `${f.rule_id}@${codeOf(f)}`))].slice(0, 4).join(", "); }
-    else if (!code && (!hc || /^[A-Z0-9]{5}\s*-\s*[A-Z0-9]{5}$/.test(hc)) && onTab.length) { result = "Rule fired (no line key)"; got = `${onTab.length} findings`; }
+    else if (!code && (!hc || /^[A-Z0-9]{5}\s*-\s*[A-Z0-9]{5}$/.test(hc)) && onTab.length) { result = "Rule fired (no line key)"; got = `${onTab.length} findings`; noKeyHits = onTab; }
     else if (!haveRule(t, rule)) { result = "Missed: rule not built"; }
     else if (code && byCode.get(code)?.length) { result = "Missed: line flagged by other rules"; got = [...new Set(byCode.get(code)!.map((f) => `${f.rule_id}→${tabOfF(f)}`))].slice(0, 5).join("; "); }
     else { result = "Missed: rule built, did not fire here"; got = onTab.length ? `${onTab.length} findings elsewhere` : "rule fired nowhere"; }
@@ -207,7 +208,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
       const blk = (res.blockedRules || []).find((x: any) => x.rule === rule || (x.engine_ids || []).some((id: string) => (gregRuleFor(id, null)?.reg || gregRefFor(id, null)) === rule));
       if (blk) { result = "Blocked with reason (expected)"; got = blk.what; }
     }
-    scored.push({ code, rule, tab, basis: p["Basis"], what: p["What should be flagged"], result, got });
+    scored.push({ code, rule, tab, basis: p["Basis"], what: p["What should be flagged"], result, got, where: p["Where to find it"], hits: noKeyHits });
   }
   const cleanHits = clean.map((c) => ({ ...c, flagged: (byCode.get(c.code) || []).map((f) => f.rule_id) })).filter((c) => c.flagged.length);
 
@@ -231,7 +232,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
 
   // ── Write the gap report ──
   const outDir = DIR;
-  fs.writeFileSync(path.join(outDir, "converge_score.json"), JSON.stringify({ scored, cleanHits, perRule: Object.fromEntries(perRule), totalFindings: findings.length }, null, 2));
+  fs.writeFileSync(path.join(outDir, "converge_score.json"), JSON.stringify({ scored: scored.map(({ hits, ...x }) => x), cleanHits, perRule: Object.fromEntries(perRule), totalFindings: findings.length }, null, 2));
   const wb = new ExcelJS.Workbook();
   const head = (ws: any, cols: [string, number][]) => { ws.columns = cols.map(([h, w]) => ({ header: h, width: w })); ws.getRow(1).font = { bold: true }; };
   const s1 = wb.addWorksheet("By rule");
@@ -258,6 +259,46 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   const f3 = fl.addWorksheet("Blocked rules");
   head(f3, [["Register rule", 12], ["Why it is blocked", 100], ["Owner", 26]]);
   for (const b of res.blockedRules || []) f3.addRow([b.rule, b.what, b.owner]);
-  await fl.xlsx.writeFile(path.join(outDir, "Converge_findings_list_330_sample.xlsx"));
+  // The IDs behind the rules that fired with no line key (professional and level rules): provider,
+  // claim, patient or department keys named in the finding and its evidence.
+  const idsOf = (f: EngineFinding): string => {
+    const ids = new Set<string>();
+    const pl: any = (f.result as any).payload || {};
+    const walk = (o: any, depth = 0) => {
+      if (!o || depth > 3) return;
+      if (Array.isArray(o)) { for (const x of o.slice(0, 40)) walk(x, depth + 1); return; }
+      if (typeof o !== "object") return;
+      for (const [k, v] of Object.entries(o)) {
+        if (v == null || v === "") continue;
+        if (/^(provider|provider_id|rendering|rendering_provider|npi|claim_id|claim|claims|patient|patient_id|patient_key|department|dept|site)$/i.test(k) && (typeof v === "string" || typeof v === "number")) ids.add(`${k}: ${v}`);
+        else if (/claim_ids|claims|providers|patients/i.test(k) && Array.isArray(v)) for (const x of v.slice(0, 200)) if (typeof x === "string" || typeof x === "number") ids.add(String(x));
+        else if (typeof v === "object") walk(v, depth + 1);
+      }
+    };
+    walk(pl);
+    for (const r of ((f.source_lines as any)?.refs || []) as any[]) if (r.claim_id) ids.add(String(r.claim_id));
+    const txt = `${f.result.title} ${f.result.description}`;
+    for (const m of txt.match(/\b(?:FP|FC|PC|IP|BH|PR|PV|NPI)[A-Z]?\d{4,}\b/g) || []) ids.add(m);
+    return [...ids].slice(0, 200).join(", ");
+  };
+  const f4 = fl.addWorksheet("No line key IDs");
+  head(f4, [["Register rule", 12], ["Converge finding", 70], ["Engine check", 20], ["IDs flagged (provider, claim or department)", 90], ["Planted on this rule (answer key: what, where)", 90]]);
+  const seenF = new Set<EngineFinding>();
+  const nk = scored.filter((x) => x.result === "Rule fired (no line key)");
+  for (const s of nk) for (const f of s.hits || []) {
+    if (seenF.has(f)) continue; seenF.add(f);
+    const plantsHere = nk.filter((x) => (x.hits || []).includes(f)).map((x) => `${x.what} (${x.where || "see key"})`);
+    f4.addRow([s.rule, f.result.title, f.rule_id, idsOf(f), [...new Set(plantsHere)].join(" | ")]);
+  }
+  f4.views = [{ state: "frozen", ySplit: 1 }];
+  await fl.xlsx.writeFile(path.join(outDir, "Converge_findings_list_324_sample.xlsx"));
+  // Counts the register owner asked for.
+  const reg15 = findings.filter((f) => f.register_id === "#15");
+  console.log(`#15 findings: ${reg15.length} (${new Set(reg15.map((f) => f.charge_code || f.result.charge_item_id)).size} lines); by check: ${Object.entries(reg15.reduce((m: Record<string, number>, f) => ((m[f.rule_id] = (m[f.rule_id] || 0) + 1), m), {})).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+  for (const f of findings.filter((f) => f.register_id === "JW-1")) console.log(`JW-1 ${f.rule_id} ${hcpcsOf(f)}: lines that triggered it ${(f.source_lines as any)?.total} [${((f.source_lines as any)?.refs || []).map((r: any) => `${r.claim_id}/${r.line}${r.detail ? ` (${r.detail})` : ""}`).join("; ")}]`);
+  console.log("J3010 (fentanyl control) findings:", findings.filter((f) => hcpcsOf(f) === "J3010").map((f) => `${f.rule_id}@${f.charge_code}`).join(", ") || "none");
+  for (const c of ["FC700810", "FC700811", "FC700812", "FC700813"]) { const n = findings.filter((f) => f.register_id === "JW-1" && ((f.source_lines as any)?.refs || []).some((r: any) => r.claim_id === c)).length; if (n) console.log(`JW-1 flags control claim ${c}`); }
+  const noKey = scored.filter((x) => x.result === "Rule fired (no line key)");
+  console.log(`No line key: ${noKey.length} plants, ${noKey.reduce((n, x) => n + (x.hits?.length || 0), 0)} findings listed in "No line key IDs"`);
   console.log("\nWrote Converge_vs_answer_key.xlsx and converge_score.json");
 })();
