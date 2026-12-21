@@ -520,23 +520,6 @@ async function stageRules(ctx: StepCtx, st: FamilyStage): Promise<StageOut> {
 // ── fields ──
 const PREV_COLS = `${CARRY_SELECT}, owner_dept, financial_impact, gross_scope, net_realizable`;
 
-async function readPrevious(ctx: StepCtx): Promise<(CarryRow & DiffRow & { id: string })[]> {
-  const { db, job } = ctx;
-  const out: any[] = [];
-  let last: string | null = null;
-  for (;;) {
-    let q = db.from("findings").select(PREV_COLS).eq("audit_id", job.audit_id).or(`run_id.is.null,run_id.neq.${job.id}`);
-    if (last) q = q.gt("id", last);
-    const { data, error } = await q.order("id").limit(1000);
-    // Never replace client work we could not read.
-    if (error) throw new Error(`could not read the current findings, so the run was stopped to keep the client's work (${error.message})`);
-    const rows = (data as any[]) || [];
-    out.push(...rows);
-    if (rows.length < 1000) break;
-    last = String(rows[rows.length - 1].id);
-  }
-  return out;
-}
 
 /** Exclusions from the client's other engagements, keyed rule + charge code, with the line as it was. */
 async function priorExclusions(ctx: StepCtx) {
@@ -713,10 +696,30 @@ export async function priorLevelsFor(db: any, auditId: string, orgId: string): P
 
 async function stageFields(ctx: StepCtx): Promise<StageOut> {
   const { db, job, cfg, state } = ctx;
+  // Part 1 (its own steps): copy the engagement's current findings into working chunks, a page at a
+  // time, so a re-run of a large engagement (tens of thousands of findings) never has to read them all
+  // inside the one step that also scopes the new findings.
+  const cur = (job.cursor || {}) as any;
+  if (!cur.prevDone) {
+    let last: string | null = cur.last ?? null, seq = Number(cur.seq ?? 0);
+    for (;;) {
+      let q = db.from("findings").select(PREV_COLS).eq("audit_id", job.audit_id).or(`run_id.is.null,run_id.neq.${job.id}`);
+      if (last) q = q.gt("id", last);
+      const { data, error } = await q.order("id").limit(1000);
+      // Never replace client work we could not read.
+      if (error) throw new Error(`could not read the current findings, so the run was stopped to keep the client's work (${error.message})`);
+      const rows = (data as any[]) || [];
+      if (rows.length) { await putChunk(db, job.id, "prev", seq++, rows); last = String(rows[rows.length - 1].id); }
+      ctx.progress.previous_read = (ctx.progress.previous_read || 0) + rows.length;
+      if (rows.length < 1000) return { stage: "fields", cursor: { prevDone: true } };
+      if (!timeLeft(ctx)) return { stage: "fields", cursor: { last, seq } };
+    }
+  }
+  // Part 2: scope the new findings against the copied previous ones.
   const inputs = await stagedInputs(ctx, ["charge_items", "charge_usage", "claims_extract"]);
   const payerMixFor = payerMixLookup(inputs.usageByCode, inputs.claimsExtract);
   const results: ScanResult[] = await readChunks(db, job.id, "res");
-  const prevRows = await readPrevious(ctx);
+  const prevRows = (await readChunks(db, job.id, "prev")) as (CarryRow & DiffRow & { id: string })[];
   const priorExclusionFor = await priorExclusions(ctx);
   const prior = await priorLevelsFor(db, job.audit_id, job.org_id);
   // GL / department list for cost-center routing of dual-assigned items (q10). Optional: an error or no table means default routing.
