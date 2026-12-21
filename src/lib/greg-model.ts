@@ -214,7 +214,7 @@ export const REGISTER_KEY: Record<string, [string, string]> = {
   "#15": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#16": ["#14", "FLAG - Self-Admin Drugs Rev637"], "#17": ["#15", "FLAG - Underpriced"],
   "#18": ["#16", "FLAG - Inactive Formulary"], "#19": ["#17", "FLAG - Add-On Codes"], "#20": ["#18", "FLAG - Retired HCPCS"],
   "#21": ["#19", "FLAG - Vaccine Admin Codes"], "#22": ["#20", "FLAG - Zero Price"], "#23": ["#21", "FLAG - Co-Billing Patterns"],
-  "#24": ["JW-1", "FLAG - JW JZ Modifier"], "#25": ["#23", "FLAG - Inpatient-Only IPO"], "#26": ["#24", "FLAG - 340B Modifiers JG-TB"],
+  "#24": ["#22", "FLAG - Drug Waste JW-JZ"], "#25": ["#23", "FLAG - Inpatient-Only IPO"], "#26": ["#24", "FLAG - 340B Modifiers JG-TB"],
   "#27": ["#25", "FLAG - NCCI MUE Unit Caps"], "#28": ["#26", "FLAG - CDM Governance Review"], "#29": ["XF-1", "FLAG - Billed Not in CDM"],
   "#30": ["#28", "FLAG - Medical Necessity"], "#31": ["#29", "FLAG - Device Credit Recall"], "#32": ["#30", "FLAG - NDC Reporting"],
   "#33": ["#31", "FLAG - Observation SI=N"], "#34": ["#32", "FLAG - Modifier 25 Same-Day EM"], "#35": ["#33", "FLAG - NCCI PTP Unbundling"],
