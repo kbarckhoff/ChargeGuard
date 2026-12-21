@@ -4,7 +4,7 @@ import { buildClientFile, markLatestSent, storeDeliverable } from "@/lib/decide/
 import { clientExportGate, engagementRequest, fail, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const VERSION_KEY = "client_workbook_version";
 

@@ -5,7 +5,7 @@ import { buildDeptFile, markLatestSent, storeDeliverable } from "@/lib/decide/de
 import { engagementRequest, fail } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // POST /api/workbooks/update
 // Body: { auditId, department, action: "contact" | "sent" | "new_version", email? }

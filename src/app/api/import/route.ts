@@ -8,7 +8,7 @@ import { mapCdmRow } from "@/lib/import-mappers";
 import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 
 // Vercel Hobby: API routes get 60s (vs 10s for Server Actions)
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   try {

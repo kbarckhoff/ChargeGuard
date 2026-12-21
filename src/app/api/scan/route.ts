@@ -11,7 +11,7 @@ import { startScanJob, driveScanJob, runResultOf, publicJob } from "@/lib/scan-j
 
 // Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   try {

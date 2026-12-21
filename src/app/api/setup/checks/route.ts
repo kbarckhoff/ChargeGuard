@@ -6,7 +6,7 @@ import { periodLabel } from "@/lib/greg-model";
 import { KIND_LABEL, shortHash, totalsPhrase, trailerPhrase, type IngestKind } from "@/lib/ingest-controls";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Setup > Review Imports: checks across the loaded files. Only checks that can
 // actually be computed from what is stored are marked passed or to look at;

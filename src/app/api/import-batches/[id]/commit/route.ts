@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { isMissingIngestSchema, KIND_LABEL } from "@/lib/ingest-controls";
 import { fail, failBatch, ingestRequest, logIngestEvent, migrationMissing, totalFieldsFor, type BatchRow } from "../../batch-server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Finish a controlled upload. ingest_commit_batch (supabase-ingest-controls-
 // migration.sql) does the whole swap in one transaction: row count check,

@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const num = (v: any) => {
   if (v == null || v === "") return null;

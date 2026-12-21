@@ -6,7 +6,7 @@ import { isAuditLocked } from "@/lib/audit-lock";
 import { isMissingIngestSchema, sumFields } from "@/lib/ingest-controls";
 import { logIngestEvent, stageRecords, totalFieldsFor } from "@/app/api/import-batches/batch-server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const numOrNull = (v: any) => {
   if (v == null || v === "") return null;

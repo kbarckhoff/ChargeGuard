@@ -5,7 +5,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { isAuditLocked } from "@/lib/audit-lock";
 import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 const str = (v: any) => { const s = String(v ?? "").trim(); return s === "" ? null : s; };
 const bool = (v: any) => (v === true || v === false ? v : null);
 

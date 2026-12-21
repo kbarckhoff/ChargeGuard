@@ -6,7 +6,7 @@ import { isAuditLocked } from "@/lib/audit-lock";
 import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 import { makeScrubber } from "@/lib/phi-guard";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 const num = (v: any) => { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(/[$,]/g, "")); return isNaN(n) ? null : n; };
 const str = (v: any) => { const s = String(v ?? "").trim(); return s === "" ? null : s; };
 const patientKey = (v: any) => (/^PK[0-9a-f]{16}$/.test(String(v ?? "")) ? String(v) : null);

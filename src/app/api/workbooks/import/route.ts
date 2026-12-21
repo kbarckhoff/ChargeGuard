@@ -6,7 +6,7 @@ import { ALL_DEPTS, lineStatusFrom, parseMarker, parseReturnedWorkbook, resolveW
 import { engagementRequest, fail } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // POST /api/workbooks/import  (multipart: file, auditId, department?, apply?)
 // Reads a returned workbook: either one department's workbook (department must

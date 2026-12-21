@@ -5,7 +5,7 @@ import { loadLevelBenchmarks, dataYearFromFileName, STEP_BUDGET_MS } from "@/lib
 import { runReferenceStep, refreshStatusCode } from "@/lib/reference-dispatch";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Load the national level distribution benchmarks (X1 to X4) from data.cms.gov
 // into level_benchmarks (+ the HCPCS to APC map in apc_hcpcs_map). Platform admin only.

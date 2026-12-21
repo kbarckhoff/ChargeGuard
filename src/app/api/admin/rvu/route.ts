@@ -3,7 +3,7 @@ import { fail, ownerRequest } from "@/lib/route-helpers";
 import { downloadCurrentRvuZip, loadRvuZip } from "@/lib/rvu-loader";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Load the CMS PFS Relative Value zip (RVU<yy><A-D>) into cms_reference (RVU
 // components, conversion factor, national amounts) and cms_gpci (localities).

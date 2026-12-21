@@ -7,7 +7,7 @@ import { isPharmacyLine } from "@/lib/pharmacy";
 import { writeWorkbook } from "@/lib/sheet";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Medicare reference rate for a code — the common yardstick charges are
 // benchmarked against. Hospital outpatient uses the OPPS APC payment first; a

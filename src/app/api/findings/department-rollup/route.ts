@@ -6,7 +6,7 @@ import { buildDepartmentRollup, type RollupFinding, type GlRow } from "@/lib/dep
 import { writeWorkbook } from "@/lib/sheet";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 const MONEY = '"$"#,##0';
 
 export async function GET(request: Request) {

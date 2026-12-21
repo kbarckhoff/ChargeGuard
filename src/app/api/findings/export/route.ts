@@ -7,7 +7,7 @@ import { classForCategory, CLASS_LABELS } from "@/lib/finding-class";
 import { writeWorkbook, type SimpleSheet } from "@/lib/sheet";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Export findings as an Excel workbook. bucket=all builds one sheet per findings-
 // page tab (CDM, RVU, Formulary, Peer Review); a single bucket builds that one

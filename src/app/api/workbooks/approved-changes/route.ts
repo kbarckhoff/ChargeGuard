@@ -4,7 +4,7 @@ import { engagementRequest } from "@/lib/route-helpers";
 import { clientSafeText, registerIdFor } from "@/lib/greg-model";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // GET /api/workbooks/approved-changes?auditId=
 // One file of the approved changes for the client IT team to load, built after the departments

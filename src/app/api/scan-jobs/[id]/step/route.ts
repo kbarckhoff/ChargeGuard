@@ -5,9 +5,10 @@ import { getJob, stepScanJob, publicJob, runResultOf, defaultScanConfig } from "
 
 // Each step stops starting new work after min(SCAN_STEP_BUDGET_MS, maxDuration - 25 s);
 // the Run step calls it again until the job is done.
-// Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
+// Vercel function limit: 300 s (the Fluid compute maximum on every plan). Steps still stop new work at the
+// budget so progress stays visible; the headroom covers a stage that cannot be split.
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // POST /api/scan-jobs/<jobId>/step   do one request's worth of the job and report progress
 export async function POST(_request: Request, { params }: { params: Promise<{ id: string }> }) {

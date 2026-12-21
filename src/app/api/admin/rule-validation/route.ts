@@ -4,7 +4,7 @@ import { createClient as createSessionClient } from "@/lib/supabase/server";
 import { buildValidationReport, validationCsv } from "@/lib/rule-code-validation";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Platform-owner tool: validates the companion-charge rule code relationships
 // against the live CMS reference (code exists, retired, OPPS status indicator and

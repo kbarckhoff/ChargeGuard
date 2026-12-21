@@ -6,7 +6,7 @@ import { isAuditLocked } from "@/lib/audit-lock";
 import { stageRecords, stagingBatch } from "@/app/api/import-batches/batch-server";
 import { mapFormularyRow } from "@/lib/import-mappers";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 export async function POST(request: Request) {
   try {

@@ -4,7 +4,7 @@ import { loadLabNcd } from "@/lib/reference-wave4-load";
 import { appReadSheets } from "@/lib/reference-wave4";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Load the CMS "Lab NCDs - ICD-10" quarterly code list into lab_ncd,
 // lab_ncd_hcpcs and lab_ncd_icd10 (per NCD: covered HCPCS, ICD-10-CM codes that

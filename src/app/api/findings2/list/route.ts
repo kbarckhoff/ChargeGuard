@@ -8,7 +8,7 @@ import {
 } from "@/components/findings2/lib";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Findings page data. Body:
 //   { auditId, mode: "lines" | "findings", page, onlyFlag, filters: FindingFilters,

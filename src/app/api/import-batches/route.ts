@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { INGEST_KINDS, INGEST_MIGRATION_MSG, isMissingIngestSchema, type IngestKind } from "@/lib/ingest-controls";
 import { fail, ingestRequest, logIngestEvent, migrationMissing } from "./batch-server";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Import batches (ingest controls).
 //   GET  ?auditId=        every batch for the engagement, newest first (Review Imports history)

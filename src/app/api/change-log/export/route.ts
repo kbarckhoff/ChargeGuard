@@ -3,7 +3,7 @@ import { writeWorkbook } from "@/lib/sheet";
 import { engagementRequest } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Generate the updated CDM: take the run's uploaded BASELINE charge_items and
 // overlay every accepted (pending/exported) change-log entry on top, then flip

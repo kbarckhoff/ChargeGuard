@@ -4,7 +4,7 @@ import { fail, ownerRequest, sessionUser } from "@/lib/route-helpers";
 import { formatLocalityFact, parseGpciCsv } from "@/lib/locality";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // CMS Geographic Practice Cost Indices (cms_gpci). The table ships empty: a
 // platform admin uploads the CMS GPCI file (CSV, as published with the PFS final

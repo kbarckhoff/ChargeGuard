@@ -9,7 +9,7 @@ import { ingestRequest, stageRecords, stagingBatch } from "@/app/api/import-batc
 import { makeScrubber } from "@/lib/phi-guard";
 import { KIND_TABLE, type IngestKind } from "@/lib/ingest-controls";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 const num = (v: any) => { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(/[$,%]/g, "")); return isNaN(n) ? null : n; };
 const str = (v: any) => { const s = String(v ?? "").trim(); return s === "" ? null : s; };
 const bool = (v: any) => (v === true || v === false ? v : null);

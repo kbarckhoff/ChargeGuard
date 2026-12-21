@@ -3,7 +3,7 @@ import { writeWorkbook } from "@/lib/sheet";
 import { engagementRequest } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Export the current chargemaster as Excel. Because resolved findings write their
 // fix straight to charge_items, this download reflects every applied correction,

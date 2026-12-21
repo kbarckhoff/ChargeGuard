@@ -76,7 +76,7 @@ export function defaultScanConfig(): ScanConfig {
     insertBatch: envNum("SCAN_INSERT_BATCH", 500),
     deleteBatch: envNum("SCAN_DELETE_BATCH", 300),
     budgetMs: envNum("SCAN_STEP_BUDGET_MS", 30_000),   // steps run in 60 s functions
-    leaseMs: envNum("SCAN_STEP_LEASE_MS", 150_000),
+    leaseMs: envNum("SCAN_STEP_LEASE_MS", 320_000),   // longer than the 300 s function limit
     staleMs: envNum("SCAN_JOB_STALE_MS", 30 * 60_000),
   };
 }

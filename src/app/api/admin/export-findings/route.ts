@@ -8,7 +8,7 @@ import { join } from "node:path";
 export const dynamic = "force-dynamic";
 // Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 async function dumpAll(db: any, table: string, cols: string, auditId: string) {
   const rows: any[] = [];

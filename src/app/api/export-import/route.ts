@@ -4,7 +4,7 @@ import { engagementPart2 } from "@/lib/part2";
 import { isSudCode, isSudRev, isSudDx } from "@/lib/scan-engine";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const CONFIG: Record<string, { table: string; cols: string[]; file: string }> = {
   cdm: { table: "charge_items", file: "Charge_Master", cols: ["procedure_number", "charge_description", "hcpcs_cpt_code", "revenue_code", "department", "department_gl", "gross_charge", "unit_of_service", "units_billed", "ndc_code", "modifier_1", "modifier_2", "service_line"] },

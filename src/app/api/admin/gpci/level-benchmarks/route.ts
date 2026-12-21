@@ -4,7 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { fail, ownerRequest, sessionUser } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Peer benchmark shares for the level-distribution rules (level_benchmarks).
 // The table ships empty; nothing is invented. A platform admin uploads a CSV

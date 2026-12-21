@@ -5,7 +5,7 @@ import { MIME, decideModelFor, fileSafe, storeDeliverable, todayIso } from "@/li
 import { clientExportGate, engagementRequest, fail } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // GET /api/decide/deck?auditId=  Executive deck (PowerPoint) from the opportunity model. Client-facing: gated, checked, stored.
 export async function GET(request: Request) {

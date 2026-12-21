@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { engagementRequest, fail } from "@/lib/route-helpers";
 import { startScanJob, activeJobFor, latestJobFor, publicJob, runResultOf, schemaProblem } from "@/lib/scan-jobs";
 
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // POST /api/scan-jobs { auditId }   start a background scan for the engagement
 // GET  /api/scan-jobs?auditId=      the unfinished job (to resume after a reload), else the latest one

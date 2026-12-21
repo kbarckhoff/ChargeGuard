@@ -8,7 +8,7 @@ import referenceData from "@/lib/cms-reference-data.json";
 export const dynamic = "force-dynamic";
 // Vercel function limit: 60 s keeps the route valid on every plan (vercel.json does not raise it).
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const COLS = ["short_desc", "si", "apc_payment", "mc_fee", "mc_rvu", "pf_fee", "pf_rvu", "clfs", "asp", "dosage", "retired"] as const;
 

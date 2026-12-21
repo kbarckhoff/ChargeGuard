@@ -4,7 +4,7 @@ import { buildDeptFile, storeDeliverable } from "@/lib/decide/deliver";
 import { clientExportGate, engagementRequest, fail, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // GET /api/workbooks/build?auditId=&department=
 // Builds one department's workbook (Start Here, <Department>, Open Items) for

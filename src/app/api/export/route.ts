@@ -7,7 +7,7 @@ import { fileSafe, metaFor, storeDeliverable, todayIso } from "@/lib/decide/deli
 import { engagementRequest, xlsxResponse } from "@/lib/route-helpers";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const num = (v: any) => { const n = parseFloat(String(v ?? "").replace(/[$,]/g, "")); return isNaN(n) ? 0 : n; };
 
