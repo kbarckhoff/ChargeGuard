@@ -44,11 +44,16 @@ export async function auditContext(auditId: string | null | undefined): Promise<
 export async function loadAllFindings(db: any, auditId: string): Promise<{ rows: LightFinding[]; missing: boolean; error?: string }> {
   const rows: LightFinding[] = [];
   let cols = LIGHT_COLS + P2_COL;
-  for (let off = 0; ; off += 1000) {
-    let { data, error } = await db.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999);
+  // Keyset pages (id after the last one read) instead of offsets: each page is an index range read, so a
+  // large engagement (tens of thousands of findings) does not get slower page by page and hit the
+  // database statement timeout.
+  let last: string | null = null;
+  const page = (c: string) => { let q = db.from("findings").select(c).eq("audit_id", auditId); if (last) q = q.gt("id", last); return q.order("id").limit(1000); };
+  for (;;) {
+    let { data, error } = await page(cols);
     if (error && isMissingColumnError(error) && cols !== LIGHT_COLS) {
       cols = LIGHT_COLS;   // part2_redacted not added yet (supabase-wave3-migration.sql)
-      ({ data, error } = await db.from("findings").select(cols).eq("audit_id", auditId).order("id").range(off, off + 999));
+      ({ data, error } = await page(cols));
     }
     if (error) {
       if (isMissingColumnError(error)) return { rows: [], missing: true };
@@ -57,6 +62,7 @@ export async function loadAllFindings(db: any, auditId: string): Promise<{ rows:
     if (!data || !data.length) break;
     rows.push(...(data as LightFinding[]));
     if (data.length < 1000) break;
+    last = String((data[data.length - 1] as any).id);
   }
   return { rows: part2SafeAll(rows), missing: false };
 }
