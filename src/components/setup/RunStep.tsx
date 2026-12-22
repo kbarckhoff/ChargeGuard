@@ -43,7 +43,12 @@ export function RunStep({ data, go }: StepProps) {
     if (typeof document === "undefined") return;
     if (baseTitle.current == null) baseTitle.current = document.title;
     if (running && job) document.title = `${Math.round(job.pct)}% · Analysis running · Converge`;
-    else if (result) document.title = `✓ Analysis done · Converge`;
+    else if (result) {
+      // The page refresh after a run resets the title; set it again once the refresh has landed.
+      document.title = `✓ Analysis done · Converge`;
+      const t = window.setTimeout(() => { document.title = `✓ Analysis done · Converge`; }, 1500);
+      return () => window.clearTimeout(t);
+    }
     else if (baseTitle.current) document.title = baseTitle.current;
   }, [running, job, result]);
   useEffect(() => () => { if (baseTitle.current) document.title = baseTitle.current; }, []);
