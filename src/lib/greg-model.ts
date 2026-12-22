@@ -197,8 +197,10 @@ export const GREG_RULES: Record<string, GregRule> = Object.fromEntries([
   R("XF-1", "FLAG - Billed Not in CDM", "cdm", "Compliance", "F", false),
   R("JW-1", "FLAG - JW JZ Modifier", "pharmacy", "Compliance", "R/F", false),
   R("HY-11", "FLAG - Stale Pricing", "cdm", "Pricing", "F", false),
-  // Optional client markup target (off by default); not a register rule and not part of #15.
-  R("MKT", "FLAG - Underpriced", "cdm", "Pricing", "F", false),
+  // Markup review (not a register rule, not part of #15, which is underpricing below 1x the fee schedule
+  // only): the optional client markup targets (off by default) and the far-above checks (over 4.5x MPFS or
+  // CLFS). Kept for the analyst on their own tab, internal only.
+  R("MKT", "FLAG - Markup Review", "cdm", "Pricing", "F", false),
 ].map((r) => [r.ref, r]));
 
 // ── Register keying (Dec 2026 crosswalk, "Her rules to ours" / "Our 116 to hers") ──
@@ -252,11 +254,11 @@ export function registerIdFor(ruleId?: string | null, category?: string | null):
 const ENGINE_EXACT: Record<string, string> = {
   "S.2": "#43", "S.3": "HY-4", "S.4": "HY-2", "12": "#20", "CODE.invalid": "HY-2", "CODE.unknown": "HY-2",
   "SI.E1": "#41", "SI.E2": "#41", "8.B": "#11", "8.Q": "#5", "15": "#6", "15.ASP": "#6", "3.3": "#43",
-  "2b": "#21", "NC": "#8", "U": "#17", "MK.high": "#17", "SIA": "#17", "6.5": "#22", "3.2": "#4", "3.2b": "#4",
+  "2b": "#21", "NC": "#8", "U": "#17", "MK.high": "MKT", "SIA": "#17", "6.5": "#22", "3.2": "#4", "3.2b": "#4",
   "1.11": "#13", "1.3": "#3", "1.7": "#3", "1.8": "#3", "1.9": "#3", "M": "#3", "M.dept": "#3", "2c.F": "#31", "2c.R": "#31",
   "MOD.invalid": "#1", "2.4": "#2", "10.B": "#10", "10": "#10", "R1": "#1", "R4": "#1", "7": "#12",
   "637": "#14", "INF": "#18", "NDC": "#32", "UOM": "#12", "UOM.pkg": "#12", "PBU": "#12", "L1": "#38", "L1.claims": "#38", "L2": "#38",
-  "L3.low": "MKT", "MK.target": "MKT", "L3.below": "#17", "L3.high": "CLFS", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
+  "L3.low": "MKT", "MK.target": "MKT", "L3.below": "#17", "L3.high": "MKT", "A1": "#19", "2.1": "#40", "DEN": "#37", "PVP.low": "#17",
   "IM.device": "CC-4", "IM.device_missing": "CC-4", "IM.rev": "#3", "NCCI.mue": "#27",
   "C59": "#2", "CUNIT": "#27",
   "13": "#1", "13.claims": "#1",   // CDM line missing the modifier billed in R&U (modifier hardcoding)
@@ -435,6 +437,7 @@ export const INTERNAL_ONLY_RULES: { match: RegExp; why: string }[] = [
   { match: /^8\.Q$/, why: "Conditional packaging inventory" },
   { match: /^RVU\./, why: "Informational RVU and low-volume view" },
   { match: /^X[1-4]\.dist$/, why: "Level distribution counts, reference only" },
+  { match: /^(MK\.high|L3\.high)$/, why: "Markup review: priced far above the fee schedule (not a register rule; #15 tests underpricing only)" },
   { match: /^637\.exception$/, why: "Payable exception on revenue code 0637 (for example J7620): informational, not a self-administered drug flag" },
   { match: /^NC$/, why: "New or recommended code suggestions" },
   { match: /^SIA\.above$/, why: "Fee-schedule inventory at or above the schedule" },

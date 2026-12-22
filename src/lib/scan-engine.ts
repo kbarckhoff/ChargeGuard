@@ -332,6 +332,9 @@ export interface SourceLines {
   basis: string;
   /** A substance-use line or claim is among the sources (42 CFR Part 2 screening). */
   sud?: boolean;
+  /** Claims rules that report the failed claim lines: `total` counts claims and `lines` the claim lines. */
+  unit?: "claims";
+  lines?: number;
   /** Set when 42 CFR Part 2 applies: claim references removed, counts kept. */
   redacted?: { rule: "42 CFR Part 2"; claim_refs: number; by_source: Record<string, number> } | null;
 }
@@ -420,8 +423,11 @@ export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx)
       if (c && isSudClaim(c)) sud = true;
       add({ src: "claims", id: c?.id ?? null, claim_id: fl.claim_id, line: fl.line, hcpcs: anchor || null, detail: fl.detail ?? null });
     }
+    // Counted by claim (the register's count: one finding per claim that failed), with the lines listed.
+    const claimsN = new Set(failed.map((f) => f.claim_id)).size;
     const basis = "The claim lines that failed the check.";
-    return sud ? { refs, total, basis, sud } : { refs, total, basis };
+    const out: SourceLines = { refs, total: claimsN, basis, unit: "claims", lines: failed.length };
+    return sud ? { ...out, sud } : out;
   }
   if (line) { add({ src: "cdm", id: line.id, charge_code: chargeCode, hcpcs: line.hcpcs_cpt_code ?? null }); if (isSudCode(line.hcpcs_cpt_code) || isSudRev(line.revenue_code)) sud = true; }
   if (anchor && isSudCode(anchor)) sud = true;
