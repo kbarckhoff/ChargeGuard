@@ -249,10 +249,19 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   // ── Findings list for the register owner (every finding, register-keyed, with its evidence) ──
   const fl = new ExcelJS.Workbook();
   const f1 = fl.addWorksheet("Findings");
-  head(f1, [["Register rule", 12], ["Report tab", 34], ["Charge code", 14], ["HCPCS", 10], ["Engine check", 18], ["Finding", 70], ["Threshold used", 50], ["Dollars", 12], ["Amount", 12], ["Source", 40], ["Lines that triggered it", 14], ["Client status", 14]]);
+  head(f1, [["Register rule", 12], ["Report tab", 34], ["Charge code", 14], ["HCPCS", 10], ["Engine check", 18], ["Finding", 70], ["Why it was flagged", 90], ["Threshold used", 50], ["Dollars", 12], ["Amount", 12], ["Source", 40], ["Lines that triggered it", 14], ["Lines (claim / line, waste amount)", 70], ["Client status", 14]]);
+  // The lines a finding rests on, as the drawer shows them: claim / line, with the JW-1 waste amount where the
+  // formulary gives the vial size; CDM and side-file references by charge code.
+  const linesText = (f: EngineFinding): string => {
+    const sl: any = f.source_lines;
+    if (!sl?.refs?.length) return "";
+    const refs = (sl.refs as any[]).map((r) => r.claim_id ? `${r.claim_id}${r.line && r.line !== r.claim_id ? ` / ${r.line}` : ""}${r.detail ? ` (${r.detail})` : ""}` : r.charge_code ? `${r.src === "cdm" ? "CDM" : String(r.src).replace(/_/g, " ")} ${r.charge_code}${r.detail ? ` (${r.detail})` : ""}` : r.detail || "").filter(Boolean);
+    return refs.slice(0, 12).join("; ") + (sl.total > refs.length ? `; ... (${sl.total} in all)` : "");
+  };
+  const countText = (f: EngineFinding) => { const sl: any = f.source_lines; if (!sl?.total) return ""; return sl.unit === "claims" ? `${sl.total} claim${sl.total === 1 ? "" : "s"}${sl.lines && sl.lines !== sl.total ? ` (${sl.lines} lines)` : ""}` : sl.total; };
   const fsorted = [...findings].sort((a, b) => String(a.register_id || "").localeCompare(String(b.register_id || "")) || String(a.charge_code || "").localeCompare(String(b.charge_code || "")));
-  for (const f of fsorted) f1.addRow([f.register_id || "", f.report_tab, f.charge_code || "", hcpcsOf(f), f.rule_id, f.result.title, f.threshold_used || "", f.dollar_basis, f.gross_scope ?? "", f.authority || "", (f.source_lines as any)?.total ?? "", f.client_status]);
-  f1.autoFilter = { from: "A1", to: "L1" }; f1.views = [{ state: "frozen", ySplit: 1 }];
+  for (const f of fsorted) f1.addRow([f.register_id || "", f.report_tab, f.charge_code || "", hcpcsOf(f), f.rule_id, f.result.title, f.result.description || "", f.threshold_used || "", f.dollar_basis, f.gross_scope ?? "", f.authority || "", countText(f), linesText(f), f.client_status]);
+  f1.autoFilter = { from: "A1", to: "N1" }; f1.views = [{ state: "frozen", ySplit: 1 }];
   const f2 = fl.addWorksheet("Plants not flagged");
   head(f2, [["Charge code", 14], ["Register rule", 12], ["Report tab", 34], ["What should be flagged", 50], ["Result", 30], ["Converge flagged instead", 60]]);
   for (const s of scored.filter((x) => !/^Caught|^Rule fired/.test(x.result))) f2.addRow([s.code, s.rule, s.tab, s.what, s.result, s.got]);
