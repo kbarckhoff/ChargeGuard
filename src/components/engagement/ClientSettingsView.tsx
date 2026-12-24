@@ -36,6 +36,7 @@ export function ClientSettingsView(p: {
   const [aspBand, setAspBand] = useState<string>(th0.aspUpperBand == null ? "" : String(th0.aspUpperBand));
   const [mkTarget, setMkTarget] = useState<string>(th0.markupTarget == null ? "" : String(th0.markupTarget));
   const [labTarget, setLabTarget] = useState<string>(th0.labMarkupTarget == null ? "" : String(th0.labMarkupTarget));
+  const [priceAsOf, setPriceAsOf] = useState<string>(th0.priceAsOfDate || "");
   const [jwPayers, setJwPayers] = useState<string[]>(() => [...(th0.jw1Payers || ["medicare"])]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -69,6 +70,8 @@ export function ClientSettingsView(p: {
     t.jw1Payers = jwPayers;
     if (aspBand.trim()) { const n = Number(aspBand); if (!(n > 0)) { setErr("Drug price upper band: enter a multiple, or leave it blank for none."); return; } t.aspUpperBand = n; } else t.aspUpperBand = null;
     if (mkTarget.trim()) { const n = Number(mkTarget); if (!(n > 1)) { setErr("Markup target: enter a multiple above 1, or leave it blank for off."); return; } t.markupTarget = n; } else t.markupTarget = null;
+    if (priceAsOf.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(priceAsOf.trim())) { setErr("HY-11 as-of date: pick a date, or leave it blank for the run date."); return; }
+    t.priceAsOfDate = priceAsOf.trim() || null;
     if (labTarget.trim()) { const n = Number(labTarget); if (!(n > 1)) { setErr("Laboratory markup target: enter a multiple above 1, or leave it blank for off."); return; } t.labMarkupTarget = n; } else t.labMarkupTarget = null;
     setBusy(true);
     const res = await postJson("/api/client-settings", { routing, realization_rates: r, confidence_weights: w, rule_thresholds: t });
@@ -157,6 +160,11 @@ export function ClientSettingsView(p: {
                 <td className={`${TD} text-[12px] text-[#64748b]`}>HY-12</td>
                 <td className={TD}>Drug price upper review band (multiple of the ASP payment limit)<div className="text-[11px] text-[#64748b] mt-0.5">Blank = no upper band (the default)</div></td>
                 <td className={TD}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} placeholder="none" value={aspBand} onChange={(e) => setAspBand(e.target.value)} /><span className="text-[#64748b] text-[12px] w-[44px]">x</span></div></td>
+              </tr>
+              <tr>
+                <td className={`${TD} text-[12px] text-[#64748b]`}>HY-11</td>
+                <td className={TD}>Stale price as-of date (a price is stale when its last change is more than the months above before this date)<div className="text-[11px] text-[#64748b] mt-0.5">Blank = the run date (the default)</div></td>
+                <td className={TD}><div className="flex items-center gap-1"><input type="date" disabled={ro} className={CELL} value={priceAsOf} onChange={(e) => setPriceAsOf(e.target.value)} /></div></td>
               </tr>
               <tr>
                 <td className={`${TD} text-[12px] text-[#64748b]`}>Markup target</td>

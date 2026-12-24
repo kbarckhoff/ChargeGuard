@@ -54,6 +54,8 @@ export interface RuleThresholds {
   markupTarget: number | null;
   /** Optional laboratory markup target over CLFS (not part of #15), off by default (null). */
   labMarkupTarget: number | null;
+  /** HY-11: the as-of date a price date is measured against (yyyy-mm-dd). Null = the run date. */
+  priceAsOfDate: string | null;
   /** PF-2 / PC-7: minimum office visits for a provider, and the level-5 share gap over peers (0.25 = 25 points). */
   proLevelMinVisits: number;
   proLevelGapPts: number;
@@ -101,6 +103,7 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   markupCeiling: 4.5,
   markupTarget: null,
   labMarkupTarget: null,
+  priceAsOfDate: null,
   proLevelMinVisits: 20,
   proLevelGapPts: 0.25,
   proFeeCeiling: 10,
@@ -166,6 +169,7 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
       continue;
     }
     if ((k === "aspUpperBand" || k === "markupTarget" || k === "labMarkupTarget") && (v === null || v === "")) { (out as any)[k] = null; continue; }
+    if (k === "priceAsOfDate") { const d = String(v ?? "").trim(); out.priceAsOfDate = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null; continue; }
     if (k === "jw1Payers") {
       if (Array.isArray(v)) { const ok = JW1_PAYER_OPTIONS.map((o) => o.key); out.jw1Payers = v.map(String).filter((x) => ok.includes(x)); }
       continue;
@@ -199,7 +203,7 @@ export function thresholdNoteFor(reg: string | null, ruleId: string, th: RuleThr
   if (id === "HY4.generic" || id === "HY-5") return `OR misc lines: high priority at $${th.miscPriorityCharges.toLocaleString("en-US")} or more in annual billed charges`;
   switch (reg) {
     case "HY-9": return `Below ${pct(th.lowVolumeShare)} of the department median volume of similar lines`;
-    case "HY-11": return `Price older than ${th.stalePriceMonths} months, or no price date`;
+    case "HY-11": return `Last price change more than ${th.stalePriceMonths} months before ${th.priceAsOfDate || "the run date"}, or no price date`;
     case "HY-12": return `Below ${th.aspFloorFactor}x the Medicare ASP payment limit${th.aspUpperBand ? `; above ${th.aspUpperBand}x for review` : "; no upper band"}`;
     case "HY-13": return `More than ${pct(th.peerFlagBand)} above or below the peer average (watch ${pct(th.peerWatchBand)} to ${pct(th.peerFlagBand)})`;
     case "HY-15": return `Code terminates within ${th.terminatingWindowDays} days of the extract date`;

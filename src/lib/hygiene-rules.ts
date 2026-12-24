@@ -547,7 +547,8 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
       out.push({ rule_id: "BLOCK.HY-11", charge_item_id: "", title: "", description: "", severity: "info", category: "", recommendation: "",
         payload: { block: { rule: "HY-11", what: "Stale pricing: blocked. The CDM extract has no price-update date field (the effective date is not a price date), so stale or missing price dates cannot be tested. Ask for the last price change date on each line.", question_id: "", owner: "Client (CDM extract)", engine_ids: ["HY-11"] } } } as RuleResult);
     } else {
-      const asOf = opts.extractDate || new Date();
+      // As-of date: the client setting when set, otherwise the run date (the effective date is never used).
+      const asOf = th.priceAsOfDate ? new Date(`${th.priceAsOfDate}T00:00:00Z`) : new Date();
       const cutoff = new Date(asOf); cutoff.setUTCMonth(cutoff.getUTCMonth() - th.stalePriceMonths);
       for (const it of items) {
         if (!(num(it.gross_charge) > 0)) continue;
@@ -556,7 +557,7 @@ export function runHygieneRules(inp: HygieneInputs, opts: HygieneOpts = {}): Rul
         push({
           rule_id: "HY-11", charge_item_id: it.id,
           title: `${d ? "Stale price" : "No price date"} - ${codeOf(it)}`,
-          description: `${label(it)}: ${d ? `the price was last changed ${d.toISOString().slice(0, 10)}, more than ${th.stalePriceMonths} months before ${asOf.toISOString().slice(0, 10)}` : `the price-update date ("${key}") is blank`}.`,
+          description: `${label(it)}: ${d ? `the price was last changed ${d.toISOString().slice(0, 10)}, more than ${th.stalePriceMonths} months before ${asOf.toISOString().slice(0, 10)}` : `the last price change date ("${key}") is blank, so the price age is missing`}.`,
           severity: "low", category: "Stale Pricing",
           recommendation: "Review the price in the next pricing cycle and record the price-update date on the line.",
           payload: { price_date_field: key, threshold_months: th.stalePriceMonths },

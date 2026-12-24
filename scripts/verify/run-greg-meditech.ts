@@ -21,6 +21,7 @@ import { runEngine, type EngineFinding } from "@/lib/scan-engine";
 import { gregRefFor, gregRuleFor, GREG_RULES, reportTabFor } from "@/lib/greg-model";
 import { SETUP_QUESTIONS } from "@/lib/setup-questions";
 import { loadReferenceFromDb, resetReferenceCache } from "@/lib/cms-reference";
+import { thresholdsFrom } from "@/lib/rule-thresholds";
 import { loadRelevantPtp } from "@/lib/ncci";
 import { loadCdm, loadRu, loadFormulary, loadClaims, loadItemMaster, loadGl, loadPeers, loadInput, fakeDb } from "./golden-load";
 import { encounterLogMapper, pbdSitesMapper, contractTermsMapper, costReportCcrMapper } from "@/lib/converge-inputs-parser";
@@ -121,7 +122,8 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   };
   console.log(`inputs: pro ${inputs.proClaims.length}, ip ${inputs.ipClaims.length}, encounters ${inputs.encounters.length}, sites ${inputs.pbdSites.length}, contracts ${inputs.contracts.length}, ccr ${inputs.ccr.length}; facility claims with a patient key ${claimsExtract.filter((c: any) => c.patient_key).length}`);
   const t0 = Date.now();
-  const res = runEngine(inputs, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, gpci: TEST_GPCI as any, glDepartments: loadGl("06_gl_departments.csv") });
+  // HY-11 as-of date 2026-12-31 (Greg: run the sample with the as-of date set, otherwise the file goes stale in 2027).
+  const res = runEngine(inputs, { tier: "full", facilityType: "short_term_acute", setupFacts: ALL_FACTS, reviewDate: REVIEW_DATE, gpci: TEST_GPCI as any, glDepartments: loadGl("06_gl_departments.csv"), thresholds: thresholdsFrom({ priceAsOfDate: "2026-12-31" }) });
   const findings: EngineFinding[] = res.findings;
   if (process.env.TRACE) {
     const it = inputs.items.find((i: any) => i.procedure_number === process.env.TRACE);
@@ -305,6 +307,8 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
   const reg15 = findings.filter((f) => f.register_id === "#15");
   console.log(`#15 findings: ${reg15.length} (${new Set(reg15.map((f) => f.charge_code || f.result.charge_item_id)).size} lines); by check: ${Object.entries(reg15.reduce((m: Record<string, number>, f) => ((m[f.rule_id] = (m[f.rule_id] || 0) + 1), m), {})).map(([k, v]) => `${k} ${v}`).join(", ")}`);
   for (const f of findings.filter((f) => f.register_id === "JW-1")) console.log(`JW-1 ${f.rule_id} ${hcpcsOf(f)}: lines that triggered it ${(f.source_lines as any)?.total} [${((f.source_lines as any)?.refs || []).map((r: any) => `${r.claim_id}/${r.line}${r.detail ? ` (${r.detail})` : ""}`).join("; ")}]`);
+  const hy11 = findings.filter((f) => f.rule_id === "HY-11");
+  console.log(`HY-11 findings: ${hy11.length} [${hy11.map((f) => `${f.charge_code}: ${f.result.title}`).join("; ")}]`);
   console.log("J3010 (fentanyl control) findings:", findings.filter((f) => hcpcsOf(f) === "J3010").map((f) => `${f.rule_id}@${f.charge_code}`).join(", ") || "none");
   for (const c of ["FC700810", "FC700811", "FC700812", "FC700813"]) { const n = findings.filter((f) => f.register_id === "JW-1" && ((f.source_lines as any)?.refs || []).some((r: any) => r.claim_id === c)).length; if (n) console.log(`JW-1 flags control claim ${c}`); }
   const noKey = scored.filter((x) => x.result === "Rule fired (no line key)");
