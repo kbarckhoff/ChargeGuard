@@ -1,5 +1,6 @@
 // Client report + correction list: client filter, priority numbering, departments, dollar types, next steps.
-import { buildClientReport, buildCorrectionListXlsx, type ReportFinding } from "@/lib/client-report";
+import { buildClientReport, buildCorrectionListXlsx, generalAction, type ReportFinding } from "@/lib/client-report";
+import { anchorIndex } from "@/lib/claim-anchor";
 import { buildClientReportDocx } from "@/lib/client-report-docx";
 import { thresholdsFrom } from "@/lib/rule-thresholds";
 
@@ -43,6 +44,14 @@ const items = [
   ok(diag.nextSteps.find((s) => s.proposed)!.key === "diagnostic", "claims history missing: full diagnostic proposed");
   ok(/50% of the chargemaster review fee/.test(rep.feeCredit) && /12 months/.test(rep.feeCredit), "fee credit text uses the settings (50%, 12 months)");
   ok(/25%.*6 months/.test(buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ feeCreditShare: 0.25, feeCreditMonths: 6 }) }).feeCredit), "fee credit share and window are adjustable");
+  ok(generalAction("Work the root cause behind CARC 4 for 73560 and prevent recurrence; rework the affected claims.") === "Work the root cause behind each denial reason and code and prevent recurrence; rework the affected claims.", "group action drops one claim's denial reason and code");
+  ok(generalAction("Reprice the drug above its acquisition cost.") === "Reprice the drug above its acquisition cost.", "generic actions are left alone");
+  // Ties between CDM lines for one code go to the lowest charge code, whatever order the lines were read in.
+  const A = { id: "a", procedure_number: "8000002143", hcpcs_cpt_code: "99284", revenue_code: "0981", gross_charge: 221, department: "Ambulatory" };
+  const B = { id: "b", procedure_number: "7020000009", hcpcs_cpt_code: "99284", revenue_code: "0450", gross_charge: 840, department: "Emergency Room" };
+  ok(anchorIndex([A, B]).get("99284")!.id === "b" && anchorIndex([B, A]).get("99284")!.id === "b", "line choice does not depend on read order (no claims)");
+  const cl = [{ hcpcs: "99284", rev_code: "0300", billed_amount: 1, units: 1 }];
+  ok(anchorIndex([A, B], cl).get("99284")!.id === "b" && anchorIndex([B, A], [...cl]).get("99284")!.id === "b", "line choice does not depend on read order (claims match neither)");
   const docx = await buildClientReportDocx(rep);
   const xlsx = await buildCorrectionListXlsx(rep);
   ok(docx.length > 5000 && xlsx.length > 5000, "Word report and Excel correction list build");

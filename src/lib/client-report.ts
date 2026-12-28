@@ -141,9 +141,20 @@ const groupAction = (xs: string[]): string => {
   for (const x of xs) if (x) m.set(x, (m.get(x) || 0) + 1);
   if (!m.size) return "";
   const top = [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].length - b[0].length)[0];
-  if (top[1] > 1 || m.size === 1) return top[0];
-  return [...m.keys()].sort((a, b) => a.length - b.length)[0];
+  if (m.size === 1) return top[0];
+  // Lines carry their own codes ("CARC 4 for 73560"); the group action reads for the whole group.
+  const pick = top[1] > 1 ? top[0] : [...m.keys()].sort((a, b) => a.length - b.length)[0];
+  return generalAction(pick);
 };
+
+/** A line's action with its claim-specific codes taken out, for the group row. */
+export function generalAction(t: string): string {
+  return t
+    .replace(/\bCARC\s+[A-Z0-9]+(?:\s*(?:,|and|\/)\s*[A-Z0-9]+)*\s+(?:for|on)\s+(?:[A-Z]\d{4}|\d{4}[A-Z]|\d{5})\b/g, "each denial reason and code")
+    .replace(/\bCARC\s+[A-Z0-9]+(?:\s*(?:,|and|\/)\s*[A-Z0-9]+)*/g, "the denial reason")
+    .replace(/\b(?:for|on)\s+(?:code\s+)?(?:[A-Z]\d{4}|\d{4}[A-Z]|\d{5})\b/g, "for each code")
+    .replace(/\s{2,}/g, " ").trim();
+}
 
 export function buildClientReport(input: {
   findings: ReportFinding[];

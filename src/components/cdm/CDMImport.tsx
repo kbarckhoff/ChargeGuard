@@ -182,10 +182,12 @@ export function CDMImport({ auditId, label = "Upload CDM" }: { auditId: string; 
                 </div>
               </div>
             </div>
+            {/* The import runs with this dialog open, so its progress shows here, not only under the tile behind it. */}
+            {busy && msg && <div className="px-6 pt-3 border-t border-[#edf0f4]"><IngestProgress msg={msg} /></div>}
             <div className="flex items-center justify-between px-6 py-4 border-t border-[#edf0f4] sticky bottom-0 bg-white rounded-b-2xl">
-              <button onClick={() => setRows(null)} className="px-4 py-2 rounded-lg text-sm font-medium bg-white border border-[#e2e6ec] text-[#374151] hover:bg-[#f6f7f9]">Cancel</button>
+              <button onClick={() => setRows(null)} disabled={busy} className="px-4 py-2 rounded-lg text-sm font-medium bg-white border border-[#e2e6ec] text-[#374151] hover:bg-[#f6f7f9] disabled:opacity-50">Cancel</button>
               <button onClick={runImport} disabled={busy} className="px-5 py-2 rounded-lg text-sm font-semibold bg-[#1e293b] text-white hover:bg-[#0f172a] disabled:opacity-50 flex items-center gap-2">
-                {busy && <Loader2 size={14} className="animate-spin" />} Import {rows.length.toLocaleString()} rows
+                {busy && <Loader2 size={14} className="animate-spin" />} {busy ? "Importing..." : `Import ${rows.length.toLocaleString()} rows`}
               </button>
             </div>
           </div>

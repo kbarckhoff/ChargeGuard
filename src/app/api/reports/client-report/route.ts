@@ -48,7 +48,10 @@ export async function GET(request: Request) {
   if (res.error && isMissingColumnError(res.error)) res = await keyset(page(BASE_COLS));
   if (res.error) return fail(res.error.message || "Findings couldn't be read.", 500);
   const findings = part2SafeAll(res.rows) as ReportFinding[];
-  if (!findings.some((f) => f.client_status !== "internal_only" && f.client_status !== "excluded")) return fail("No client-facing findings yet. Run the analysis first.", 404);
+  if (!findings.length) return fail("No findings yet. Run the analysis first.", 404);
+  if (!findings.some((f) => f.client_status !== "internal_only" && f.client_status !== "excluded")) {
+    return fail(`All ${findings.length.toLocaleString("en-US")} findings are internal-only, so there is nothing for the client report. Findings from rules that are not validated in the Rule library stay internal: validate the rules, then run the analysis again.`, 409);
+  }
 
   const it = await keyset((last) => { let q = admin.from("charge_items").select("id, procedure_number, hcpcs_cpt_code, department").eq("audit_id", auditId); if (last) q = q.gt("id", last); return q.order("id").limit(1000); });
   if (it.error) return fail(it.error.message || "CDM lines couldn't be read.", 500);

@@ -34,6 +34,7 @@
 // Server only. Migration: supabase-scan-infra-migration.sql (needs
 // supabase-greg-model-migration.sql first).
 
+import { inChargeCodeOrder } from "@/lib/claim-anchor";
 import { aggregateUsage, payerMixLookup } from "./payer-mix";
 import { realizationOverridesFrom } from "./greg-model";
 import { randomUUID } from "crypto";
@@ -443,7 +444,8 @@ async function stagedInputs(ctx: StepCtx, tables: InputTable[]): Promise<EngineI
   const get = async (t: InputTable) => (tables.includes(t) ? readChunks(ctx.db, ctx.job.id, `in:${t}`) : []);
   const byCode = (rows: any[]) => { const m = new Map<string, any>(); for (const r of rows) if (r.charge_code) m.set(String(r.charge_code), r); return m; };
   return {
-    items: await get("charge_items"),
+    // Charge-code order, not database id order: rules that pick one of several lines for a code break ties the same way every run.
+    items: inChargeCodeOrder(await get("charge_items")),
     // One row per charge code with its gross by payer class (R&U one row per code, or one row per code per payer).
     usageByCode: aggregateUsage(await get("charge_usage")),
     formularyByCode: byCode(await get("charge_formulary")),

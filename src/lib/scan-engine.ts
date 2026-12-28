@@ -30,6 +30,7 @@
 // carrier produced in the rule stage (where the reference is loaded), unless the
 // caller passes them in EngineOptions.
 
+import { inChargeCodeOrder } from "@/lib/claim-anchor";
 import { runHygieneRules } from "./hygiene-rules";
 import { runNewTechRules, runRemoteMonitoringRules } from "./capture-rules";
 import { runInpatientRules, runFacilityClaimRules, runEncounterRules, runPbdRules, runCcrRules, runProRules, runDrugTestPricing, runLevelLineRules, runPanelClaimRules } from "./greg-input-rules";
@@ -530,6 +531,7 @@ export function ccItemsFor(inputs: { items: any[]; claimsExtract?: any[] }): any
 
 /** Single pass: every rule family, then scoping, client fields and carry-forward. */
 export function runEngine(inputs: EngineInputs, opts: EngineOptions): EngineOutput {
+  inputs = { ...inputs, items: inChargeCodeOrder(inputs.items || []) };   // same line order offline and live (see claim-anchor)
   const ccItems = ccItemsFor(inputs);
   const ruleResultsAll = runAllRules(inputs, ccItems, { auditState: opts.auditState, lowVolumeThreshold: opts.lowVolumeThreshold, glDepartments: opts.glDepartments, thresholds: opts.thresholds || thresholdsFrom(null), extractDate: opts.reviewDate });
   return finishEngine({ items: inputs.items || [], ccItems }, ruleResultsAll,

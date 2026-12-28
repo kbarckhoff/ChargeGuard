@@ -123,11 +123,15 @@ export function ReportsView(p: {
   const [busy, setBusy] = useState<string | null>(null);
   const [picked, setPicked] = useState<Record<string, string>>({});
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(null), 6000); };
+  // A failed download stays on its card until the next try (a toast alone is easy to miss while a large file builds).
+  const [errs, setErrs] = useState<Record<string, string>>({});
   const get = async (name: string, url: string) => {
     setBusy(name);
+    setErrs((e) => { const n = { ...e }; delete n[name]; return n; });
     const err = await download(url);
     setBusy(null);
-    say(err || `${name} downloaded`);
+    if (err) setErrs((e) => ({ ...e, [name]: err }));
+    say(err ? `${name} not built: ${err}` : `${name} downloaded`);
   };
 
   const reports: { key: string; name: string; who: string; what: string[]; url: string; internal: boolean; last: string | null; badge: string }[] = [
@@ -195,6 +199,12 @@ export function ReportsView(p: {
                 <ul className="px-5 py-4 flex flex-col gap-2 text-[13px] text-[#334155] flex-1">
                   {r.what.map((w) => <li key={w} className="flex gap-2"><span className="mt-[7px] w-1.5 h-1.5 rounded-full bg-[#197FF9] shrink-0" />{w}</li>)}
                 </ul>
+                {errs[r.name] && (
+                  <div role="alert" className="mx-5 mb-3 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-3 py-2 text-[12.5px] text-[#991B1B] flex gap-2">
+                    <span className="flex-1">Not built: {errs[r.name]}</span>
+                    <button className="text-[#991B1B]/70 hover:text-[#991B1B]" aria-label="Dismiss" onClick={() => setErrs((e) => { const n = { ...e }; delete n[r.name]; return n; })}>×</button>
+                  </div>
+                )}
                 <div className="px-5 py-3 border-t border-[#F1F5F9] flex items-center gap-3">
                   <span className="text-[12px] text-[#64748b] flex-1">{r.last ? `Data from the run on ${fmt(r.last)}` : "Built from the current findings"}</span>
                   <button className={BTN_P} disabled={busy === r.name || !p.hasFindings || blocked} title={blocked ? "Blocked until you confirm the rule validation notice above" : undefined}

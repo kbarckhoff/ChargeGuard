@@ -634,8 +634,11 @@ export function runRules(items: any[]): RuleResult[] {
             const varKey = `3.2|${code}|${rev}`;
             if (!flaggedDupes.has(varKey)) {
               flaggedDupes.add(varKey);
+              // Reported on the lowest-priced line (the one most likely priced wrong), not whichever line came first.
+              const low = group.filter((g) => !isBilateralMod(g) && (parseFloat(g.gross_charge) || 0) === minP)
+                .sort((a, b) => String(a.procedure_number ?? "").localeCompare(String(b.procedure_number ?? ""), "en", { numeric: true }))[0] || item;
               results.push({
-                rule_id: "3.2", charge_item_id: item.id,
+                rule_id: "3.2", charge_item_id: low.id,
                 title: `Price variance for ${code} - $${minP.toFixed(2)} to $${maxP.toFixed(2)}`,
                 description: `Code ${code} with revenue code ${rev} has ${group.length} entries with prices ranging from $${minP.toFixed(2)} to $${maxP.toFixed(2)} (${((maxP / minP - 1) * 100).toFixed(0)}% variance).`,
                 severity: "low", category: "Pricing Consistency",
