@@ -1,0 +1,51 @@
+// Client report + correction list: client filter, priority numbering, departments, dollar types, next steps.
+import { buildClientReport, buildCorrectionListXlsx, type ReportFinding } from "@/lib/client-report";
+import { buildClientReportDocx } from "@/lib/client-report-docx";
+import { thresholdsFrom } from "@/lib/rule-thresholds";
+
+let pass = 0, fail = 0;
+const ok = (c: boolean, m: string) => { if (c) pass++; else fail++; console.log(`${c ? "PASS" : "FAIL"}  ${m}`); };
+
+const F = (o: Partial<ReportFinding>): ReportFinding => ({ rule_id: "HY-2", category: "Coding", register_id: null, title: "T", description: "D", recommendation: "Fix it.", charge_item_id: "i1", charge_code: "100", severity: "medium", level: "compliance", client_status: "included", dollar_basis: "count only", gross_scope: null, financial_impact: null, ...o });
+const items = [
+  { id: "i1", procedure_number: "100", hcpcs_cpt_code: "J1670", department: "Pharmacy" },
+  { id: "i2", procedure_number: "200", hcpcs_cpt_code: "71045", department: "Radiology" },
+  { id: "i3", procedure_number: "300", hcpcs_cpt_code: "80053", department: "Lab" },
+  { id: "i4", procedure_number: "400", hcpcs_cpt_code: "80048", department: "Lab" },
+];
+
+(async () => {
+  const fs: ReportFinding[] = [
+    F({ rule_id: "HY-12", register_id: "HY-12", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 5000, title: "Drug priced below the Medicare ASP payment limit - 100" }),
+    F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, charge_code: null, dollar_basis: "proven", gross_scope: 800 }),
+    F({ rule_id: "HY-2", register_id: "HY-2", charge_item_id: "i2", level: "gate", severity: "high" }),
+    F({ rule_id: "HY-9", register_id: "HY-9", charge_item_id: "i3", severity: "low" }),
+    F({ rule_id: "HY-9", register_id: "HY-9", charge_item_id: "i4", severity: "low" }),
+    F({ rule_id: "HY-9", register_id: "HY-9", charge_item_id: "i2", client_status: "internal_only" }),
+    F({ rule_id: "HY-2", register_id: "HY-2", charge_item_id: "i3", client_status: "excluded", level: "gate" }),
+  ];
+  const rep = buildClientReport({ findings: fs, items, clientName: "Test Hospital", date: "2026-12-28" });
+  ok(rep.clientFindings === 5 && rep.internalFindings === 1 && rep.excludedFindings === 1, "internal and excluded findings stay out of the client report");
+  ok(rep.groups[0].key === "HY-12" && rep.groups[0].priority === 1 && rep.groups[1].key === "DN-1", "dollar groups rank first, by dollars");
+  ok(rep.groups[2].key === "HY-2" && rep.groups[3].key === "HY-9", "no-dollar groups rank by billing risk (gate before compliance)");
+  ok(rep.rows.every((r, i, a) => i === 0 || a[i - 1].priority <= r.priority), "correction rows are ordered by priority");
+  const dn = rep.rows.find((r) => r.group.startsWith("Denial rate"))!;
+  ok(dn.department === "Claims (no chargemaster line)" && dn.dollarType === "Proven" && dn.amount === 800, "claims finding: own department bucket, proven dollars");
+  ok(rep.rows.find((r) => r.priority === 1)!.department === "Pharmacy" && rep.rows.find((r) => r.priority === 1)!.procedureCode === "J1670", "department and procedure code come from the CDM line");
+  ok(rep.rows.filter((r) => r.group === rep.groups[3].name).every((r) => r.dollarType === "Count only" && r.amount == null), "count-only findings carry no amount");
+  const lab = rep.departments.find((d) => d.department === "Lab")!;
+  ok(lab.codes === 2 && lab.cdmLines === 2 && lab.share === 1, "department share = flagged codes / CDM lines");
+  ok(rep.proven === 800 && rep.estimated === 5000, "proven and estimated dollars are kept apart");
+  ok(rep.nextSteps.find((s) => s.proposed)!.key === "annual", "few findings and little dollars: annual review proposed");
+  const big = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }) });
+  ok(big.nextSteps.find((s) => s.proposed)!.key === "remediation", "pricing holds most of the dollars: remediation proposed (consultant thresholds)");
+  const diag = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1, nextStepPricingShare: 0.99 }), claimsMissing: true });
+  ok(diag.nextSteps.find((s) => s.proposed)!.key === "diagnostic", "claims history missing: full diagnostic proposed");
+  ok(/50% of the chargemaster review fee/.test(rep.feeCredit) && /12 months/.test(rep.feeCredit), "fee credit text uses the settings (50%, 12 months)");
+  ok(/25%.*6 months/.test(buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ feeCreditShare: 0.25, feeCreditMonths: 6 }) }).feeCredit), "fee credit share and window are adjustable");
+  const docx = await buildClientReportDocx(rep);
+  const xlsx = await buildCorrectionListXlsx(rep);
+  ok(docx.length > 5000 && xlsx.length > 5000, "Word report and Excel correction list build");
+  console.log(`PASS ${pass}   FAIL ${fail}`);
+  if (fail) process.exit(1);
+})();

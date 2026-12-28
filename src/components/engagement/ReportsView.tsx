@@ -105,7 +105,7 @@ export function SentVersions(p: { auditId: string; kinds?: string[]; title?: str
 // text tag if the image isn't there.
 function AppIcon({ app }: { app: string }) {
   const [bad, setBad] = useState(false);
-  const src = app === "Excel" ? "/icons/excel.webp" : "/icons/powerpoint.webp";
+  const src = app === "Excel" ? "/icons/excel.webp" : app === "Word" ? "/icons/word.webp" : "/icons/powerpoint.webp";
   if (bad) return <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#DCEBFE] text-[#0F4C9C]">{app}</span>;
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={src} alt={app} title={app} className="h-7 w-auto shrink-0" onError={() => setBad(true)} />;
@@ -150,11 +150,31 @@ export function ReportsView(p: {
         "Open items, assumptions and method in plain language, with no rule numbers or internal fields",
       ],
     },
+    {
+      key: "client", name: "Chargemaster Review Report", who: "Client report", badge: "Word", internal: false, last: null,
+      url: `/api/reports/client-report?${q}&format=docx`,
+      what: [
+        "Executive summary by category with proven and estimated dollars kept apart, and counts where there is no dollar amount",
+        "Top priority corrections: finding groups ranked by dollars, then by billing risk, each with a recommended action",
+        "Findings by department (share of each department's lines flagged) and the largest finding groups in each category",
+        "Proposed next step picked from the findings with the thresholds in Client settings, and the review fee credit",
+      ],
+    },
+    {
+      key: "corrections", name: "Correction List", who: "Client chargemaster team", badge: "Excel", internal: false, last: null,
+      url: `/api/reports/client-report?${q}&format=xlsx`,
+      what: [
+        "One row per client-facing finding, numbered by the same priority as the report",
+        "Department from the CDM line; findings from claims with no CDM line are listed on their own",
+        "Dollar type on every row (proven, estimated or count only), the amount and the recommended action",
+        "Owner, Status and Notes columns left blank for the client team",
+      ],
+    },
   ];
 
   return (
     <div className="flex-1 overflow-y-auto bg-[#f4f6f9]">
-      <PageHead title="Reports" sub="The two reports this engagement produces: the detailed CDM Analysis Report and the Executive Summary for leadership. Department workbooks are on the Workbooks tab." />
+      <PageHead title="Reports" sub="The reports this engagement produces: the CDM Analysis Report for the analyst, the Executive Summary for leadership, and the Chargemaster Review Report with its Correction List for the client. Department workbooks are on the Workbooks tab." />
       <div className="px-6 pb-8 flex flex-col gap-4">
         <ValidationExportGate auditId={p.auditId} validationOff={p.validationOff} ack={p.validationAck} />
         {p.migrationMissing && <MigrationNote />}

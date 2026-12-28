@@ -73,6 +73,16 @@ export interface RuleThresholds {
   /** CC-10: minimum procedures in a department before the follow-on rate is tested; below the normal volume it is low volume (review). */
   cc10MinProcedures: number;
   cc10NormalProcedures: number;
+  /** Client report next step: remediation when at least this share of the dollars sits in pricing and charge capture. */
+  nextStepPricingShare: number;
+  /** Client report next step: full diagnostic when denial findings sit in at least this many departments. */
+  nextStepDenialDepts: number;
+  /** Client report next step: annual review when there are fewer findings than this and fewer dollars than below. */
+  nextStepSmallFindings: number;
+  nextStepSmallDollars: number;
+  /** Client report: review fee credit toward a follow-on engagement (share of the fee) and its window in months. */
+  feeCreditShare: number;
+  feeCreditMonths: number;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -114,6 +124,12 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   miscPriorityCharges: 5000,
   cc10MinProcedures: 5,
   cc10NormalProcedures: 10,
+  nextStepPricingShare: 0.5,
+  nextStepDenialDepts: 3,
+  nextStepSmallFindings: 500,
+  nextStepSmallDollars: 100000,
+  feeCreditShare: 0.5,
+  feeCreditMonths: 12,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -148,6 +164,12 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "miscPriorityCharges", rule: "HY-4, HY-5", label: "OR misc lines: high priority at or above this annual billed charge ($)", unit: "number" },
   { key: "cc10MinProcedures", rule: "CC-10", label: "Minimum procedures in a department before testing", unit: "number" },
   { key: "cc10NormalProcedures", rule: "CC-10", label: "Procedures for a normal finding (fewer is low volume, review)", unit: "number" },
+  { key: "nextStepPricingShare", rule: "Next step", label: "Client report: propose remediation when this share of the dollars is in pricing and charge capture", unit: "share" },
+  { key: "nextStepDenialDepts", rule: "Next step", label: "Client report: propose a full diagnostic when denials sit in this many departments", unit: "number" },
+  { key: "nextStepSmallFindings", rule: "Next step", label: "Client report: propose an annual review below this many findings", unit: "number" },
+  { key: "nextStepSmallDollars", rule: "Next step", label: "Client report: ... and below this many dollars ($)", unit: "number" },
+  { key: "feeCreditShare", rule: "Fee credit", label: "Client report: review fee credited toward a follow-on engagement", unit: "share" },
+  { key: "feeCreditMonths", rule: "Fee credit", label: "Client report: fee credit window", unit: "months" },
 ];
 
 /** Payer classes JW-1 can check (Client settings checkboxes). */
