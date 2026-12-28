@@ -14,7 +14,12 @@ export async function POST(request: Request) {
     if (!r.ok) return r.res;
     const { admin, ctx } = r;
     const started = await startScanJob(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, userId: ctx.userId, audit: ctx.audit, settings: ctx.settings });
-    if (!started.ok) return NextResponse.json({ error: started.error, job: publicJob(started.job) }, { status: started.status });
+    if (!started.ok) {
+      // Already running: make sure the server is carrying it (a stalled run picks up again on Run).
+      const runningId = started.status === 409 ? String((started.job as any)?.id || "") : "";
+      if (runningId) { const origin = originOf(request); after(() => kickAdvance(origin, runningId)); }
+      return NextResponse.json({ error: started.error, job: publicJob(started.job) }, { status: started.status });
+    }
     // The server carries the run from here, so it finishes even if the page is closed (scan-advance.ts).
     const origin = originOf(request); const jobId = String((started.job as any)?.id || "");
     if (jobId) after(() => kickAdvance(origin, jobId));
