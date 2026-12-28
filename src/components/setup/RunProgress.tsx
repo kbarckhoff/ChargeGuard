@@ -86,7 +86,7 @@ export function RunProgress({ job, notify, onNotify }: { job: RunJobView | null;
       </ol>
       <div className="text-[12px] text-[#64748b] flex flex-wrap items-center gap-x-3 gap-y-1">
         <span>{quiet > 20_000 ? `Still working on this step (${fmtDur(quiet)}). Large files take a few minutes here; nothing is stuck.` : "Working."}</span>
-        <span>You can leave this page; the run keeps its place and the previous findings stay until the new ones are saved.</span>
+        <span>You can leave this page or close it: the run keeps going on the server, and the previous findings stay until the new ones are saved.</span>
         {typeof window !== "undefined" && "Notification" in window && (
           notify ? <span className="text-[#16a34a]">We&apos;ll notify you when it&apos;s done.</span>
             : <button className="text-[#197ff9] hover:underline" onClick={onNotify}>Notify me when it&apos;s done</button>

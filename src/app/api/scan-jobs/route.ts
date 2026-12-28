@@ -1,4 +1,5 @@
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
+import { kickAdvance, originOf } from "@/lib/scan-advance";
 import { engagementRequest, fail } from "@/lib/route-helpers";
 import { startScanJob, activeJobFor, latestJobFor, publicJob, runResultOf, schemaProblem } from "@/lib/scan-jobs";
 
@@ -14,6 +15,9 @@ export async function POST(request: Request) {
     const { admin, ctx } = r;
     const started = await startScanJob(admin, { auditId: ctx.audit.id, orgId: ctx.orgId, userId: ctx.userId, audit: ctx.audit, settings: ctx.settings });
     if (!started.ok) return NextResponse.json({ error: started.error, job: publicJob(started.job) }, { status: started.status });
+    // The server carries the run from here, so it finishes even if the page is closed (scan-advance.ts).
+    const origin = originOf(request); const jobId = String((started.job as any)?.id || "");
+    if (jobId) after(() => kickAdvance(origin, jobId));
     return NextResponse.json({ job: publicJob(started.job) });
   } catch (e: any) {
     return fail(`The run could not start (${e?.message || e})`, 500);

@@ -53,6 +53,11 @@ export async function updateSession(request: NextRequest) {
   if (path.startsWith("/api/cron/")) {
     return supabaseResponse;
   }
+  // The server's own call that carries a run on when no page is open has no user session; the route
+  // checks its internal token (scan-advance.ts) and answers 403 without it.
+  if (/^\/api\/scan-jobs\/[^/]+\/advance$/.test(path)) {
+    return supabaseResponse;
+  }
 
   // Not signed in: only the landing + login pages are public.
   if (!user) {
