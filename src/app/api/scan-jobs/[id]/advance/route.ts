@@ -7,36 +7,44 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const ACTIVE = new Set(["queued", "running"]);
-const MAX_WAITS = 200;       // consecutive "someone else holds the step" retries before giving up (~1 hour)
-const MAX_ERRORS = 5;        // consecutive failed steps before giving up (the job keeps its place)
+const WORK_MS = 255_000;     // keep stepping inside this invocation until about here, then hand off
+const MIN_STEP_MS = 30_000;  // do not start a step with less time than this left
+const MAX_HOPS = 30;         // hand-offs per run (each covers several steps); a guard against a stuck chain
+const MAX_ERRORS = 5;
 
-// POST /api/scan-jobs/<jobId>/advance   internal: one step of a run, then the next, without the browser.
-// Called by the server only (x-converge-advance). Answers at once; the step runs after the response.
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// POST /api/scan-jobs/<jobId>/advance   internal: carries a run on without the browser.
+// Called by the server only (x-converge-advance). Answers at once, then runs as many steps as fit in this
+// invocation and hands off to a fresh one only when time runs out. (A chain of one self-call per step is
+// stopped by the platform's loop protection after a few hops; a run is only one or two hand-offs this way.)
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   if (request.headers.get("x-converge-advance") !== advanceToken()) return NextResponse.json({ error: "Not allowed" }, { status: 403 });
   const { id } = await params;
-  const sp = new URL(request.url).searchParams;
-  const waits = Number(sp.get("attempt")) || 0;     // consecutive waits for a step another request holds
-  const errors = Number(sp.get("errors")) || 0;     // consecutive failed steps
+  const hop = Number(new URL(request.url).searchParams.get("attempt")) || 0;
   const origin = originOf(request);
   after(async () => {
+    const t0 = Date.now();
     const db = createAdminClient();
-    const job = await getJob(db, id).catch(() => null);
-    if (!job || !ACTIVE.has(String(job.status))) return;          // done, failed or gone: the chain ends
-    const budget = Math.max(5_000, Math.min(defaultScanConfig().budgetMs, (maxDuration - 25) * 1000));
-    try {
-      const out = await stepScanJob(db, id, { budgetMs: budget });
-      if (out.done || out.failed) return;
-      if (out.busy) {
-        // The open page (or another request) holds this step: wait and look again.
-        if (waits < MAX_WAITS) await kickAdvance(origin, id, { delayMs: 15_000, attempt: waits + 1 });
-        return;
+    let errors = 0;
+    while (Date.now() - t0 < WORK_MS - MIN_STEP_MS) {
+      const job = await getJob(db, id).catch(() => null);
+      if (!job || !ACTIVE.has(String(job.status))) return;          // done, failed or gone: nothing more to do
+      const left = WORK_MS - (Date.now() - t0);
+      const budget = Math.max(5_000, Math.min(defaultScanConfig().budgetMs, left - 20_000));
+      try {
+        const out = await stepScanJob(db, id, { budgetMs: budget });
+        errors = 0;
+        if (out.done || out.failed) return;
+        if (out.busy) await sleep(10_000);   // the open page (or another request) holds this step
+      } catch (e: any) {
+        console.warn("[scan-advance] step failed:", e?.message || e);
+        if (++errors >= MAX_ERRORS) return;
+        await sleep(5_000 * errors);
       }
-      await kickAdvance(origin, id, { attempt: 0 });
-    } catch (e: any) {
-      console.warn("[scan-advance] step failed:", e?.message || e);
-      if (errors < MAX_ERRORS) await kickAdvance(origin, id, { delayMs: 5_000 * (errors + 1), errors: errors + 1 });
     }
+    // Out of time in this invocation and the run is not finished: hand off to a fresh one.
+    if (hop < MAX_HOPS) await kickAdvance(origin, id, { attempt: hop + 1 });
   });
   return NextResponse.json({ ok: true }, { status: 202 });
 }

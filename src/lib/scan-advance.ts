@@ -2,7 +2,7 @@
 // A run is a chain of steps (scan-jobs.ts). The Run page used to drive the chain from the browser, so a run
 // paused when the page closed. Now the server drives it: starting a run kicks /api/scan-jobs/<id>/advance,
 // and each advance call answers at once, does one step after its response (next/server after()), then kicks
-// the next one.
+// the next one only when it runs out of time (see the advance route).
 // The page still calls /step while it is open; the job lease makes sure only one request works at a time,
 // and a request that finds the lease taken just waits and tries again, so the chain never stops while the
 // job is active.
