@@ -7,7 +7,8 @@
 // - Finding group = the register rule (its topic name). Groups are numbered by priority: groups with a
 //   dollar amount first, by dollars (proven + estimated); then groups with no dollar amount, by billing
 //   risk (gate, then compliance level, then high severity) and number of findings.
-// - Department = the department on the finding's CDM line. Findings from claims with no CDM line go to
+// - Department = the Department column on the finding's CDM line (the GL charge-code prefix only when the
+//   client setting is on; "Department not available" when there is neither). Findings from claims with no CDM line go to
 //   their own bucket.
 // - Dollar type on every row: Proven, Estimated or Count only.
 // - Proposed next step: picked from the findings with thresholds the consultant sets (Client settings).
@@ -37,6 +38,7 @@ export interface ReportItem { id: string; procedure_number: string | null; hcpcs
 
 export type DollarType = "Proven" | "Estimated" | "Count only";
 export const CLAIMS_DEPT = "Claims (no chargemaster line)";
+export const NO_DEPT = "Department not available";
 export const CATEGORIES: GregCategory[] = ["Pricing", "Charge capture", "Denials", "Compliance", "Leveling"];
 
 export interface CorrectionRow {
@@ -93,7 +95,7 @@ export interface ClientReport {
   claimsFindings: number;
   nextSteps: NextStepRow[];
   feeCredit: string;
-  thresholds: Pick<RuleThresholds, "nextStepPricingShare" | "nextStepDenialDepts" | "nextStepSmallFindings" | "nextStepSmallDollars">;
+  thresholds: Pick<RuleThresholds, "nextStepPricingShare" | "nextStepDenialDollarShare" | "nextStepDenialFindingShare" | "nextStepSmallFindings" | "nextStepSmallDollars">;
 }
 
 const SEV: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
@@ -163,11 +165,24 @@ export function buildClientReport(input: {
   clientName?: string;
   date?: string;
   claimsMissing?: boolean;           // no claims history loaded: claims rules could not be tested
+  glRows?: { charge_prefix?: string | null; cdm_department?: string | null }[];   // GL file, for the prefix department (when on)
 }): ClientReport {
   const th = input.thresholds || DEFAULT_THRESHOLDS;
   const items = new Map(input.items.map((i) => [String(i.id), i]));
+  // Department: the Department column on the CDM line. Only when the client setting is on, the GL file's
+  // department for the charge-code prefix (charge numbering differs between clients, so never by default).
+  const prefixLen = th.chargePrefixLength || 4;
+  const prefixDept = new Map<string, string>();
+  if (th.departmentFromPrefix) for (const g of input.glRows || []) {
+    const p = String(g.charge_prefix ?? "").trim().slice(0, prefixLen); const d = String(g.cdm_department ?? "").trim();
+    if (p && d && !prefixDept.has(p)) prefixDept.set(p, d);
+  }
+  const deptOf = (i: ReportItem): string => {
+    if (th.departmentFromPrefix) { const d = prefixDept.get(String(i.procedure_number ?? "").trim().slice(0, prefixLen)); if (d) return d; }
+    return (i.department || "").trim() || NO_DEPT;
+  };
   const deptLines = new Map<string, number>();
-  for (const i of input.items) { const d = (i.department || "").trim() || "Unassigned"; deptLines.set(d, (deptLines.get(d) || 0) + 1); }
+  for (const i of input.items) { const d = deptOf(i); deptLines.set(d, (deptLines.get(d) || 0) + 1); }
 
   const client = input.findings.filter(isClientFinding);
   type G = { key: string; name: string; category: GregCategory; fs: { f: ReportFinding; it: ReportItem | undefined; d: ReturnType<typeof dollarTypeOf> }[]; codes: Set<string>; proven: number; estimated: number; risk: number; sev: number };
@@ -224,7 +239,7 @@ export function buildClientReport(input: {
     for (const { f, it, d } of fs) {
       rows.push({
         priority: s.priority,
-        department: it ? ((it.department || "").trim() || "Unassigned") : f.charge_item_id ? "Unassigned" : CLAIMS_DEPT,
+        department: it ? deptOf(it) : f.charge_item_id ? NO_DEPT : CLAIMS_DEPT,
         chargeCode: String(it?.procedure_number || f.charge_code || ""),
         procedureCode: String(it?.hcpcs_cpt_code || ""),
         group: g.name,
@@ -273,7 +288,11 @@ export function buildClientReport(input: {
   const total = proven + estimated;
   const pricingDollars = rows.filter((r) => r.category === "Pricing" || r.category === "Charge capture").reduce((n, r) => n + (r.amount || 0), 0);
   const pricingShare = total > 0 ? pricingDollars / total : 0;
-  const denialDepts = new Set(rows.filter((r) => r.category === "Denials" && r.department !== CLAIMS_DEPT && r.department !== "Unassigned").map((r) => r.department)).size;
+  // Denials' share of the dollars found and of the findings (a department count fits almost every hospital).
+  const denialRows = rows.filter((r) => r.category === "Denials");
+  const denialDollarShare = total > 0 ? denialRows.reduce((n, r) => n + (r.amount || 0), 0) / total : 0;
+  const denialFindingShare = rows.length ? denialRows.length / rows.length : 0;
+  const denialHit = (th.nextStepDenialDollarShare > 0 && denialDollarShare >= th.nextStepDenialDollarShare) || (th.nextStepDenialFindingShare > 0 && denialFindingShare >= th.nextStepDenialFindingShare);
   const small = rows.length < th.nextStepSmallFindings && total < th.nextStepSmallDollars;
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const money = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
@@ -281,9 +300,10 @@ export function buildClientReport(input: {
     { key: "remediation", when: "Most of the estimated dollars sit in pricing and charge capture findings", step: "Chargemaster remediation: carry out the corrections in the priority table, with monthly progress reviews.",
       applies: !small && total > 0 && pricingShare >= th.nextStepPricingShare, proposed: false,
       because: `${pct(pricingShare)} of the dollars are in pricing and charge capture (threshold ${pct(th.nextStepPricingShare)}).` },
-    { key: "diagnostic", when: "Denials are spread across several departments, or findings could not be tested because claims history was missing", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
-      applies: !small && (denialDepts >= th.nextStepDenialDepts || !!input.claimsMissing), proposed: false,
-      because: input.claimsMissing ? "Claims history was not loaded, so the claims checks could not be tested." : `Denial findings sit in ${denialDepts} department${denialDepts === 1 ? "" : "s"} (threshold ${th.nextStepDenialDepts}).` },
+    { key: "diagnostic", when: "Denials hold a large share of the dollars or findings, or findings could not be tested because claims history was missing", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
+      applies: !small && (denialHit || !!input.claimsMissing), proposed: false,
+      because: input.claimsMissing ? "Claims history was not loaded, so the claims checks could not be tested."
+        : `Denials hold ${pct(denialDollarShare)} of the dollars (threshold ${pct(th.nextStepDenialDollarShare)})${th.nextStepDenialFindingShare > 0 ? ` and ${pct(denialFindingShare)} of the findings (threshold ${pct(th.nextStepDenialFindingShare)})` : ""}.` },
     { key: "annual", when: "Few findings and little dollar impact", step: "Annual chargemaster review: repeat the review each year and after major code or fee schedule updates.",
       applies: small, proposed: false,
       because: `${rows.length.toLocaleString("en-US")} findings and ${money(total)} (thresholds: under ${th.nextStepSmallFindings.toLocaleString("en-US")} findings and under ${money(th.nextStepSmallDollars)}).` },
@@ -303,7 +323,7 @@ export function buildClientReport(input: {
     rows, groups: summaries, top, topDollarCount: topDollar.length, categories, departments, departmentCount: departments.length, claimsFindings,
     nextSteps,
     feeCredit: `Review fee credit. ${sharePct}% of the chargemaster review fee already paid is credited toward any follow-on engagement that starts within ${months} months of the date this report is delivered. The credit is used once and does not combine with other discounts.`,
-    thresholds: { nextStepPricingShare: th.nextStepPricingShare, nextStepDenialDepts: th.nextStepDenialDepts, nextStepSmallFindings: th.nextStepSmallFindings, nextStepSmallDollars: th.nextStepSmallDollars },
+    thresholds: { nextStepPricingShare: th.nextStepPricingShare, nextStepDenialDollarShare: th.nextStepDenialDollarShare, nextStepDenialFindingShare: th.nextStepDenialFindingShare, nextStepSmallFindings: th.nextStepSmallFindings, nextStepSmallDollars: th.nextStepSmallDollars },
   };
 }
 

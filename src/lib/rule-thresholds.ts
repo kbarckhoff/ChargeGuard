@@ -75,14 +75,19 @@ export interface RuleThresholds {
   cc10NormalProcedures: number;
   /** Client report next step: remediation when at least this share of the dollars sits in pricing and charge capture. */
   nextStepPricingShare: number;
-  /** Client report next step: full diagnostic when denial findings sit in at least this many departments. */
-  nextStepDenialDepts: number;
+  /** Client report next step: full diagnostic when denials hold at least this share of the dollars found. */
+  nextStepDenialDollarShare: number;
+  /** ... or at least this share of the client findings (0 = not used). */
+  nextStepDenialFindingShare: number;
   /** Client report next step: annual review when there are fewer findings than this and fewer dollars than below. */
   nextStepSmallFindings: number;
   nextStepSmallDollars: number;
   /** Client report: review fee credit toward a follow-on engagement (share of the fee) and its window in months. */
   feeCreditShare: number;
   feeCreditMonths: number;
+  /** Client report department: off (default) = the Department column on the CDM line; on = the GL file's
+   *  department for the charge-code prefix (for clients whose charge numbering carries the department). */
+  departmentFromPrefix: boolean;
 }
 
 export const DEFAULT_THRESHOLDS: RuleThresholds = {
@@ -125,11 +130,13 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   cc10MinProcedures: 5,
   cc10NormalProcedures: 10,
   nextStepPricingShare: 0.5,
-  nextStepDenialDepts: 3,
+  nextStepDenialDollarShare: 0.25,
+  nextStepDenialFindingShare: 0,
   nextStepSmallFindings: 500,
   nextStepSmallDollars: 100000,
   feeCreditShare: 0.5,
   feeCreditMonths: 12,
+  departmentFromPrefix: false,
 };
 
 /** Labels for the Client settings page (key, label, unit hint). */
@@ -165,7 +172,8 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "cc10MinProcedures", rule: "CC-10", label: "Minimum procedures in a department before testing", unit: "number" },
   { key: "cc10NormalProcedures", rule: "CC-10", label: "Procedures for a normal finding (fewer is low volume, review)", unit: "number" },
   { key: "nextStepPricingShare", rule: "Next step", label: "Client report: propose remediation when this share of the dollars is in pricing and charge capture", unit: "share" },
-  { key: "nextStepDenialDepts", rule: "Next step", label: "Client report: propose a full diagnostic when denials sit in this many departments", unit: "number" },
+  { key: "nextStepDenialDollarShare", rule: "Next step", label: "Client report: propose a full diagnostic when denials hold this share of the dollars", unit: "share" },
+  { key: "nextStepDenialFindingShare", rule: "Next step", label: "Client report: ... or this share of the findings (0 = not used)", unit: "share" },
   { key: "nextStepSmallFindings", rule: "Next step", label: "Client report: propose an annual review below this many findings", unit: "number" },
   { key: "nextStepSmallDollars", rule: "Next step", label: "Client report: ... and below this many dollars ($)", unit: "number" },
   { key: "feeCreditShare", rule: "Fee credit", label: "Client report: review fee credited toward a follow-on engagement", unit: "share" },
@@ -191,6 +199,7 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
       continue;
     }
     if ((k === "aspUpperBand" || k === "markupTarget" || k === "labMarkupTarget") && (v === null || v === "")) { (out as any)[k] = null; continue; }
+    if (k === "departmentFromPrefix") { out.departmentFromPrefix = v === true || v === "true" || v === 1; continue; }
     if (k === "priceAsOfDate") { const d = String(v ?? "").trim(); out.priceAsOfDate = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null; continue; }
     if (k === "jw1Payers") {
       if (Array.isArray(v)) { const ok = JW1_PAYER_OPTIONS.map((o) => o.key); out.jw1Payers = v.map(String).filter((x) => ok.includes(x)); }

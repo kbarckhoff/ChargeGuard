@@ -319,7 +319,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     const { buildClientReportDocx } = require("@/lib/client-report-docx");
     const rf = findings.map((f) => ({ rule_id: f.rule_id, category: f.result.category, register_id: f.register_id ?? null, title: f.result.title, description: f.result.description, recommendation: f.result.recommendation,
       charge_item_id: f.charge_item_id || null, charge_code: f.charge_code ?? null, severity: f.result.severity, level: f.level, client_status: f.client_status, dollar_basis: f.dollar_basis ?? null, gross_scope: f.gross_scope ?? null, financial_impact: f.result.financial_impact ?? null }));
-    const rep = buildClientReport({ findings: rf, items: inputs.items, thresholds: thresholdsFrom({ priceAsOfDate: "2026-12-31" }), clientName: "Converge Test Hospital (synthetic sample)", date: "2026-12-28" });
+    const rep = buildClientReport({ findings: rf, items: inputs.items, glRows: loadGl("06_gl_departments.csv"), thresholds: thresholdsFrom({ priceAsOfDate: "2026-12-31" }), clientName: "Converge Test Hospital (synthetic sample)", date: "2026-12-28" });
     const repDir = process.env.REPORT_DIR || outDir;
     fs.mkdirSync(repDir, { recursive: true });
     fs.writeFileSync(path.join(repDir, "Chargemaster_Review_Report.docx"), Buffer.from(await buildClientReportDocx(rep)));

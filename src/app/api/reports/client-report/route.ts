@@ -56,11 +56,13 @@ export async function GET(request: Request) {
   const it = await keyset((last) => { let q = admin.from("charge_items").select("id, procedure_number, hcpcs_cpt_code, department").eq("audit_id", auditId); if (last) q = q.gt("id", last); return q.order("id").limit(1000); });
   if (it.error) return fail(it.error.message || "CDM lines couldn't be read.", 500);
   const { count: claims } = await admin.from("claims_extract").select("id", { count: "exact", head: true }).eq("audit_id", auditId);
+  // GL file (charge-code prefix to department), used only when the client turns the prefix department on.
+  const { data: glRows } = await admin.from("gl_departments").select("charge_prefix, cdm_department").eq("audit_id", auditId).limit(5000);
 
   const meta = metaFor(ctx);
   const rep = buildClientReport({
     findings, items: it.rows as ReportItem[], thresholds: thresholdsFrom(ctx.settings?.rule_thresholds),
-    clientName: meta.clientName, date: todayIso(), claimsMissing: !claims,
+    clientName: meta.clientName, date: todayIso(), claimsMissing: !claims, glRows: (glRows as any[]) || [],
   });
 
   const bytes = format === "xlsx" ? await buildCorrectionListXlsx(rep) : await buildClientReportDocx(rep);

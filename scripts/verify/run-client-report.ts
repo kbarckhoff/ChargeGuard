@@ -52,6 +52,17 @@ const items = [
   ok(anchorIndex([A, B]).get("99284")!.id === "b" && anchorIndex([B, A]).get("99284")!.id === "b", "line choice does not depend on read order (no claims)");
   const cl = [{ hcpcs: "99284", rev_code: "0300", billed_amount: 1, units: 1 }];
   ok(anchorIndex([A, B], cl).get("99284")!.id === "b" && anchorIndex([B, A], [...cl]).get("99284")!.id === "b", "line choice does not depend on read order (claims match neither)");
+  // Department: the Department column by default; the GL prefix only when the client turns it on; none = not available.
+  const gl = [{ charge_prefix: "3000", cdm_department: "Lab (GL)" }];
+  const blank = buildClientReport({ findings: [F({ rule_id: "HY-2", register_id: "HY-2", charge_item_id: "z1" })], items: [{ id: "z1", procedure_number: "300099", hcpcs_cpt_code: "", department: "" }] });
+  ok(blank.rows[0].department === "Department not available", "a line with no department shows Department not available");
+  const off = buildClientReport({ findings: fs, items, glRows: gl });
+  const on = buildClientReport({ findings: fs, items, glRows: gl, thresholds: thresholdsFrom({ departmentFromPrefix: true, chargePrefixLength: 1 }) });
+  ok(off.rows.some((r) => r.department === "Lab") && !off.rows.some((r) => r.department === "Lab (GL)"), "prefix department is off by default (Department column used)");
+  ok(on.rows.some((r) => r.department === "Lab (GL)"), "prefix department used when the client turns it on");
+  // Denial next step: share of dollars (default 25%) or of findings, not a department count.
+  const den = buildClientReport({ findings: [F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 900 }), F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 100 })], items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }) });
+  ok(den.nextSteps.find((s) => s.key === "diagnostic")!.applies && /90% of the dollars/.test(den.nextSteps.find((s) => s.key === "diagnostic")!.because), "denials over 25% of the dollars: full diagnostic applies");
   const docx = await buildClientReportDocx(rep);
   const xlsx = await buildCorrectionListXlsx(rep);
   ok(docx.length > 5000 && xlsx.length > 5000, "Word report and Excel correction list build");

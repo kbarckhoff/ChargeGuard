@@ -37,6 +37,7 @@ export function ClientSettingsView(p: {
   const [mkTarget, setMkTarget] = useState<string>(th0.markupTarget == null ? "" : String(th0.markupTarget));
   const [labTarget, setLabTarget] = useState<string>(th0.labMarkupTarget == null ? "" : String(th0.labMarkupTarget));
   const [priceAsOf, setPriceAsOf] = useState<string>(th0.priceAsOfDate || "");
+  const [deptPrefix, setDeptPrefix] = useState<boolean>(!!th0.departmentFromPrefix);
   const [jwPayers, setJwPayers] = useState<string[]>(() => [...(th0.jw1Payers || ["medicare"])]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export function ClientSettingsView(p: {
     for (const [y, v] of Object.entries(kx)) { const n = Number(v); if (!(n > 0)) { setErr(`KX threshold for ${y}: enter an amount.`); return; } t.kxThresholdByYear[y] = n; }
     if (!jwPayers.length) { setErr("JW-1: check at least one payer."); return; }
     t.jw1Payers = jwPayers;
+    t.departmentFromPrefix = deptPrefix;
     if (aspBand.trim()) { const n = Number(aspBand); if (!(n > 0)) { setErr("Drug price upper band: enter a multiple, or leave it blank for none."); return; } t.aspUpperBand = n; } else t.aspUpperBand = null;
     if (mkTarget.trim()) { const n = Number(mkTarget); if (!(n > 1)) { setErr("Markup target: enter a multiple above 1, or leave it blank for off."); return; } t.markupTarget = n; } else t.markupTarget = null;
     if (priceAsOf.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(priceAsOf.trim())) { setErr("HY-11 as-of date: pick a date, or leave it blank for the run date."); return; }
@@ -175,6 +177,11 @@ export function ClientSettingsView(p: {
                 <td className={`${TD} text-[12px] text-[#64748b]`}>Markup target</td>
                 <td className={TD}>Client laboratory markup target over CLFS (not part of #15)<div className="text-[11px] text-[#64748b] mt-0.5">Blank = off (the default). For example 3.0</div></td>
                 <td className={TD}><div className="flex items-center gap-1"><input disabled={ro} className={CELL} placeholder="off" value={labTarget} onChange={(e) => setLabTarget(e.target.value)} /><span className="text-[#64748b] text-[12px] w-[44px]">x</span></div></td>
+              </tr>
+              <tr>
+                <td className={`${TD} text-[12px] text-[#64748b]`}>Department</td>
+                <td className={TD}>Client report department from the charge-code prefix (GL file) instead of the Department column<div className="text-[11px] text-[#64748b] mt-0.5">Default: off, the Department column on the CDM line. Turn on only when this client's charge numbering carries the department. A line with neither shows "Department not available".</div></td>
+                <td className={TD}><label className="flex items-center gap-1.5 text-[12.5px]"><input type="checkbox" disabled={ro} checked={deptPrefix} onChange={(e) => setDeptPrefix(e.target.checked)} />Use the prefix</label></td>
               </tr>
               <tr>
                 <td className={`${TD} text-[12px] text-[#64748b]`}>JW-1</td>
