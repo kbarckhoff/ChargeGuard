@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const BASE_COLS = "id, rule_id, category, title, description, recommendation, charge_item_id, charge_code, severity, level, client_status, gross_scope, financial_impact";
-const OPT_COLS = ", register_id, dollar_basis";
+const OPT_COLS = ", register_id, dollar_basis, source_lines";
 
 /** Read every row in keyset pages (id after the last one read), so large engagements stay under the statement timeout. */
 async function keyset(q: (last: string | null) => any): Promise<{ rows: any[]; error?: any }> {
@@ -59,10 +59,19 @@ export async function GET(request: Request) {
   // GL file (charge-code prefix to department), used only when the client turns the prefix department on.
   const { data: glRows } = await admin.from("gl_departments").select("charge_prefix, cdm_department").eq("audit_id", auditId).limit(5000);
 
+  // Billed amount for the claim lines the dollar findings rest on (to count each line's dollars once).
+  const claimIds = [...new Set(findings.filter((f) => Number(f.gross_scope ?? f.financial_impact) > 0)
+    .flatMap((f) => (f.source_lines?.refs || []).filter((x) => (x.src === "claims" || x.src === "claim_lines") && x.claim_id).map((x) => String(x.claim_id))))];
+  const claimBilled = new Map<string, number>();
+  for (let i = 0; i < claimIds.length; i += 300) {
+    const { data } = await admin.from("claims_extract").select("claim_id, line_control, billed_amount").eq("audit_id", auditId).in("claim_id", claimIds.slice(i, i + 300));
+    for (const c of (data as any[]) || []) claimBilled.set(`${String(c.claim_id).trim()}|${String(c.line_control ?? "").trim()}`, Number(c.billed_amount) || 0);
+  }
+  const blocked = Array.isArray(ctx.audit?.metadata?.blocked_rules) ? (ctx.audit.metadata.blocked_rules as any[]).map((b) => ({ rule: String(b.rule || ""), what: String(b.what || "") })) : [];
   const meta = metaFor(ctx);
   const rep = buildClientReport({
     findings, items: it.rows as ReportItem[], thresholds: thresholdsFrom(ctx.settings?.rule_thresholds),
-    clientName: meta.clientName, date: todayIso(), claimsMissing: !claims, glRows: (glRows as any[]) || [],
+    clientName: meta.clientName, date: todayIso(), claimsMissing: !claims, glRows: (glRows as any[]) || [], claimBilled, blockedForClaims: blocked,
   });
 
   const bytes = format === "xlsx" ? await buildCorrectionListXlsx(rep) : await buildClientReportDocx(rep);

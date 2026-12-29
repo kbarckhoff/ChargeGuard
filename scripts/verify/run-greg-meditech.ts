@@ -318,8 +318,9 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     const { buildClientReport, buildCorrectionListXlsx } = require("@/lib/client-report");
     const { buildClientReportDocx } = require("@/lib/client-report-docx");
     const rf = findings.map((f) => ({ rule_id: f.rule_id, category: f.result.category, register_id: f.register_id ?? null, title: f.result.title, description: f.result.description, recommendation: f.result.recommendation,
-      charge_item_id: f.charge_item_id || null, charge_code: f.charge_code ?? null, severity: f.result.severity, level: f.level, client_status: f.client_status, dollar_basis: f.dollar_basis ?? null, gross_scope: f.gross_scope ?? null, financial_impact: f.result.financial_impact ?? null }));
-    const rep = buildClientReport({ findings: rf, items: inputs.items, glRows: loadGl("06_gl_departments.csv"), thresholds: thresholdsFrom({ priceAsOfDate: "2026-12-31" }), clientName: "Converge Test Hospital (synthetic sample)", date: "2026-12-28" });
+      charge_item_id: f.charge_item_id || null, charge_code: f.charge_code ?? null, severity: f.result.severity, level: f.level, client_status: f.client_status, dollar_basis: f.dollar_basis ?? null, gross_scope: f.gross_scope ?? null, financial_impact: f.result.financial_impact ?? null, source_lines: f.source_lines as any }));
+    const claimBilled = new Map<string, number>((inputs.claimsExtract as any[]).map((c) => [`${String(c.claim_id).trim()}|${String(c.line_control ?? "").trim()}`, Number(c.billed_amount) || 0]));
+    const rep = buildClientReport({ findings: rf, items: inputs.items, glRows: loadGl("06_gl_departments.csv"), claimBilled, blockedForClaims: (res.blockedRules || []).map((b: any) => ({ rule: b.rule, what: b.what })), thresholds: thresholdsFrom({ priceAsOfDate: "2026-12-31" }), clientName: "Converge Test Hospital (synthetic sample)", date: "2026-12-28" });
     const repDir = process.env.REPORT_DIR || outDir;
     fs.mkdirSync(repDir, { recursive: true });
     fs.writeFileSync(path.join(repDir, "Chargemaster_Review_Report.docx"), Buffer.from(await buildClientReportDocx(rep)));
@@ -328,6 +329,7 @@ async function sheetRows(wbPath: string, name: string): Promise<any[][]> {
     for (const c of rep.categories) console.log(`  ${c.category}: ${c.findings} findings, ${c.codes} codes, proven ${Math.round(c.proven)}, est ${Math.round(c.estimated)}`);
     for (const g of rep.top) console.log(`  P${g.priority} ${g.name} [${g.key}] ${g.findings} ${g.dollars ? `$${Math.round(g.dollars)} ${g.dollarType}` : "count only"} risk ${g.risk} | ${g.action}`);
     if (process.env.RISK) for (const g of rep.groups.filter((g: any) => !g.dollars).slice(0, 25)) console.log(`   r ${g.priority} ${g.key} ${g.name} n=${g.findings} risk=${g.risk} levels=${[...new Set(rf.filter((f) => (f.register_id || "") === g.key && f.client_status !== "internal_only").map((f) => `${f.level}/${f.severity}`))].join(",")}`);
+    console.log(`  overlap kept out of totals: $${Math.round(rep.overlapDollars)}`);
     console.log(`  next: ${rep.nextSteps.map((x: any) => `${x.key}${x.proposed ? "*" : x.applies ? "+" : ""} (${x.because})`).join("; ")}`);
   }
   console.log("\nWrote Converge_vs_answer_key.xlsx and converge_score.json");

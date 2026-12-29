@@ -32,6 +32,8 @@ export interface ReportFinding {
   dollar_basis: string | null;
   gross_scope: number | null;
   financial_impact: number | null;
+  /** The finding's evidence (claim lines it rests on), used to count each claim line's dollars once in the totals. */
+  source_lines?: { refs?: { src?: string; claim_id?: string | null; line?: string | null }[]; total?: number; unit?: string; lines?: number } | null;
 }
 
 export interface ReportItem { id: string; procedure_number: string | null; hcpcs_cpt_code: string | null; department: string | null }
@@ -86,6 +88,8 @@ export interface ClientReport {
   proven: number;
   estimated: number;
   rows: CorrectionRow[];
+  /** Dollars counted more than once across finding groups (same claim lines), left out of the totals. */
+  overlapDollars: number;
   groups: GroupSummary[];
   top: GroupSummary[];
   topDollarCount: number;
@@ -165,6 +169,8 @@ export function buildClientReport(input: {
   clientName?: string;
   date?: string;
   claimsMissing?: boolean;           // no claims history loaded: claims rules could not be tested
+  blockedForClaims?: { rule: string; what: string }[];   // rules that could not run for lack of claims history
+  claimBilled?: Map<string, number>; // billed amount by "claim_id|line", to split a finding's dollars across its claim lines
   glRows?: { charge_prefix?: string | null; cdm_department?: string | null }[];   // GL file, for the prefix department (when on)
 }): ClientReport {
   const th = input.thresholds || DEFAULT_THRESHOLDS;
@@ -231,12 +237,38 @@ export function buildClientReport(input: {
   });
   const prio = new Map(summaries.map((s) => [s.key, s]));
 
+  // Count each claim line's dollars once in the totals. A finding that rests on a complete list of claim
+  // lines has its dollars split across them (by billed amount); when several findings flag the same line, the
+  // line counts once, with the proven amount if any finding proves it, else the largest estimate. Findings
+  // with no claim lines (CDM lines) or an incomplete list count in full. Group tables keep their own dollars.
+  type Contrib = { cat: GregCategory; type: DollarType; amt: number };
+  const perLine = new Map<string, Contrib[]>();
+  const whole: Contrib[] = [];
+  const claimKeysOf = (f: ReportFinding): string[] | null => {
+    const sl = f.source_lines; const refs = sl?.refs || [];
+    const claimRefs = refs.filter((r) => (r.src === "claims" || r.src === "claim_lines") && r.claim_id);
+    if (!claimRefs.length) return null;
+    const complete = sl?.unit === "claims" ? claimRefs.length >= (sl.lines || claimRefs.length) : refs.length >= (sl?.total || refs.length);
+    return complete ? [...new Set(claimRefs.map((r) => `${String(r.claim_id).trim()}|${String(r.line ?? "").trim()}`))] : null;
+  };
+  const addContribution = (f: ReportFinding, type: DollarType, amt: number, cat: GregCategory) => {
+    const keys = claimKeysOf(f);
+    if (!keys) { whole.push({ cat, type, amt }); return; }
+    const billed = keys.map((k) => Math.max(0, input.claimBilled?.get(k) ?? 0));
+    const sum = billed.reduce((a, b) => a + b, 0);
+    keys.forEach((k, i) => {
+      const share = sum > 0 ? billed[i] / sum : 1 / keys.length;
+      (perLine.get(k) || perLine.set(k, []).get(k)!).push({ cat, type, amt: amt * share });
+    });
+  };
+
   // Correction rows, ordered by priority then dollars.
   const rows: CorrectionRow[] = [];
   for (const g of ordered) {
     const s = prio.get(g.key)!;
     const fs = [...g.fs].sort((a, b) => (b.d.amount || 0) - (a.d.amount || 0) || String(a.it?.procedure_number || a.f.charge_code || "").localeCompare(String(b.it?.procedure_number || b.f.charge_code || "")));
     for (const { f, it, d } of fs) {
+      if (d.amount && d.type !== "Count only") addContribution(f, d.type, d.amount, g.category);
       rows.push({
         priority: s.priority,
         department: it ? deptOf(it) : f.charge_item_id ? NO_DEPT : CLAIMS_DEPT,
@@ -253,15 +285,24 @@ export function buildClientReport(input: {
     }
   }
 
-  // Category summary.
+  // Category summary: findings and codes per category; dollars counted once per claim line (see above).
+  const once = new Map<string, { proven: number; estimated: number }>();
+  const put = (c: Contrib) => { const o = once.get(c.cat) || { proven: 0, estimated: 0 }; if (c.type === "Proven") o.proven += c.amt; else o.estimated += c.amt; once.set(c.cat, o); };
+  for (const c of whole) put(c);
+  for (const cs of perLine.values()) {
+    const proved = cs.filter((c) => c.type === "Proven");
+    const pool = proved.length ? proved : cs;
+    put(pool.reduce((a, b) => (b.amt > a.amt ? b : a)));
+  }
+  const rawDollars = rows.reduce((n, r) => n + (r.amount || 0), 0);
   const categories: CategorySummary[] = CATEGORIES.map((c) => {
     const rs = rows.filter((r) => r.category === c);
-    const proven = rs.reduce((n, r) => n + (r.dollarType === "Proven" ? r.amount || 0 : 0), 0);
-    const estimated = rs.reduce((n, r) => n + (r.dollarType === "Estimated" ? r.amount || 0 : 0), 0);
-    return { category: c, findings: rs.length, codes: new Set(rs.filter((r) => r.chargeCode).map((r) => r.chargeCode)).size, proven, estimated, groups: summaries.filter((s) => s.category === c).length, countOnly: proven + estimated === 0 };
+    const o = once.get(c) || { proven: 0, estimated: 0 };
+    return { category: c, findings: rs.length, codes: new Set(rs.filter((r) => r.chargeCode).map((r) => r.chargeCode)).size, proven: o.proven, estimated: o.estimated, groups: summaries.filter((s) => s.category === c).length, countOnly: !rs.some((r) => r.amount) };
   }).filter((c) => c.findings > 0);
   const proven = categories.reduce((n, c) => n + c.proven, 0);
   const estimated = categories.reduce((n, c) => n + c.estimated, 0);
+  const overlapDollars = Math.max(0, rawDollars - proven - estimated);
   const clientCodes = new Set(rows.filter((r) => r.chargeCode && r.department !== CLAIMS_DEPT).map((r) => r.chargeCode)).size;
   categories.push({ category: "All categories", findings: rows.length, codes: clientCodes, proven, estimated, groups: summaries.length, countOnly: proven + estimated === 0 });
 
@@ -286,13 +327,16 @@ export function buildClientReport(input: {
 
   // Proposed next step.
   const total = proven + estimated;
-  const pricingDollars = rows.filter((r) => r.category === "Pricing" || r.category === "Charge capture").reduce((n, r) => n + (r.amount || 0), 0);
+  const catDollars = (c: GregCategory) => { const o = once.get(c); return o ? o.proven + o.estimated : 0; };
+  const pricingDollars = catDollars("Pricing") + catDollars("Charge capture");
   const pricingShare = total > 0 ? pricingDollars / total : 0;
   // Denials' share of the dollars found and of the findings (a department count fits almost every hospital).
   const denialRows = rows.filter((r) => r.category === "Denials");
-  const denialDollarShare = total > 0 ? denialRows.reduce((n, r) => n + (r.amount || 0), 0) / total : 0;
+  const denialDollarShare = total > 0 ? catDollars("Denials") / total : 0;
   const denialFindingShare = rows.length ? denialRows.length / rows.length : 0;
   const denialHit = (th.nextStepDenialDollarShare > 0 && denialDollarShare >= th.nextStepDenialDollarShare) || (th.nextStepDenialFindingShare > 0 && denialFindingShare >= th.nextStepDenialFindingShare);
+  // Rules that could not run for lack of claims history (no claims, or no earlier-period baseline).
+  const blockedHist = (input.blockedForClaims || []).filter((b) => /claim|baseline|history|earlier.period|prior.period/i.test(b.what));
   const small = rows.length < th.nextStepSmallFindings && total < th.nextStepSmallDollars;
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const money = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
@@ -300,9 +344,10 @@ export function buildClientReport(input: {
     { key: "remediation", when: "Most of the estimated dollars sit in pricing and charge capture findings", step: "Chargemaster remediation: carry out the corrections in the priority table, with monthly progress reviews.",
       applies: !small && total > 0 && pricingShare >= th.nextStepPricingShare, proposed: false,
       because: `${pct(pricingShare)} of the dollars are in pricing and charge capture (threshold ${pct(th.nextStepPricingShare)}).` },
-    { key: "diagnostic", when: "Denials hold a large share of the dollars or findings, or findings could not be tested because claims history was missing", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
-      applies: !small && (denialHit || !!input.claimsMissing), proposed: false,
+    { key: "diagnostic", when: "Denials hold a large share of the dollars or findings, or a check could not run for lack of claims history", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
+      applies: !small && (denialHit || !!input.claimsMissing || !!blockedHist.length), proposed: false,
       because: input.claimsMissing ? "Claims history was not loaded, so the claims checks could not be tested."
+        : blockedHist.length ? `${blockedHist.map((b) => b.rule).join(", ")} could not run for lack of claims history.`
         : `Denials hold ${pct(denialDollarShare)} of the dollars (threshold ${pct(th.nextStepDenialDollarShare)})${th.nextStepDenialFindingShare > 0 ? ` and ${pct(denialFindingShare)} of the findings (threshold ${pct(th.nextStepDenialFindingShare)})` : ""}.` },
     { key: "annual", when: "Few findings and little dollar impact", step: "Annual chargemaster review: repeat the review each year and after major code or fee schedule updates.",
       applies: small, proposed: false,
@@ -319,7 +364,7 @@ export function buildClientReport(input: {
     totalFindings: input.findings.length,
     internalFindings: input.findings.filter((f) => f.client_status === "internal_only").length,
     excludedFindings: input.findings.filter((f) => f.client_status === "excluded").length,
-    clientFindings: rows.length, clientCodes, proven, estimated,
+    clientFindings: rows.length, clientCodes, proven, estimated, overlapDollars,
     rows, groups: summaries, top, topDollarCount: topDollar.length, categories, departments, departmentCount: departments.length, claimsFindings,
     nextSteps,
     feeCredit: `Review fee credit. ${sharePct}% of the chargemaster review fee already paid is credited toward any follow-on engagement that starts within ${months} months of the date this report is delivered. The credit is used once and does not combine with other discounts.`,

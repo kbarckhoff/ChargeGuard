@@ -63,6 +63,24 @@ const items = [
   // Denial next step: share of dollars (default 25%) or of findings, not a department count.
   const den = buildClientReport({ findings: [F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 900 }), F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 100 })], items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }) });
   ok(den.nextSteps.find((s) => s.key === "diagnostic")!.applies && /90% of the dollars/.test(den.nextSteps.find((s) => s.key === "diagnostic")!.because), "denials over 25% of the dollars: full diagnostic applies");
+  // Count each claim line once: the same two claim lines flagged by a proven denial group and an estimated capture group.
+  const sl = { refs: [{ src: "claims", claim_id: "C1", line: "1" }, { src: "claims", claim_id: "C2", line: "1" }], total: 2, unit: "claims", lines: 2 };
+  const twice = buildClientReport({ items, findings: [
+    F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 1000, source_lines: sl }),
+    F({ rule_id: "NT-1", register_id: "NT-1", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 400, source_lines: sl }),
+    F({ rule_id: "HY-12", register_id: "HY-12", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 50 }),
+  ], claimBilled: new Map([["C1|1", 500], ["C2|1", 500]]) });
+  ok(twice.proven === 1000 && twice.estimated === 50 && Math.round(twice.overlapDollars) === 400, "a claim line flagged by two groups counts once in the totals (proven kept)");
+  ok(twice.groups.find((g) => g.key === "NT-1")!.dollars === 400, "group tables keep each group's own dollars");
+  const trunc = buildClientReport({ items, findings: [
+    F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 1000, source_lines: { ...sl, lines: 40 } }),
+    F({ rule_id: "NT-1", register_id: "NT-1", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 400, source_lines: sl }),
+  ] });
+  ok(trunc.proven + trunc.estimated === 1400, "a finding with an incomplete line list counts in full (no guessing)");
+  // Second full-diagnostic trigger: a rule that could not run for lack of claims history.
+  const hist = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }), blockedForClaims: [{ rule: "CC-10", what: "Procedure follow-on charges: baseline needed. The follow-on rate is compared with the facility's own history" }, { rule: "X3", what: "Surgery level distribution: awaiting an APC assignment reference" }] });
+  const dg = hist.nextSteps.find((s) => s.key === "diagnostic")!;
+  ok(dg.applies && /CC-10/.test(dg.because) && !/X3/.test(dg.because), "a rule blocked for lack of claims history triggers the full diagnostic (reference blocks do not)");
   const docx = await buildClientReportDocx(rep);
   const xlsx = await buildCorrectionListXlsx(rep);
   ok(docx.length > 5000 && xlsx.length > 5000, "Word report and Excel correction list build");

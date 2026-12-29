@@ -84,7 +84,7 @@ export async function buildClientReportDocx(rep: ClientReport): Promise<Uint8Arr
       rep.categories.map((c) => [c.category, n(c.findings), n(c.codes), c.countOnly ? "count only" : usd(c.proven), c.countOnly ? "count only" : usd(c.estimated)]),
       [2200, 1500, 1900, 1880, 1880], [1, 2, 3, 4], true),
     gap(),
-    p(`A charge code can appear in more than one category, so the category counts of codes add up to more than ${n(rep.clientCodes)}.${rep.claimsFindings ? ` ${n(rep.claimsFindings)} findings come from claims with no chargemaster line and are not counted as charge codes.` : ""}`),
+    p(`A charge code can appear in more than one category, so the category counts of codes add up to more than ${n(rep.clientCodes)}.${rep.claimsFindings ? ` ${n(rep.claimsFindings)} findings come from claims with no chargemaster line and are not counted as charge codes.` : ""} Dollars count each claim line once: when more than one finding group flags the same claim line, the line counts once, as proven if any finding proves it${rep.overlapDollars > 0 ? `, which keeps ${big(rep.overlapDollars)} of overlap out of the totals` : ""}.`),
     lead("How to read the dollars.", "Estimated dollars are not a forecast of recovered revenue. They show where to look first. Compliance and most coding findings carry no dollar amount because the risk is a rule being broken, not a price being low. Those still belong near the top of the list when they involve billing requirements."),
 
     h1("Top priority corrections"),
@@ -94,8 +94,8 @@ export async function buildClientReportDocx(rep: ClientReport): Promise<Uint8Arr
       [900, 2600, 1100, 1500, 3260], [0, 2, 3]),
     gap(),
     p(rep.topDollarCount && rep.top.length > rep.topDollarCount
-      ? `The first ${rep.topDollarCount} rows are ranked by dollar amount, whether proven or estimated, and each row says which it is. Rows ${rep.topDollarCount + 1} to ${rep.top.length} have no dollar amount and are ranked by billing risk. Every other finding group has a priority number in the correction list.`
-      : "Every other finding group has a priority number in the correction list."),
+      ? `The first ${rep.topDollarCount} rows are ranked by dollar amount, whether proven or estimated, and each row says which it is. Rows ${rep.topDollarCount + 1} to ${rep.top.length} have no dollar amount and are ranked by billing risk. Every other finding group has a priority number in the correction list.${rep.overlapDollars > 0 ? " Each group shows its own dollars, and groups can overlap (the same claim line flagged by two groups), so the group dollars can add up to more than the totals." : ""}`
+      : `Every other finding group has a priority number in the correction list.${rep.overlapDollars > 0 ? " Each group shows its own dollars, and groups can overlap, so the group dollars can add up to more than the totals." : ""}`),
 
     h1("Findings by department"),
     p(`${list(rep.departments.slice(0, 3).map((d) => d.department))} have the most findings${byDollar.length ? `, and ${list(byDollar.map((d) => d.department))} ${byDollar.length === 1 ? "holds" : "hold"} the most dollars` : ""}.${byShare.length ? ` ${list(byShare.map((d) => d.department))} have the highest share of their lines flagged.` : ""} A department's share is its flagged charge codes divided by its chargemaster lines.${rep.claimsFindings ? ` Findings that come from claims and not from a chargemaster line (${n(rep.claimsFindings)}) are listed under "${CLAIMS_DEPT}" in the correction list and are not in this table.` : ""}`),

@@ -26,6 +26,9 @@ const NT_LABEL: Record<NtList, string> = {
 };
 
 /** Which NT-1 list a code belongs to (null = none). Terminated codes are left out. */
+/** The claim lines a claims-based NT-1 finding rests on (its evidence, and how the client report counts each line's dollars once). */
+const ntLines = (cl: any[]) => cl.map((c) => ({ claim_id: String(c.claim_id ?? "").trim(), line: String(c.line_control ?? "").trim() || null, detail: `billed ${Number(c.billed_amount || 0).toLocaleString("en-US", { style: "currency", currency: "USD" })}, paid ${Number(c.paid_amount || 0).toLocaleString("en-US", { style: "currency", currency: "USD" })}` }));
+
 export function ntListOf(hcpcs: string, asOf?: Date): NtList | null {
   const ref = getReference(hcpcs);
   if (!ref) return null;
@@ -109,12 +112,12 @@ export function runNewTechRules(inp: CaptureInputs, opts: CaptureOpts = {}): Rul
         out.push({ rule_id: "NT-1", charge_item_id: it.id, title: `${h} billed with no payment - ${code}`,
           description: `${base}: ${cl.length} claim line${cl.length === 1 ? "" : "s"} (${units.toLocaleString("en-US")} units) carry the code and none was paid. Expected about ${money(expected)} at the Addendum B rate of ${money(rate)}.${cl.some((c) => str(c.denial_code)) ? ` Denial codes: ${[...new Set(cl.map((c) => str(c.denial_code)).filter(Boolean))].join(", ")}.` : ""}`,
           severity: "high", category: "New Tech Capture", financial_impact: expected,
-          recommendation: "Work the denials: check the code is billed with the right revenue code, units and modifiers, and that the payer recognizes the pass-through or New Technology status.", payload: { nt_list: list, part: "B", reason: "no_payment" } } as RuleResult);
+          recommendation: "Work the denials: check the code is billed with the right revenue code, units and modifiers, and that the payer recognizes the pass-through or New Technology status.", payload: { nt_list: list, part: "B", reason: "no_payment", failed_lines: ntLines(cl) } } as RuleResult);
       } else if (expected > 0 && allowed < expected * th.ntPaidFloor) {
         out.push({ rule_id: "NT-1", charge_item_id: it.id, title: `${h} paid far below the CMS rate - ${code}`,
           description: `${base}: ${cl.length} claim lines (${units.toLocaleString("en-US")} units) were allowed ${money(allowed)}, ${Math.round((allowed / expected) * 100)}% of the ${money(expected)} expected at the Addendum B rate of ${money(rate)}.`,
           severity: "medium", category: "New Tech Capture", financial_impact: expected - allowed,
-          recommendation: "Check the units and billing unit, the payer contract terms for new technology, and whether the code was packaged.", payload: { nt_list: list, part: "B", reason: "paid_below_rate" } } as RuleResult);
+          recommendation: "Check the units and billing unit, the payer contract terms for new technology, and whether the code was packaged.", payload: { nt_list: list, part: "B", reason: "paid_below_rate", failed_lines: ntLines(cl) } } as RuleResult);
       }
     }
   }
