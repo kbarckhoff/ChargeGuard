@@ -33,7 +33,7 @@ export interface ReportFinding {
   gross_scope: number | null;
   financial_impact: number | null;
   /** The finding's evidence (claim lines it rests on), used to count each claim line's dollars once in the totals. */
-  source_lines?: { refs?: { src?: string; claim_id?: string | null; line?: string | null }[]; total?: number; unit?: string; lines?: number } | null;
+  source_lines?: { refs?: { src?: string; claim_id?: string | null; line?: string | null }[]; total?: number; unit?: string; lines?: number; keys?: string[] } | null;
 }
 
 export interface ReportItem { id: string; procedure_number: string | null; hcpcs_cpt_code: string | null; department: string | null }
@@ -246,6 +246,7 @@ export function buildClientReport(input: {
   const whole: Contrib[] = [];
   const claimKeysOf = (f: ReportFinding): string[] | null => {
     const sl = f.source_lines; const refs = sl?.refs || [];
+    if (Array.isArray(sl?.keys) && sl!.keys!.length) return [...new Set(sl!.keys!)];   // every line the finding counted
     const claimRefs = refs.filter((r) => (r.src === "claims" || r.src === "claim_lines") && r.claim_id);
     if (!claimRefs.length) return null;
     const complete = sl?.unit === "claims" ? claimRefs.length >= (sl.lines || claimRefs.length) : refs.length >= (sl?.total || refs.length);

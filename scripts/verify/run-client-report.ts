@@ -77,6 +77,13 @@ const items = [
     F({ rule_id: "NT-1", register_id: "NT-1", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 400, source_lines: sl }),
   ] });
   ok(trunc.proven + trunc.estimated === 1400, "a finding with an incomplete line list counts in full (no guessing)");
+  // Beyond the 25 refs shown: the full key list still lets the line count once.
+  const many = Array.from({ length: 60 }, (_, i) => `C${i}|1`);
+  const wide = buildClientReport({ items, findings: [
+    F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 6000, source_lines: { refs: sl.refs, total: 60, unit: "claims", lines: 60, keys: many } }),
+    F({ rule_id: "NT-1", register_id: "NT-1", charge_item_id: "i1", dollar_basis: "estimated", gross_scope: 3000, source_lines: { refs: sl.refs, total: 60, unit: "claims", lines: 60, keys: many } }),
+  ] });
+  ok(wide.proven === 6000 && wide.estimated === 0, "findings with more lines than the shown refs still count each line once (full key list)");
   // Second full-diagnostic trigger: a rule that could not run for lack of claims history.
   const hist = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }), blockedForClaims: [{ rule: "CC-10", what: "Procedure follow-on charges: baseline needed. The follow-on rate is compared with the facility's own history" }, { rule: "X3", what: "Surgery level distribution: awaiting an APC assignment reference" }] });
   const dg = hist.nextSteps.find((s) => s.key === "diagnostic")!;

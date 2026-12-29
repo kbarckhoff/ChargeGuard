@@ -61,7 +61,10 @@ export async function GET(request: Request) {
 
   // Billed amount for the claim lines the dollar findings rest on (to count each line's dollars once).
   const claimIds = [...new Set(findings.filter((f) => Number(f.gross_scope ?? f.financial_impact) > 0)
-    .flatMap((f) => (f.source_lines?.refs || []).filter((x) => (x.src === "claims" || x.src === "claim_lines") && x.claim_id).map((x) => String(x.claim_id))))];
+    .flatMap((f) => [
+      ...(f.source_lines?.keys || []).map((k) => k.split("|")[0]),
+      ...(f.source_lines?.refs || []).filter((x) => (x.src === "claims" || x.src === "claim_lines") && x.claim_id).map((x) => String(x.claim_id)),
+    ]).filter(Boolean))];
   const claimBilled = new Map<string, number>();
   for (let i = 0; i < claimIds.length; i += 300) {
     const { data } = await admin.from("claims_extract").select("claim_id, line_control, billed_amount").eq("audit_id", auditId).in("claim_id", claimIds.slice(i, i + 300));

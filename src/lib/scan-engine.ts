@@ -326,6 +326,8 @@ export const FAMILY_BY_ID: Record<string, RuleFamilyDef> = Object.fromEntries(RU
 // ── Evidence (findings.source_lines) ────────────────────────
 /** Most source references stored on one finding; `total` keeps the full count. */
 export const EVIDENCE_MAX_REFS = 25;
+/** Claim-line keys kept per finding for counting dollars once (compact strings, not full evidence rows). */
+export const CLAIM_KEYS_MAX = 5000;
 export interface SourceRef { src: "cdm" | EvidenceSource; id?: string | null; charge_code?: string | null; hcpcs?: string | null; claim_id?: string | null; line?: string | null; detail?: string | null }
 export interface SourceLines {
   refs: SourceRef[];
@@ -336,6 +338,9 @@ export interface SourceLines {
   /** Claims rules that report the failed claim lines: `total` counts claims and `lines` the claim lines. */
   unit?: "claims";
   lines?: number;
+  /** Every claim line the finding counted ("claim_id|line"), beyond the refs shown, so the client report can count
+   *  each claim line's dollars once across finding groups. Left out above CLAIM_KEYS_MAX lines and under Part 2. */
+  keys?: string[];
   /** Set when 42 CFR Part 2 applies: claim references removed, counts kept. */
   redacted?: { rule: "42 CFR Part 2"; claim_refs: number; by_source: Record<string, number> } | null;
 }
@@ -427,7 +432,8 @@ export function evidenceFor(r: RuleResult, fam: RuleFamilyDef, ctx: EvidenceCtx)
     // Counted by claim (the register's count: one finding per claim that failed), with the lines listed.
     const claimsN = new Set(failed.map((f) => f.claim_id)).size;
     const basis = "The claim lines that failed the check.";
-    const out: SourceLines = { refs, total: claimsN, basis, unit: "claims", lines: failed.length };
+    const keys = [...new Set(failed.map((f) => `${String(f.claim_id ?? "").trim()}|${String(f.line ?? "").trim()}`))];
+    const out: SourceLines = { refs, total: claimsN, basis, unit: "claims", lines: failed.length, ...(keys.length <= CLAIM_KEYS_MAX ? { keys } : {}) };
     return sud ? { ...out, sud } : out;
   }
   if (line) { add({ src: "cdm", id: line.id, charge_code: chargeCode, hcpcs: line.hcpcs_cpt_code ?? null }); if (isSudCode(line.hcpcs_cpt_code) || isSudRev(line.revenue_code)) sud = true; }
