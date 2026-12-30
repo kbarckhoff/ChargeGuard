@@ -38,9 +38,9 @@ const items = [
   ok(lab.codes === 2 && lab.cdmLines === 2 && lab.share === 1, "department share = flagged codes / CDM lines");
   ok(rep.proven === 800 && rep.estimated === 5000, "proven and estimated dollars are kept apart");
   ok(rep.nextSteps.find((s) => s.proposed)!.key === "annual", "few findings and little dollars: annual review proposed");
-  const big = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }) });
+  const big = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepMateriality: 1 }) });
   ok(big.nextSteps.find((s) => s.proposed)!.key === "remediation", "pricing holds most of the dollars: remediation proposed (consultant thresholds)");
-  const diag = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1, nextStepPricingShare: 0.99 }), claimsMissing: true });
+  const diag = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepMateriality: 1, nextStepPricingShare: 0.99 }), claimsMissing: true });
   ok(diag.nextSteps.find((s) => s.proposed)!.key === "diagnostic", "claims history missing: full diagnostic proposed");
   ok(/50% of the chargemaster review fee/.test(rep.feeCredit) && /12 months/.test(rep.feeCredit), "fee credit text uses the settings (50%, 12 months)");
   ok(/25%.*6 months/.test(buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ feeCreditShare: 0.25, feeCreditMonths: 6 }) }).feeCredit), "fee credit share and window are adjustable");
@@ -61,8 +61,8 @@ const items = [
   ok(off.rows.some((r) => r.department === "Lab") && !off.rows.some((r) => r.department === "Lab (GL)"), "prefix department is off by default (Department column used)");
   ok(on.rows.some((r) => r.department === "Lab (GL)"), "prefix department used when the client turns it on");
   // Denial next step: share of dollars (default 25%) or of findings, not a department count.
-  const den = buildClientReport({ findings: [F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 900 }), F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 100 })], items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }) });
-  ok(den.nextSteps.find((s) => s.key === "diagnostic")!.applies && /90% of the dollars/.test(den.nextSteps.find((s) => s.key === "diagnostic")!.because), "denials over 25% of the dollars: full diagnostic applies");
+  const den = buildClientReport({ findings: [F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 900 }), F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 100 })], items, thresholds: thresholdsFrom({ nextStepMateriality: 1 }) });
+  ok(den.nextSteps.find((s) => s.key === "diagnostic")!.applies && /90% of the counted dollars/.test(den.nextSteps.find((s) => s.key === "diagnostic")!.because), "denials over 25% of the dollars: full diagnostic applies");
   // Count each claim line once: the same two claim lines flagged by a proven denial group and an estimated capture group.
   const sl = { refs: [{ src: "claims", claim_id: "C1", line: "1" }, { src: "claims", claim_id: "C2", line: "1" }], total: 2, unit: "claims", lines: 2 };
   const twice = buildClientReport({ items, findings: [
@@ -85,9 +85,28 @@ const items = [
   ] });
   ok(wide.proven === 6000 && wide.estimated === 0, "findings with more lines than the shown refs still count each line once (full key list)");
   // Second full-diagnostic trigger: a rule that could not run for lack of claims history.
-  const hist = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepSmallFindings: 1, nextStepSmallDollars: 1 }), blockedForClaims: [{ rule: "CC-10", what: "Procedure follow-on charges: baseline needed. The follow-on rate is compared with the facility's own history" }, { rule: "X3", what: "Surgery level distribution: awaiting an APC assignment reference" }] });
+  const hist = buildClientReport({ findings: fs, items, thresholds: thresholdsFrom({ nextStepMateriality: 1 }), blockedForClaims: [{ rule: "CC-10", what: "Procedure follow-on charges: baseline needed. The follow-on rate is compared with the facility's own history" }, { rule: "X3", what: "Surgery level distribution: awaiting an APC assignment reference" }] });
   const dg = hist.nextSteps.find((s) => s.key === "diagnostic")!;
   ok(dg.applies && /CC-10/.test(dg.because) && !/X3/.test(dg.because), "a rule blocked for lack of claims history triggers the full diagnostic (reference blocks do not)");
+  // Dec 29 next-step rules: materiality line, proven denial dollars, compliance tiers.
+  const small2 = [F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 5000 })];
+  const ns = (r: ReturnType<typeof buildClientReport>, k: string) => r.nextSteps.find((s) => s.key === k)!;
+  const jw = buildClientReport({ items, findings: [...small2, F({ rule_id: "JW-1", register_id: "JW-1" })] });
+  ok(ns(jw, "remediation").applies && ns(jw, "remediation").proposed && !ns(jw, "annual").applies && /billing-rule/.test(ns(jw, "remediation").because), "an open billing-rule compliance finding: remediation applies whatever the dollars, annual does not");
+  ok(jw.billingRuleGroups.length === 1 && jw.billingRuleGroups[0].key === "JW-1", "billing-rule groups are listed");
+  const hk = buildClientReport({ items, findings: [...small2, F({ rule_id: "#12", register_id: "#12" })] });
+  ok(ns(hk, "annual").proposed && !ns(hk, "remediation").applies, "housekeeping findings do not change the next step");
+  const moved = buildClientReport({ items, findings: [...small2, F({ rule_id: "JW-1", register_id: "JW-1" })], thresholds: thresholdsFrom({ complianceTiers: { "JW-1": "housekeeping", "#12": "housekeeping" } }) });
+  ok(ns(moved, "annual").proposed, "a client setting can move a rule to another tier (no rebuild)");
+  ok(JSON.stringify(thresholdsFrom({ complianceTiers: { "JW-1": "housekeeping", "#12": "housekeeping", "X1": "bogus" } }).complianceTiers) === JSON.stringify({ "JW-1": "housekeeping" }), "tier settings keep only rules moved from the default");
+  const under = buildClientReport({ items, findings: [F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 90000 })] });
+  ok(!ns(under, "remediation").applies && ns(under, "annual").proposed, "pricing share met but under the $100,000 materiality line: no remediation, annual review");
+  const over = buildClientReport({ items, findings: [F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 150000 })] });
+  ok(ns(over, "remediation").proposed && !ns(over, "annual").applies, "pricing and charge capture at or above $100,000 and 50%: remediation");
+  const pd = buildClientReport({ items, findings: [F({ rule_id: "HY-12", register_id: "HY-12", dollar_basis: "estimated", gross_scope: 900000 }), F({ rule_id: "DN-1", register_id: "DN-1", charge_item_id: null, dollar_basis: "proven", gross_scope: 120000 })] });
+  ok(ns(pd, "diagnostic").applies && /Proven denial dollars are \$120,000/.test(ns(pd, "diagnostic").because), "proven denial dollars of $100,000 or more trigger the full diagnostic (share under 25%)");
+  const blk = buildClientReport({ items, findings: small2, blockedForClaims: [{ rule: "CC-10", what: "baseline needed from the facility's own history" }] });
+  ok(!ns(blk, "annual").applies && ns(blk, "diagnostic").proposed, "a blocked check rules out the annual review");
   const docx = await buildClientReportDocx(rep);
   const xlsx = await buildCorrectionListXlsx(rep);
   ok(docx.length > 5000 && xlsx.length > 5000, "Word report and Excel correction list build");

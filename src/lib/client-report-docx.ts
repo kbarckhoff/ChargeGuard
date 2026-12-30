@@ -131,7 +131,7 @@ export async function buildClientReportDocx(rep: ClientReport): Promise<Uint8Arr
     p("After delivery we walk your team through the report and the list, and answer questions on any finding."),
 
     h1("Proposed next steps"),
-    p("This section recommends what to do after the review, based on what was found. The consultant confirms it before the report goes to you."),
+    p("This section recommends what to do after the review, based on what was found. The consultant confirms it before the report goes to you. Dollars here are the counted dollars, with each claim line counted once. Compliance risk is not a dollar question: any open billing-rule compliance finding (a claim could be wrong or paid in error, or a regulatory requirement is missed) calls for remediation whatever the dollars. Housekeeping findings are corrected but do not change the next step."),
     table(["If the review shows", "Proposed next step", "This review"],
       rep.nextSteps.map((s) => [s.when, s.step, s.proposed ? `Proposed. ${s.because}` : s.applies ? `Also applies. ${s.because}` : s.because]),
       [2900, 3460, 3000]),

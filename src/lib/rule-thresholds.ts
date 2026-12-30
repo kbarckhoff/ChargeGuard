@@ -1,3 +1,4 @@
+import { DEFAULT_COMPLIANCE_TIERS, isComplianceTier, type ComplianceTier } from "@/lib/compliance-tiers";
 // ─── Rule thresholds (adjustable) ────────────────────────────
 // Build guide 3.2: every threshold the register does not fix is a default that
 // can be changed per client, never hard-coded in a rule. Rules read them from
@@ -79,9 +80,13 @@ export interface RuleThresholds {
   nextStepDenialDollarShare: number;
   /** ... or at least this share of the client findings (0 = not used). */
   nextStepDenialFindingShare: number;
-  /** Client report next step: annual review when there are fewer findings than this and fewer dollars than below. */
-  nextStepSmallFindings: number;
-  nextStepSmallDollars: number;
+  /** Client report next step: the materiality line in counted dollars. Remediation needs pricing and charge
+   *  capture dollars at or above it; the annual review applies only below it. */
+  nextStepMateriality: number;
+  /** Client report next step: full diagnostic also when proven denial dollars reach this amount. */
+  nextStepProvenDenialDollars: number;
+  /** Client report next step: compliance tier by register ID (only rules moved from the default tier). */
+  complianceTiers: Record<string, ComplianceTier>;
   /** Client report: review fee credit toward a follow-on engagement (share of the fee) and its window in months. */
   feeCreditShare: number;
   feeCreditMonths: number;
@@ -132,8 +137,9 @@ export const DEFAULT_THRESHOLDS: RuleThresholds = {
   nextStepPricingShare: 0.5,
   nextStepDenialDollarShare: 0.25,
   nextStepDenialFindingShare: 0,
-  nextStepSmallFindings: 500,
-  nextStepSmallDollars: 100000,
+  nextStepMateriality: 100000,
+  nextStepProvenDenialDollars: 100000,
+  complianceTiers: {},
   feeCreditShare: 0.5,
   feeCreditMonths: 12,
   departmentFromPrefix: false,
@@ -174,8 +180,8 @@ export const THRESHOLD_LABELS: { key: keyof RuleThresholds; rule: string; label:
   { key: "nextStepPricingShare", rule: "Next step", label: "Client report: propose remediation when this share of the dollars is in pricing and charge capture", unit: "share" },
   { key: "nextStepDenialDollarShare", rule: "Next step", label: "Client report: propose a full diagnostic when denials hold this share of the dollars", unit: "share" },
   { key: "nextStepDenialFindingShare", rule: "Next step", label: "Client report: ... or this share of the findings (0 = not used)", unit: "share" },
-  { key: "nextStepSmallFindings", rule: "Next step", label: "Client report: propose an annual review below this many findings", unit: "number" },
-  { key: "nextStepSmallDollars", rule: "Next step", label: "Client report: ... and below this many dollars ($)", unit: "number" },
+  { key: "nextStepMateriality", rule: "Next step", label: "Client report: materiality line in counted dollars ($). Remediation needs pricing and charge capture dollars at or above it; the annual review applies only below it", unit: "number" },
+  { key: "nextStepProvenDenialDollars", rule: "Next step", label: "Client report: propose a full diagnostic when proven denial dollars reach this amount ($)", unit: "number" },
   { key: "feeCreditShare", rule: "Fee credit", label: "Client report: review fee credited toward a follow-on engagement", unit: "share" },
   { key: "feeCreditMonths", rule: "Fee credit", label: "Client report: fee credit window", unit: "months" },
 ];
@@ -190,7 +196,7 @@ export const JW1_PAYER_OPTIONS: { key: string; label: string }[] = [
 
 /** The thresholds for a client: defaults with the client's overrides (organizations.settings.rule_thresholds). */
 export function thresholdsFrom(overrides: unknown): RuleThresholds {
-  const out: RuleThresholds = { ...DEFAULT_THRESHOLDS, kxThresholdByYear: { ...DEFAULT_THRESHOLDS.kxThresholdByYear }, jw1Payers: [...DEFAULT_THRESHOLDS.jw1Payers] };
+  const out: RuleThresholds = { ...DEFAULT_THRESHOLDS, kxThresholdByYear: { ...DEFAULT_THRESHOLDS.kxThresholdByYear }, jw1Payers: [...DEFAULT_THRESHOLDS.jw1Payers], complianceTiers: {} };
   if (!overrides || typeof overrides !== "object") return out;
   for (const [k, v] of Object.entries(overrides as Record<string, unknown>)) {
     if (!(k in out)) continue;
@@ -199,6 +205,10 @@ export function thresholdsFrom(overrides: unknown): RuleThresholds {
       continue;
     }
     if ((k === "aspUpperBand" || k === "markupTarget" || k === "labMarkupTarget") && (v === null || v === "")) { (out as any)[k] = null; continue; }
+    if (k === "complianceTiers") {
+      if (v && typeof v === "object") for (const [r, t] of Object.entries(v as Record<string, unknown>)) if (isComplianceTier(t) && t !== (DEFAULT_COMPLIANCE_TIERS[r] || "none")) out.complianceTiers[r] = t;
+      continue;
+    }
     if (k === "departmentFromPrefix") { out.departmentFromPrefix = v === true || v === "true" || v === 1; continue; }
     if (k === "priceAsOfDate") { const d = String(v ?? "").trim(); out.priceAsOfDate = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null; continue; }
     if (k === "jw1Payers") {

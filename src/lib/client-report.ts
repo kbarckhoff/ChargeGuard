@@ -16,6 +16,7 @@
 import { clientSafeText, gregRuleFor, registerIdFor, type GregCategory } from "@/lib/greg-model";
 import { REGISTER_TOPICS } from "@/lib/register-topics";
 import { DEFAULT_THRESHOLDS, type RuleThresholds } from "@/lib/rule-thresholds";
+import { complianceTierOf } from "@/lib/compliance-tiers";
 
 export interface ReportFinding {
   rule_id: string;
@@ -99,7 +100,9 @@ export interface ClientReport {
   claimsFindings: number;
   nextSteps: NextStepRow[];
   feeCredit: string;
-  thresholds: Pick<RuleThresholds, "nextStepPricingShare" | "nextStepDenialDollarShare" | "nextStepDenialFindingShare" | "nextStepSmallFindings" | "nextStepSmallDollars">;
+  thresholds: Pick<RuleThresholds, "nextStepPricingShare" | "nextStepDenialDollarShare" | "nextStepDenialFindingShare" | "nextStepMateriality" | "nextStepProvenDenialDollars">;
+  /** Open billing-rule compliance findings (rules in the billing-rule risk tier), by finding group. */
+  billingRuleGroups: { key: string; name: string; findings: number }[];
 }
 
 const SEV: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
@@ -326,35 +329,61 @@ export function buildClientReport(input: {
   const top = summaries.slice(0, nTop);
   const topDollar = top.filter((s) => s.dollars > 0);
 
-  // Proposed next step.
+  // Proposed next step (thresholds are client settings; Dec 29 2026 rules).
   const total = proven + estimated;
   const catDollars = (c: GregCategory) => { const o = once.get(c); return o ? o.proven + o.estimated : 0; };
   const pricingDollars = catDollars("Pricing") + catDollars("Charge capture");
   const pricingShare = total > 0 ? pricingDollars / total : 0;
-  // Denials' share of the dollars found and of the findings (a department count fits almost every hospital).
+  const mat = th.nextStepMateriality;
+  // Denials' share of the counted dollars and of the findings, and the proven denial dollars.
   const denialRows = rows.filter((r) => r.category === "Denials");
   const denialDollarShare = total > 0 ? catDollars("Denials") / total : 0;
   const denialFindingShare = rows.length ? denialRows.length / rows.length : 0;
-  const denialHit = (th.nextStepDenialDollarShare > 0 && denialDollarShare >= th.nextStepDenialDollarShare) || (th.nextStepDenialFindingShare > 0 && denialFindingShare >= th.nextStepDenialFindingShare);
+  const provenDenials = once.get("Denials")?.proven || 0;
+  const denialShareHit = th.nextStepDenialDollarShare > 0 && denialDollarShare >= th.nextStepDenialDollarShare;
+  const denialFindHit = th.nextStepDenialFindingShare > 0 && denialFindingShare >= th.nextStepDenialFindingShare;
+  const provenDenialHit = th.nextStepProvenDenialDollars > 0 && provenDenials >= th.nextStepProvenDenialDollars;
   // Rules that could not run for lack of claims history (no claims, or no earlier-period baseline).
   const blockedHist = (input.blockedForClaims || []).filter((b) => /claim|baseline|history|earlier.period|prior.period/i.test(b.what));
-  const small = rows.length < th.nextStepSmallFindings && total < th.nextStepSmallDollars;
+  const blocked = !!input.claimsMissing || blockedHist.length > 0;
+  // Open billing-rule compliance findings: any one makes remediation apply, whatever the dollars.
+  const billingRuleGroups = summaries.filter((g) => complianceTierOf(g.key.startsWith("rule:") ? null : g.key, th.complianceTiers) === "billing")
+    .map((g) => ({ key: g.key, name: g.name, findings: g.findings }));
+  const billingOpen = billingRuleGroups.length > 0;
+  const pricingHit = total > 0 && pricingShare >= th.nextStepPricingShare && pricingDollars >= mat;
   const pct = (v: number) => `${Math.round(v * 100)}%`;
   const money = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;
+  const billingText = () => {
+    const n = billingRuleGroups.reduce((a, g) => a + g.findings, 0);
+    const names = billingRuleGroups.slice(0, 3).map((g) => g.key).join(", ") + (billingRuleGroups.length > 3 ? ` and ${billingRuleGroups.length - 3} more` : "");
+    return `${n.toLocaleString("en-US")} billing-rule compliance finding${n === 1 ? " is" : "s are"} open (${names}).`;
+  };
+  const remBecause = [
+    `${pct(pricingShare)} of the counted dollars (${money(pricingDollars)}) are in pricing and charge capture (thresholds ${pct(th.nextStepPricingShare)} and ${money(mat)}).`,
+    billingOpen ? billingText() : "No billing-rule compliance finding is open.",
+  ].join(" ");
+  const diagReasons: string[] = [];
+  if (denialShareHit || denialFindHit) diagReasons.push(`Denials hold ${pct(denialDollarShare)} of the counted dollars (threshold ${pct(th.nextStepDenialDollarShare)})${th.nextStepDenialFindingShare > 0 ? ` and ${pct(denialFindingShare)} of the findings (threshold ${pct(th.nextStepDenialFindingShare)})` : ""}.`);
+  if (provenDenialHit) diagReasons.push(`Proven denial dollars are ${money(provenDenials)} (threshold ${money(th.nextStepProvenDenialDollars)}).`);
+  if (input.claimsMissing) diagReasons.push("Claims history was not loaded, so the claims checks could not be tested.");
+  else if (blockedHist.length) diagReasons.push(`${blockedHist.map((b) => b.rule).join(", ")} could not run for lack of claims history.`);
+  const annualBlocks: string[] = [];
+  if (total >= mat) annualBlocks.push(`counted dollars are ${money(total)}, at or above ${money(mat)}`);
+  if (blocked) annualBlocks.push("a check could not run");
+  if (billingOpen) annualBlocks.push("billing-rule compliance findings are open");
   const nextSteps: NextStepRow[] = [
-    { key: "remediation", when: "Most of the estimated dollars sit in pricing and charge capture findings", step: "Chargemaster remediation: carry out the corrections in the priority table, with monthly progress reviews.",
-      applies: !small && total > 0 && pricingShare >= th.nextStepPricingShare, proposed: false,
-      because: `${pct(pricingShare)} of the dollars are in pricing and charge capture (threshold ${pct(th.nextStepPricingShare)}).` },
-    { key: "diagnostic", when: "Denials hold a large share of the dollars or findings, or a check could not run for lack of claims history", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
-      applies: !small && (denialHit || !!input.claimsMissing || !!blockedHist.length), proposed: false,
-      because: input.claimsMissing ? "Claims history was not loaded, so the claims checks could not be tested."
-        : blockedHist.length ? `${blockedHist.map((b) => b.rule).join(", ")} could not run for lack of claims history.`
-        : `Denials hold ${pct(denialDollarShare)} of the dollars (threshold ${pct(th.nextStepDenialDollarShare)})${th.nextStepDenialFindingShare > 0 ? ` and ${pct(denialFindingShare)} of the findings (threshold ${pct(th.nextStepDenialFindingShare)})` : ""}.` },
-    { key: "annual", when: "Few findings and little dollar impact", step: "Annual chargemaster review: repeat the review each year and after major code or fee schedule updates.",
-      applies: small, proposed: false,
-      because: `${rows.length.toLocaleString("en-US")} findings and ${money(total)} (thresholds: under ${th.nextStepSmallFindings.toLocaleString("en-US")} findings and under ${money(th.nextStepSmallDollars)}).` },
+    { key: "remediation", when: `Pricing and charge capture hold most of the counted dollars (and at least ${money(mat)}), or a billing-rule compliance finding is open`, step: "Chargemaster remediation: carry out the corrections in the priority table, with monthly progress reviews.",
+      applies: pricingHit || billingOpen, proposed: false,
+      because: remBecause },
+    { key: "diagnostic", when: "Denials hold a large share of the counted dollars, proven denial dollars are material, or a check could not run for lack of claims history", step: "Full diagnostic: extend the review to claims, denials and the departments that create charges.",
+      applies: diagReasons.length > 0, proposed: false,
+      because: diagReasons.length ? diagReasons.join(" ")
+        : `Denials hold ${pct(denialDollarShare)} of the counted dollars (threshold ${pct(th.nextStepDenialDollarShare)}) and proven denial dollars are ${money(provenDenials)} (threshold ${money(th.nextStepProvenDenialDollars)}).` },
+    { key: "annual", when: `Counted dollars under ${money(mat)}, no check blocked and no billing-rule compliance finding open`, step: "Annual chargemaster review: repeat the review each year and after major code or fee schedule updates.",
+      applies: annualBlocks.length === 0, proposed: false,
+      because: annualBlocks.length ? `Does not apply: ${annualBlocks.join("; ")}.` : `Counted dollars are ${money(total)} (under ${money(mat)}), no check was blocked and no billing-rule compliance finding is open.` },
   ];
-  const first = nextSteps.find((n) => n.applies) || nextSteps[total > 0 ? 0 : 2];
+  const first = nextSteps.find((n) => n.applies) || nextSteps[0];
   first.proposed = true;
 
   const sharePct = Math.round((th.feeCreditShare ?? 0.5) * 100);
@@ -369,7 +398,8 @@ export function buildClientReport(input: {
     rows, groups: summaries, top, topDollarCount: topDollar.length, categories, departments, departmentCount: departments.length, claimsFindings,
     nextSteps,
     feeCredit: `Review fee credit. ${sharePct}% of the chargemaster review fee already paid is credited toward any follow-on engagement that starts within ${months} months of the date this report is delivered. The credit is used once and does not combine with other discounts.`,
-    thresholds: { nextStepPricingShare: th.nextStepPricingShare, nextStepDenialDollarShare: th.nextStepDenialDollarShare, nextStepDenialFindingShare: th.nextStepDenialFindingShare, nextStepSmallFindings: th.nextStepSmallFindings, nextStepSmallDollars: th.nextStepSmallDollars },
+    thresholds: { nextStepPricingShare: th.nextStepPricingShare, nextStepDenialDollarShare: th.nextStepDenialDollarShare, nextStepDenialFindingShare: th.nextStepDenialFindingShare, nextStepMateriality: th.nextStepMateriality, nextStepProvenDenialDollars: th.nextStepProvenDenialDollars },
+    billingRuleGroups,
   };
 }
 
@@ -384,6 +414,7 @@ export async function buildCorrectionListXlsx(rep: ClientReport): Promise<Uint8A
     [`Priority numbers rank the finding groups. Priorities 1 to ${rep.top.length} match the top priority table in the report.`],
     ["Dollar type: Proven comes from claim or payment data. Estimated comes from a fee schedule or rate and needs confirming. Count only has no dollar amount."],
     [`Findings from claims with no chargemaster line are listed under "${CLAIMS_DEPT}".`],
+    ["Dollar amounts can overlap: when more than one finding flags the same claim line, each row keeps its own dollars, so this column can add up to more than the report. The report totals count each claim line once."],
     ["Owner, Status and Notes are left blank for the client team."],
   ];
   const rows = rep.rows.map((r) => [r.priority, r.department, r.chargeCode, r.procedureCode, r.group, r.finding, r.why, r.dollarType, r.amount, r.action, null, null, null]);

@@ -9,6 +9,11 @@ import { Toast, postJson } from "@/components/engagement/common";
 import { DEPARTMENTS, REALIZATION_LABELS, REALIZATION_NOTE, DEFAULT_REALIZATION_RATES, ROUTING_FAMILIES, type RealizationKey } from "@/lib/greg-model";
 import { SETTINGS_READ_ONLY_NOTE } from "@/components/findings2/multi-analyst";
 import { DEFAULT_THRESHOLDS, THRESHOLD_LABELS, JW1_PAYER_OPTIONS, type RuleThresholds } from "@/lib/rule-thresholds";
+import { COMPLIANCE_TIER_LABELS, DEFAULT_COMPLIANCE_TIERS, complianceTierOf, type ComplianceTier } from "@/lib/compliance-tiers";
+import { REGISTER_TOPICS } from "@/lib/register-topics";
+
+const TIER_RULES = Object.keys(REGISTER_TOPICS).filter((k) => k !== "PF-0");
+const TIER_ORDER: ComplianceTier[] = ["billing", "housekeeping", "none"];
 
 /** Shown value for a threshold: shares as percents, everything else as entered. */
 const shownTh = (unit: string, v: number | null) => (v == null ? "" : unit === "share" ? String(Math.round(v * 1000) / 10) : String(v));
@@ -38,6 +43,8 @@ export function ClientSettingsView(p: {
   const [labTarget, setLabTarget] = useState<string>(th0.labMarkupTarget == null ? "" : String(th0.labMarkupTarget));
   const [priceAsOf, setPriceAsOf] = useState<string>(th0.priceAsOfDate || "");
   const [deptPrefix, setDeptPrefix] = useState<boolean>(!!th0.departmentFromPrefix);
+  const [tiers, setTiers] = useState<Record<string, ComplianceTier>>(() => Object.fromEntries(TIER_RULES.map((r) => [r, complianceTierOf(r, th0.complianceTiers)])));
+  const [tierFilter, setTierFilter] = useState<ComplianceTier | "all">("billing");
   const [jwPayers, setJwPayers] = useState<string[]>(() => [...(th0.jw1Payers || ["medicare"])]);
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -70,6 +77,7 @@ export function ClientSettingsView(p: {
     if (!jwPayers.length) { setErr("JW-1: check at least one payer."); return; }
     t.jw1Payers = jwPayers;
     t.departmentFromPrefix = deptPrefix;
+    t.complianceTiers = tiers;
     if (aspBand.trim()) { const n = Number(aspBand); if (!(n > 0)) { setErr("Drug price upper band: enter a multiple, or leave it blank for none."); return; } t.aspUpperBand = n; } else t.aspUpperBand = null;
     if (mkTarget.trim()) { const n = Number(mkTarget); if (!(n > 1)) { setErr("Markup target: enter a multiple above 1, or leave it blank for off."); return; } t.markupTarget = n; } else t.markupTarget = null;
     if (priceAsOf.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(priceAsOf.trim())) { setErr("HY-11 as-of date: pick a date, or leave it blank for the run date."); return; }
@@ -201,17 +209,45 @@ export function ClientSettingsView(p: {
           </table>
           {!ro && <div className="px-4 py-2.5"><button className="text-[12px] text-[#197ff9] hover:underline" onClick={() => { const y = String(Math.max(...Object.keys(kx).map(Number), new Date().getFullYear()) + 1); setKx((s) => ({ ...s, [y]: "" })); }}>Add a KX year</button></div>}
         </Card>
+        <Card title="Compliance tiers for the next step" cap="Which rules count as billing-rule risk on the client report's next steps page. Any open billing-rule finding means remediation applies and the annual review does not. Housekeeping findings are reported and corrected but do not change the next step. Applies the next time the report is built.">
+          <div className="px-4 pt-3 flex items-center gap-2 text-[12.5px]">
+            {(["billing", "housekeeping", "none", "all"] as const).map((f) => (
+              <button key={f} className={`px-2.5 py-1 rounded-md border ${tierFilter === f ? "border-[#197ff9] text-[#197ff9] bg-[#eff6ff]" : "border-[#cbd5e1] text-[#475569]"}`} onClick={() => setTierFilter(f)}>
+                {f === "all" ? "All rules" : COMPLIANCE_TIER_LABELS[f]} ({f === "all" ? TIER_RULES.length : TIER_RULES.filter((r) => tiers[r] === f).length})
+              </button>
+            ))}
+          </div>
+          <table className="w-full mt-2">
+            <thead><tr><th className={`${TH} w-[90px]`}>Rule</th><th className={TH}>Title</th><th className={`${TH} w-[220px]`}>Tier</th></tr></thead>
+            <tbody>
+              {TIER_RULES.filter((r) => tierFilter === "all" || tiers[r] === tierFilter).map((r) => {
+                const def = DEFAULT_COMPLIANCE_TIERS[r] || "none";
+                return (
+                  <tr key={r}>
+                    <td className={`${TD} text-[12px] text-[#64748b] whitespace-nowrap`}>{r}</td>
+                    <td className={TD}>{REGISTER_TOPICS[r]}{tiers[r] !== def && <div className="text-[11px] text-[#b45309] mt-0.5">Changed from the default ({COMPLIANCE_TIER_LABELS[def]})</div>}</td>
+                    <td className={TD}>
+                      <select disabled={ro} className="w-full border border-[#cbd5e1] rounded-md px-2 py-1.5 text-[13px] disabled:bg-[#f8fafc]" value={tiers[r]} onChange={(e) => setTiers((s) => ({ ...s, [r]: e.target.value as ComplianceTier }))}>
+                        {TIER_ORDER.map((t) => <option key={t} value={t}>{COMPLIANCE_TIER_LABELS[t]}</option>)}
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </Card>
         <Card title="Threshold change log" cap="Every change to this client's thresholds, with who made it and when.">
           {(p.thresholdLog || []).length ? (
             <table className="w-full">
               <thead><tr><th className={TH}>When</th><th className={TH}>Setting</th><th className={TH}>From</th><th className={TH}>To</th><th className={TH}>Default</th><th className={TH}>Changed by</th></tr></thead>
               <tbody>{(p.thresholdLog || []).map((c, i) => {
                 const lab = THRESHOLD_LABELS.find((t) => t.key === c.key);
-                const fmt = (v: any) => v == null ? "none" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a}: ${b}`).join(", ") : lab?.unit === "share" ? `${Math.round(Number(v) * 1000) / 10}%` : String(v);
+                const fmt = (v: any) => v == null ? "none" : Array.isArray(v) ? v.join(", ") : typeof v === "object" ? (Object.keys(v).length ? Object.entries(v).map(([a, b]) => `${a}: ${COMPLIANCE_TIER_LABELS[b as ComplianceTier] || b}`).join(", ") : "defaults") : lab?.unit === "share" ? `${Math.round(Number(v) * 1000) / 10}%` : String(v);
                 return (
                   <tr key={i}>
                     <td className={`${TD} text-[12px] whitespace-nowrap`}>{new Date(c.changed_at).toLocaleString("en-US")}</td>
-                    <td className={`${TD} text-[12px]`}>{lab ? `${lab.rule}: ${lab.label}` : c.key}</td>
+                    <td className={`${TD} text-[12px]`}>{lab ? `${lab.rule}: ${lab.label}` : c.key === "complianceTiers" ? "Next step: compliance tiers (rules moved from the default)" : c.key}</td>
                     <td className={`${TD} text-[12px]`}>{fmt(c.old_value)}</td><td className={`${TD} text-[12px]`}>{fmt(c.new_value)}</td>
                     <td className={`${TD} text-[12px] text-[#64748b]`}>{fmt(c.default_value)}</td><td className={`${TD} text-[12px]`}>{c.changed_by_email || "Unknown"}</td>
                   </tr>
